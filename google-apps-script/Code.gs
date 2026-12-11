@@ -62,23 +62,19 @@ function bootstrapScriptSecrets_(lineToken, slipKey, adminKey, lineSecret, admin
 
 function pruneDeadLineGroupsFromProperties_() {
   var props = PropertiesService.getScriptProperties();
-  props.setProperty('ACTIVE_GROUP_ID', 'C61efb2aa1ad6fc26fefdc41fb710b431');
   var groupsJson = props.getProperty('LINE_GROUPS') || '[]';
   var list = [];
   try { list = JSON.parse(groupsJson); } catch(_) {}
   var cleaned = list.filter(function(g) { return g && g.id && !DEAD_LINE_GROUP_IDS[g.id]; });
-  if (cleaned.length === 0) {
-    cleaned = [{
-      id: 'C61efb2aa1ad6fc26fefdc41fb710b431',
-      name: '.Test',
-      lastMessage: 'เชื่อมต่อแล้ว',
-      timestamp: 'Live',
-      msgCount: 1
-    }];
-  }
   props.setProperty('LINE_GROUPS', JSON.stringify(cleaned));
   _memLineGroups = cleaned;
-  return { success: true, activeGroupId: 'C61efb2aa1ad6fc26fefdc41fb710b431', lineGroups: cleaned };
+  var activeId = props.getProperty('ACTIVE_GROUP_ID') || '';
+  if (!activeId || DEAD_LINE_GROUP_IDS[activeId]) {
+    activeId = cleaned.length ? cleaned[0].id : '';
+    if (activeId) props.setProperty('ACTIVE_GROUP_ID', activeId);
+    else props.deleteProperty('ACTIVE_GROUP_ID');
+  }
+  return { success: true, activeGroupId: activeId, lineGroups: cleaned };
 }
 
 function assertAdminApiKey_(provided) {
@@ -97,7 +93,9 @@ var _memChatLogSheet = null;
 var DEAD_LINE_GROUP_IDS = {
   'Ccec6199403ca536e46079e37db1a1387': true,
   'Cecd8e08a64397683d85ca9dd72acf1a6': true,
-  'C12345678901234567890123456789012': true
+  'C12345678901234567890123456789012': true,
+  // .Test group of the old LINE OA; the current OA is not a member.
+  'C61efb2aa1ad6fc26fefdc41fb710b431': true
 };
 
 /**
@@ -158,10 +156,9 @@ function getActiveGroupId() {
     Logger.log('[getActiveGroupId Fallback Error]: ' + e);
   }
 
-  // 4. Fallback default active test group
-  var hardcodedActive = 'C61efb2aa1ad6fc26fefdc41fb710b431';
-  props.setProperty('ACTIVE_GROUP_ID', hardcodedActive);
-  return hardcodedActive;
+  // 4. Nothing found: no active group until the bot hears from one.
+  if (gid && DEAD_LINE_GROUP_IDS[gid]) props.deleteProperty('ACTIVE_GROUP_ID');
+  return '';
 }
 
 function setActiveGroupId(groupId) {

@@ -1,6 +1,7 @@
 import { Env, InFlightRound, LineEvent, Order, PlayerProfile, RocketRound, Transaction } from './types.js';
 import { state, TxnSpec, TxnResult } from './state.js';
 import { scanSlipImage } from './slipScanner.js';
+import { forgetLineGroup, isUsableGroupId } from './lineGroups.js';
 import { getPaymentBank } from './paymentBank.js';
 import {
   generateOrderFlex,
@@ -186,6 +187,15 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
   const userId = source.userId;
   const groupId = source.groupId || source.roomId || null;
   const isGroup = !!groupId;
+
+  // ── Bot removed from a group/room: stop broadcasting there ──
+  if (event.type === 'leave') {
+    if (groupId) {
+      const r = await forgetLineGroup(env, groupId);
+      console.log(`[leave] bot left ${groupId}; removed=${r.removed} active=${r.activeGroupId || '(none)'}`);
+    }
+    return;
+  }
 
   // ── Universal Inbound Chat Log (admin conversation monitor feed) ──
   // Previously inbound user messages were never recorded anywhere — only
@@ -703,7 +713,8 @@ async function handleCreateOrder(
   let isChotoy = false;
 
   // Resolve target group for broadcasting order cards
-  const activeGroupId = await state(env).get('ACTIVE_GROUP_ID');
+  const storedActive = await state(env).get('ACTIVE_GROUP_ID');
+  const activeGroupId = isUsableGroupId(storedActive) ? storedActive.trim() : null;
   const targetGroupId = groupId || activeGroupId || null;
 
   if (!targetGroupId) {
@@ -3287,8 +3298,9 @@ export async function getOrCreatePlayerProfile(userId: string, env: Env, ctx?: E
 async function recordActiveGroup(groupId: string, env: Env): Promise<void> {
   if (!groupId || typeof groupId !== 'string') return;
   const gid = groupId.trim();
-  // Valid LINE Group ID starts with 'C' (or room 'R') followed by 32 hex characters
-  if (!/^[CR][0-9a-f]{32}$/i.test(gid)) return;
+  // Valid LINE Group ID starts with 'C' (or room 'R') followed by 32 hex characters;
+  // retired groups (see lineGroups.ts) are never recorded again.
+  if (!isUsableGroupId(gid)) return;
 
   await state(env).put('ACTIVE_GROUP_ID', gid);
   const existing = await state(env).get(`GROUP_${gid}`);

@@ -22,6 +22,7 @@ import {
   type PinVerdict,
 } from './dangerPin.js';
 import { RocketStateDO } from './stateDO.js';
+import { filterLineGroups, isUsableGroupId, purgeRetiredGroups } from './lineGroups.js';
 import {
   issueSessionToken,
   verifySessionToken,
@@ -155,7 +156,7 @@ async function resolveTargetGroupIds(target: string | undefined, env: Env): Prom
 
   const targetSet = new Set<string>();
   const activeGroupId = await state(env).get('ACTIVE_GROUP_ID');
-  if (activeGroupId && /^[CR][0-9a-f]{32}$/i.test(activeGroupId.trim())) {
+  if (isUsableGroupId(activeGroupId)) {
     targetSet.add(activeGroupId.trim());
   }
 
@@ -165,7 +166,7 @@ async function resolveTargetGroupIds(target: string | undefined, env: Env): Prom
       const groups = JSON.parse(lineGroupsRaw);
       if (Array.isArray(groups)) {
         groups.forEach((g: any) => {
-          if (g && g.id && typeof g.id === 'string' && /^[CR][0-9a-f]{32}$/i.test(g.id.trim())) {
+          if (g && isUsableGroupId(g.id)) {
             targetSet.add(g.id.trim());
           }
         });
@@ -753,11 +754,13 @@ if (
 
           let parsedGroups = lineGroupsRaw ? JSON.parse(lineGroupsRaw) : [];
           if (!Array.isArray(parsedGroups)) parsedGroups = [];
-          const validGroups = parsedGroups.filter((g: any) => g && g.id && /^[CR][0-9a-f]{32}$/i.test(String(g.id).trim()));
-          const validActiveGroupId = (activeGroupId && /^[CR][0-9a-f]{32}$/i.test(activeGroupId.trim())) ? activeGroupId.trim() : 'C61efb2aa1ad6fc26fefdc41fb710b431';
-          const lineGroups = validGroups.length > 0
+          const validGroups = filterLineGroups(parsedGroups);
+          const validActiveGroupId = isUsableGroupId(activeGroupId) ? activeGroupId.trim() : '';
+          // No hardcoded fallback group: if nothing is stored, the console shows
+          // no group until the bot hears from one.
+          const lineGroups = validGroups.length > 0 || !validActiveGroupId
             ? validGroups
-            : [{ id: validActiveGroupId, name: '.Test', lastMessage: 'เชื่อมต่อแล้ว', timestamp: 'Live' }];
+            : [{ id: validActiveGroupId, name: `กลุ่มดวลสด (#${validActiveGroupId.slice(-4)})`, lastMessage: '', timestamp: 'Live' }];
           const chatLogs = chatLogsRaw ? JSON.parse(chatLogsRaw) : [];
 
           // High-speed non-blocking quota resolution: serve immediately from cache (< 1ms)
@@ -1712,9 +1715,13 @@ if (
             };
           }
         } else if (functionName === 'adminSetActiveGroupId') {
-          const gid = args[0];
-          await state(env).put('ACTIVE_GROUP_ID', gid);
-          result = { success: true, activeGroupId: gid };
+          const gid = String(args[0] || '').trim();
+          if (!isUsableGroupId(gid)) {
+            result = { success: false, error: 'กลุ่มนี้ใช้ไม่ได้ (รหัสไม่ถูกต้อง หรือบอทไม่ได้อยู่ในกลุ่มแล้ว)' };
+          } else {
+            await state(env).put('ACTIVE_GROUP_ID', gid);
+            result = { success: true, activeGroupId: gid };
+          }
         } else if (functionName === 'adminOpenRound') {
           const roundName = args[0] || 'บั้งไฟสด';
           const targetMin = Number(args[1]) || 330;
@@ -3444,6 +3451,12 @@ if (
       if (r.checked) console.log(`[cron] slip re-check: ${r.checked} checked, ${r.credited} credited`);
     } catch (err) {
       console.error('[cron] slip re-check failed:', err);
+    }
+    try {
+      const purged = await purgeRetiredGroups(env);
+      if (purged.length) console.log(`[cron] removed retired LINE groups: ${purged.join(', ')}`);
+    } catch (err) {
+      console.error('[cron] retired group purge failed:', err);
     }
   },
 
