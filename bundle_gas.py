@@ -6,9 +6,6 @@ import sys
 project_dir = os.path.dirname(os.path.abspath(__file__))
 dist_dir = os.path.join(project_dir, "dist")
 assets_dir = os.path.join(dist_dir, "assets")
-output_dir = os.path.join(project_dir, "google-apps-script")
-
-os.makedirs(output_dir, exist_ok=True)
 
 # Find CSS and JS files
 css_files = glob.glob(os.path.join(assets_dir, "*.css"))
@@ -135,27 +132,18 @@ error_console_body = """<body>
 
 html_content = html_content.replace("<body>", error_console_body)
 
-# Save bundled file
-# 1. Google Apps Script output (Index.html & index.html)
-output_path = os.path.join(output_dir, "Index.html")
-with open(output_path, "w", encoding="utf-8") as f:
-    f.write(html_content)
-
-output_path_lower = os.path.join(output_dir, "index.html")
-with open(output_path_lower, "w", encoding="utf-8") as f:
-    f.write(html_content)
-
-# 2. GitHub Pages output (Root index.html)
+# Save bundled file. GAS no longer serves the console (see
+# google-apps-script/.claspignore), so nothing is written there.
+# 1. GitHub Pages output (Root index.html)
 root_output_path = os.path.join(project_dir, "index.html")
 with open(root_output_path, "w", encoding="utf-8") as f:
     f.write(html_content)
 
-# 3. Express server / production output (dist/index.html)
+# 2. Express server / production output (dist/index.html)
 dist_output_path = os.path.join(dist_dir, "index.html")
 with open(dist_output_path, "w", encoding="utf-8") as f:
     f.write(html_content)
 
 print(f"\nBundler complete:")
-print(f"  -> Google Apps Script: {output_path} ({len(html_content):,} bytes)")
 print(f"  -> GitHub Pages:       {root_output_path} ({len(html_content):,} bytes)")
 print(f"  -> Express / dist:     {dist_output_path} ({len(html_content):,} bytes)")
