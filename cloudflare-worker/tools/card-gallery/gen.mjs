@@ -12,12 +12,15 @@
  * other card is kept as it is on the live page. Before replacing a card,
  * the script checks that the old one matches the new output apart from the
  * known change (EXPECTED_DIFF), so a sample that drifted shows up.
- * The Quick Reply row (`const QR = [...]`) comes from mainMenuQuickReplyItems().
+ * The DM menu section shows tools/rich-menu/richmenu.jpg (the LINE rich menu,
+ * live since 25 Nov 2026), embedded as a data URL so the page stays one file.
+ * A page that still has the old Quick Reply chip row is converted on the way.
  */
 
 import { build } from 'esbuild';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -80,8 +83,7 @@ const CARD_SPECS = {
 const html = readFileSync(livePath, 'utf8');
 const lines = html.split('\n');
 const cardsIdx = lines.findIndex((l) => l.startsWith('const CARDS = '));
-const qrIdx = lines.findIndex((l) => l.startsWith('const QR = '));
-if (cardsIdx < 0 || qrIdx < 0) throw new Error('CARDS or QR line not found in the live page');
+if (cardsIdx < 0) throw new Error('CARDS line not found in the live page');
 
 const cards = JSON.parse(lines[cardsIdx].slice('const CARDS = '.length).replace(/;\s*$/, ''));
 const originalNames = cards.map((c) => c.name);
@@ -111,6 +113,37 @@ for (const [name, spec] of Object.entries(CARD_SPECS)) {
 }
 
 lines[cardsIdx] = `const CARDS = ${JSON.stringify(cards)};`;
-lines[qrIdx] = `const QR = ${JSON.stringify(ft.mainMenuQuickReplyItems().map((q) => q.action.label))};`;
-writeFileSync(outPath, lines.join('\n'));
+let page = lines.join('\n');
+
+// ── DM menu: rich menu image (replaces the Quick Reply chip row) ─────────────
+const RM_SECTION = `  <section aria-labelledby="q-title" style="display:flex;flex-direction:column;gap:10px">
+    <h2 id="q-title">เมนูใน DM (Rich menu)</h2>
+    <div class="lane"><figure class="rm">
+      <img id="rich-menu-img" alt="เมนู: กระดานดวล, เช็คยอด, ฝากเงิน, บัญชีรับเงิน, กติกา" src="">
+      <div class="rm-bar">เมนู ▾</div>
+      <figcaption><i class="ph">ปักไว้ใต้ช่องพิมพ์ในแชตส่วนตัวกับบอท</i> <i class="ph">เปิดเองเมื่อผู้เล่นเข้าแชต</i><span><i class="ph">แตะช่องไหนก็ส่งคำบนช่องนั้นแทนผู้เล่น</i> <i class="ph">ไม่แสดงในกลุ่ม</i> <i class="ph">และไม่กินโควตาข้อความ</i></span></figcaption>
+    </figure></div>
+  </section>`;
+const RM_CSS = `.rm { width: min(420px, 100%); gap: 0; }
+.rm img { display: block; width: 100%; border-radius: 10px 10px 0 0; }
+.rm figcaption span { max-width: none; }
+.rm .ph { font-style: normal; white-space: nowrap; }
+.rm-bar { background: #FFFFFF; color: #111; border-top: 1px solid #E3E5E8; border-radius: 0 0 10px 10px; text-align: center; font-size: 13px; padding: 7px 0; margin-bottom: 8px; }`;
+if (page.includes('id="lane-qr"')) {
+  page = page
+    .replace(/  <section aria-labelledby="q-title"[\s\S]*?<\/section>/, RM_SECTION)
+    .replace(/\.qr-lane \{[^\n]*\n\.qr \{[^\n]*\n\.qr-chip \{[^\n]*/, RM_CSS)
+    .replace(/\nconst QR = [^\n]*/, '')
+    .replace(/\nconst qrBox = [^\n]*\nfor \(const label of QR\)[^\n]*/, '')
+    .replace('การ์ดไม่มีอีโมจิ (มีเฉพาะปุ่มเมนูลอยใน DM)', 'การ์ดไม่มีอีโมจิ');
+  if (/lane-qr|const QR|qr-chip/.test(page)) throw new Error('Quick Reply row not fully removed; the live page layout changed');
+  console.log('converted Quick Reply row → rich menu');
+}
+if (!page.includes('id="rich-menu-img"')) throw new Error('rich menu section not found in the page');
+const small = join(mkdtempSync(join(tmpdir(), 'rm-')), 'rm.jpg');
+execFileSync('sips', ['-Z', '1250', '-s', 'format', 'jpeg', '-s', 'formatOptions', '80',
+  join(root, 'tools', 'rich-menu', 'richmenu.jpg'), '--out', small], { stdio: 'ignore' });
+const dataUrl = 'data:image/jpeg;base64,' + readFileSync(small).toString('base64');
+page = page.replace(/(<img id="rich-menu-img"[^>]*?src=")[^"]*(")/, `$1${dataUrl}$2`);
+writeFileSync(outPath, page);
 console.log(`${originalNames.length} → ${cards.length} cards, written to ${outPath}`);
