@@ -53,6 +53,11 @@ const board = [
   orderNumber, amount, side, creatorName, rangeMin: 330, rangeMax: 380, status: 'pending_match',
 }));
 
+const sampleBank = {
+  bankName: 'กสิกรไทย', accountNumber: '012-3-45678-9', accountName: 'บจก. ตัวอย่าง',
+  note: 'โอนจากบัญชีชื่อตัวเองเท่านั้น',
+};
+
 const ambiguousNo = '4802';
 const ambiguous = ft.generateNoticeFlex(
   `แผล #${ambiguousNo} ปิดไปแล้ว`,
@@ -76,6 +81,12 @@ const CARD_SPECS = {
     where: 'DM',
     build: () => ambiguous,
     after: 'จับคู่ไม่สำเร็จ',
+  },
+  'ฝากเงิน': {
+    where: 'DM',
+    build: () => ft.generateDepositFlex(sampleBank),
+    // 25 Nov: one-tap "คัดลอกเลขบัญชี" button under the account panel.
+    expectedDiff: (s) => s.replace(/,\{"type":"button"[^{}]*"action":\{"type":"clipboard"[^{}]*\}\}/, ''),
   },
 };
 
