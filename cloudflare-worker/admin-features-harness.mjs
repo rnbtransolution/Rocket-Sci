@@ -155,4 +155,31 @@ for (const [action, finalSeconds, expected] of [['settle', 300, 50], ['resettle'
   assert.equal(days['2025-01-01'].fees, 7);
   assert.equal(days[thaiDay()].fees, expected);
 }
-console.log('PASS: Bangkok dates, group isolation and removal (Super Admin only, busy board, blocked list, names), bank permissions, edit vs switch, deposit card follows the live account, commission and correction');
+// Durable Object out of quota: the group check answers from the KV copy.
+{
+  const approvedId = 'C' + '3'.repeat(32), strangerId = 'C' + '4'.repeat(32), blockedId = 'C' + '5'.repeat(32);
+  const store = new Map([
+    ['LINE_GROUPS', JSON.stringify([{ id: approvedId, name: 'Live' }])],
+    ['ACTIVE_GROUP_ID', approvedId],
+    ['BLOCKED_LINE_GROUPS', JSON.stringify([blockedId])],
+  ]);
+  const quotaError = () => { throw new Error('Exceeded allowed volume of requests in Durable Objects free tier.'); };
+  const downStub = new Proxy({}, { get: () => async () => quotaError() });
+  const kvDown = { get: async k => store.get(k) ?? null, put: async () => {}, list: async () => ({ keys: [], list_complete: true }) };
+  const envDown = { ...env, KV_CACHE: kvDown, ROCKET_STATE: { getByName: () => downStub } };
+  calls.length = 0;
+  assert.equal((await pushToLine(approvedId, 'ok', envDown)).success, true, 'approved group still gets pushes');
+  assert.ok(calls.some(c => c.includes('/message/push')));
+  calls.length = 0;
+  assert.equal((await pushToLine(strangerId, 'no', envDown)).success, false, 'unknown group stays refused');
+  assert.equal((await pushToLine(blockedId, 'no', envDown)).success, false, 'blocked group stays refused');
+  assert.equal(calls.length, 0);
+  // Changing a group still needs the Durable Object.
+  const approveDown = await worker.fetch(new Request('https://test.invalid/api/run', {
+    method: 'POST', headers: { 'x-admin-key': 'super', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ functionName: 'adminApproveGroup', args: [strangerId] }),
+  }), envDown, ctx).then(r => r.json());
+  assert.notEqual((approveDown.data ?? approveDown).success, true, 'approve must not succeed without the Durable Object');
+}
+
+console.log('PASS: Bangkok dates, group check falls back to KV when the DO is out of quota, group isolation and removal (Super Admin only, busy board, blocked list, names), bank permissions, edit vs switch, deposit card follows the live account, commission and correction');
