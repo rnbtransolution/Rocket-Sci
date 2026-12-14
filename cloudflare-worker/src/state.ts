@@ -161,10 +161,44 @@ export class StateStore {
 
   async manageGroup(id: string, action: 'observe' | 'approve' | 'activate' | 'block' | 'forget' | 'check', name?: string) {
     const stub = this.stub();
-    if (!stub) throw new Error('Group authorization unavailable');
-    const result = await stub.manageGroup(id, action, name);
-    if (result.writes.length) await this.mirror(result.writes);
-    return result.approved;
+    let failure: unknown = new Error('Group authorization unavailable');
+    if (stub) {
+      try {
+        const result = await stub.manageGroup(id, action, name);
+        if (result.writes.length) await this.mirror(result.writes);
+        return result.approved;
+      } catch (err) {
+        this.tripCircuit(err);
+        failure = err;
+      }
+    }
+    // Durable Object unavailable (e.g. daily request quota). Answering
+    // "is this group approved?" from the KV copy keeps the bot talking in
+    // approved groups; it changes nothing, so it can never approve a group.
+    // Changes (approve, remove, leave) still fail loudly.
+    if (action === 'check' || action === 'observe') {
+      console.warn(`[StateStore] manageGroup(${action}) using KV copy:`, failure);
+      return this.approvedInKv(id);
+    }
+    throw failure;
+  }
+
+  /** Read-only: is `id` an approved group according to the KV copy? */
+  private async approvedInKv(id: string): Promise<boolean> {
+    try {
+      const [groupsRaw, active, blockedRaw] = await Promise.all([
+        this.env.KV_CACHE.get('LINE_GROUPS'),
+        this.env.KV_CACHE.get('ACTIVE_GROUP_ID'),
+        this.env.KV_CACHE.get('BLOCKED_LINE_GROUPS'),
+      ]);
+      const blocked: unknown = blockedRaw ? JSON.parse(blockedRaw) : [];
+      if (Array.isArray(blocked) && blocked.includes(id)) return false;
+      if ((active || '').trim() === id) return true;
+      const groups: unknown = groupsRaw ? JSON.parse(groupsRaw) : [];
+      return Array.isArray(groups) && groups.some((g: any) => g && g.id === id);
+    } catch (_) {
+      return false;
+    }
   }
 
   async commissionHistory() {
