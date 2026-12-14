@@ -22,7 +22,7 @@ import {
   type PinVerdict,
 } from './dangerPin.js';
 import { RocketStateDO } from './stateDO.js';
-import { filterLineGroups, isUsableGroupId, purgeRetiredGroups } from './lineGroups.js';
+import { filterLineGroups, isUsableGroupId, lineGroupName, purgeRetiredGroups } from './lineGroups.js';
 import {
   issueSessionToken,
   verifySessionToken,
@@ -758,6 +758,7 @@ if (
               'CHAT_LOGS',
               'CACHED_LINE_QUOTA',
               'PENDING_LINE_GROUPS',
+              'BLOCKED_LINE_GROUPS',
             ]),
             getPendingOrdersList(env),
             getMatchedOrdersList(env),
@@ -838,7 +839,10 @@ if (
               chatLogs,
               activeGroupId: validActiveGroupId,
               lineGroups,
-              pendingGroups: JSON.parse(scalars[5] || '[]'),
+              // { id, name } so the admin can see which group is asking.
+              pendingGroups: await Promise.all((JSON.parse(scalars[5] || '[]') as string[]).slice(0, 20)
+                .map(async (id) => ({ id, name: await lineGroupName(env, id) }))),
+              blockedGroups: JSON.parse(scalars[6] || '[]'),
               activeRound: roundStr ? JSON.parse(roundStr) : { name: 'บั้งไฟสด', targetMin: 330, targetMax: 380, status: 'ACTIVE' },
               roundStatus: roundStr ? (JSON.parse(roundStr).status || 'ACTIVE') : 'ACTIVE',
               serverTime: new Date().toISOString(),
@@ -1739,26 +1743,51 @@ if (
               removedFromDirectory: removedFromList,
             };
           }
-        } else if (functionName === 'adminRemoveGroup') {
+        } else if (
+          functionName === 'adminRemoveGroup' ||
+          functionName === 'adminSetActiveGroupId' ||
+          functionName === 'adminApproveGroup'
+        ) {
+          // Super Admin only: approving lets a group bet and receive every
+          // broadcast; removing makes the bot leave, and only someone in that
+          // LINE group can invite it back.
           const gid = String(args[0] || '').trim();
-          if (!isUsableGroupId(gid)) {
+          const scalars = await state(env).multi(['LINE_GROUPS', 'ACTIVE_GROUP_ID']);
+          const approvedIds = new Set<string>([
+            ...((JSON.parse(scalars[0] || '[]') as any[]) || []).map((g) => String(g?.id || '')),
+            String(scalars[1] || ''),
+          ]);
+          if (!isSuperAdminKeyAuth && adminRole !== 'superadmin') {
+            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่อนุญาตหรือนำบอทออกจากกลุ่มได้' };
+          } else if (!isUsableGroupId(gid)) {
             result = { success: false, error: 'Group ID ไม่ถูกต้อง' };
+          } else if (functionName === 'adminRemoveGroup') {
+            // The board is shared by every approved group, so an approved group
+            // is never removed while orders are open, pairs wait for a result,
+            // or a rocket is in the air. Waiting groups can always be removed.
+            const [pendingOrders, inFlight] = await Promise.all([getPendingOrdersList(env), getInFlightRounds(env)]);
+            const busy = approvedIds.has(gid) &&
+              (pendingOrders.length > 0 || inFlight.length > 0 || await boardHasOpenDuels(env));
+            if (busy) {
+              result = {
+                success: false,
+                error: 'ยังนำบอทออกจากกลุ่มนี้ไม่ได้ ระหว่างที่มีแผลเปิด คู่ดวลรอผล หรือบั้งไฟอยู่บนฟ้า กรุณาปิดรอบให้เสร็จก่อน',
+              };
+            } else {
+              await state(env).manageGroup(gid, 'block');
+              const kind = gid.startsWith('R') ? 'room' : 'group';
+              const response = await fetch(`https://api.line.me/v2/bot/${kind}/${gid}/leave`, {
+                method: 'POST', headers: { Authorization: 'Bearer ' + env.LINE_CHANNEL_ACCESS_TOKEN },
+              });
+              // 404: the bot is already out of the group, which is the goal.
+              const left = response.ok || response.status === 404;
+              if (left) await state(env).manageGroup(gid, 'forget');
+              result = left ? { success: true } :
+                { success: false, error: 'ระงับกลุ่มแล้ว แต่ LINE ออกจากกลุ่มไม่สำเร็จ กรุณากดลองใหม่ (' + response.status + ')' };
+            }
           } else {
-            await state(env).manageGroup(gid, 'block');
-            const kind = gid.startsWith('R') ? 'room' : 'group';
-            const response = await fetch(`https://api.line.me/v2/bot/${kind}/${gid}/leave`, {
-              method: 'POST', headers: { Authorization: 'Bearer ' + env.LINE_CHANNEL_ACCESS_TOKEN },
-            });
-            if (response.ok) await state(env).manageGroup(gid, 'forget');
-            result = response.ok ? { success: true } :
-              { success: false, error: 'ระงับกลุ่มแล้ว แต่ LINE ออกจากกลุ่มไม่สำเร็จ กรุณาลองใหม่ (' + response.status + ')' };
-          }
-        } else if (functionName === 'adminSetActiveGroupId' || functionName === 'adminApproveGroup') {
-          const gid = String(args[0] || '').trim();
-          if (!isUsableGroupId(gid)) {
-            result = { success: false, error: 'กลุ่มนี้ใช้ไม่ได้ (รหัสไม่ถูกต้อง หรือบอทไม่ได้อยู่ในกลุ่มแล้ว)' };
-          } else {
-            await state(env).manageGroup(gid, functionName === 'adminApproveGroup' ? 'approve' : 'activate');
+            const name = await lineGroupName(env, gid);
+            await state(env).manageGroup(gid, functionName === 'adminApproveGroup' ? 'approve' : 'activate', name);
             result = { success: true, activeGroupId: await state(env).get('ACTIVE_GROUP_ID') };
           }
         } else if (functionName === 'adminOpenRound') {

@@ -75,3 +75,25 @@ export async function purgeRetiredGroups(env: Env): Promise<string[]> {
   for (const id of hits) await forgetLineGroup(env, id);
   return Array.from(hits);
 }
+
+/**
+ * The group's display name from LINE, cached for a day so the console can show
+ * which group is asking for approval. Rooms have no name; '' on any failure.
+ */
+export async function lineGroupName(env: Env, groupId: string): Promise<string> {
+  const gid = String(groupId || '').trim();
+  if (!isUsableGroupId(gid) || !gid.startsWith('C')) return '';
+  const key = `GROUP_NAME_${gid}`;
+  const cached = await state(env).get(key);
+  if (cached !== null) return cached;
+  let name = '';
+  try {
+    const res = await fetch(`https://api.line.me/v2/bot/group/${gid}/summary`, {
+      headers: { Authorization: 'Bearer ' + env.LINE_CHANNEL_ACCESS_TOKEN },
+    });
+    if (res.ok) name = String(((await res.json()) as any)?.groupName || '').trim().slice(0, 100);
+  } catch (_) {}
+  // A failed lookup is retried after 10 minutes instead of a day.
+  await state(env).put(key, name, { expirationTtl: name ? 86400 : 600 });
+  return name;
+}

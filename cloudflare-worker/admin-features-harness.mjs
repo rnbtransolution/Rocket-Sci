@@ -31,7 +31,11 @@ const env = { KV_CACHE: kv, KV_ORDERS: kv, ADMIN_API_KEY: 'super', ADMIN1_API_KE
 const state = new RocketStateDO(ctx, env);
 let status = 200;
 const calls = [];
-globalThis.fetch = async url => { calls.push(String(url)); return new Response('{}', { status }); };
+globalThis.fetch = async url => {
+  calls.push(String(url));
+  if (String(url).endsWith('/summary')) return new Response(JSON.stringify({ groupName: 'Test Group' }), { status: 200 });
+  return new Response('{}', { status });
+};
 async function rpc(functionName, args = [], key = 'super') {
   const response = await worker.fetch(new Request('https://test.invalid/api/run', {
     method: 'POST', headers: { 'x-admin-key': key, 'Content-Type': 'application/json' },
@@ -62,16 +66,35 @@ await processLineEvent(event, env, ctx);
 assert.equal(await state.get('CHAT_LOGS'), null);
 assert.equal((await pushToLine(id, 'blocked', env)).success, false);
 assert.equal(calls.length, 0);
-assert.deepEqual((await rpc('getDashboardData')).pendingGroups, [id]);
+assert.deepEqual((await rpc('getDashboardData')).pendingGroups, [{ id, name: 'Test Group' }]);
+// Only a Super Admin may approve, switch or remove a group.
+for (const fn of ['adminApproveGroup', 'adminSetActiveGroupId', 'adminRemoveGroup']) {
+  assert.equal((await rpc(fn, [id], 'limited')).success, false, fn);
+}
+assert.equal((await state.manageGroup(id, 'check')).approved, false);
 assert.equal((await rpc('adminApproveGroup', [id])).activeGroupId, old);
+assert.equal(JSON.parse(await state.get('LINE_GROUPS')).find(g => g.id === id).name, 'Test Group');
+// An approved group stays while play is live on the shared board.
+await state.put('PENDING_ORDERS_LIST', JSON.stringify([{ orderNumber: '9', status: 'pending_match' }]));
+const busy = await rpc('adminRemoveGroup', [id]);
+assert.equal(busy.success, false);
+assert.match(busy.error, /แผลเปิด/);
+assert.equal((await state.manageGroup(id, 'check')).approved, true);
+await state.put('PENDING_ORDERS_LIST', '[]');
 assert.equal((await state.manageGroup(id, 'check')).approved, true);
 status = 503;
 assert.equal((await rpc('adminRemoveGroup', [id])).success, false);
 assert.equal((await state.manageGroup(id, 'check')).approved, false);
-assert.deepEqual((await rpc('getDashboardData')).pendingGroups, [id]);
+// A blocked group is listed apart and never offered for approval again.
+const afterFail = await rpc('getDashboardData');
+assert.deepEqual(afterFail.pendingGroups, []);
+assert.deepEqual(afterFail.blockedGroups, [id]);
+await processLineEvent(event, env, ctx);
+assert.deepEqual((await rpc('getDashboardData')).pendingGroups, []);
 status = 200;
 assert.equal((await rpc('adminRemoveGroup', [id])).success, true);
 assert.deepEqual((await rpc('getDashboardData')).pendingGroups, []);
+assert.deepEqual((await rpc('getDashboardData')).blockedGroups, []);
 assert.ok(calls.includes('https://api.line.me/v2/bot/group/' + id + '/leave'));
 assert.equal((await state.manageGroup(id, 'check')).approved, false);
 assert.equal((await state.manageGroup(old, 'check')).approved, true);
@@ -102,4 +125,4 @@ for (const [action, finalSeconds, expected] of [['settle', 300, 50], ['resettle'
   assert.equal(days['2025-01-01'].fees, 7);
   assert.equal(days[thaiDay()].fees, expected);
 }
-console.log('PASS: Bangkok dates, group isolation and removal, bank permissions and selection, commission and correction');
+console.log('PASS: Bangkok dates, group isolation and removal (Super Admin only, busy board, blocked list, names), bank permissions and selection, commission and correction');

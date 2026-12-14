@@ -82,7 +82,7 @@ function toExpiryMillis(opts?: StatePutOptions): number | undefined {
 
 interface DOStub {
   get(key: string): Promise<string | null>;
-  manageGroup(id: string, action: string): Promise<{ approved: boolean; writes: Array<[string, string]> }>;
+  manageGroup(id: string, action: string, name?: string): Promise<{ approved: boolean; writes: Array<[string, string]> }>;
   commissionHistory(): Promise<Record<string, { fees: number; partial: boolean }>>;
   multi(keys: string[]): Promise<Array<string | null>>;
   put(key: string, value: string, expiresAt?: number): Promise<void>;
@@ -159,10 +159,10 @@ export class StateStore {
     }
   }
 
-  async manageGroup(id: string, action: 'observe' | 'approve' | 'activate' | 'block' | 'forget' | 'check') {
+  async manageGroup(id: string, action: 'observe' | 'approve' | 'activate' | 'block' | 'forget' | 'check', name?: string) {
     const stub = this.stub();
     if (!stub) throw new Error('Group authorization unavailable');
-    const result = await stub.manageGroup(id, action);
+    const result = await stub.manageGroup(id, action, name);
     if (result.writes.length) await this.mirror(result.writes);
     return result.approved;
   }
