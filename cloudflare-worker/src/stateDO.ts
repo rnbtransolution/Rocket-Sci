@@ -472,6 +472,57 @@ export class RocketStateDO extends DurableObject<Env> {
     return out;
   }
 
+  // Synchronous read/modify/write after startup keeps concurrent invitations separate.
+  async manageGroup(id: string, action: 'observe' | 'approve' | 'activate' | 'block' | 'forget' | 'check') {
+    await this.ready;
+    const groups = this.liveJson<any[]>('LINE_GROUPS') || [];
+    const pending = new Set(this.liveJson<string[]>('PENDING_LINE_GROUPS') || []);
+    let active = this.live('ACTIVE_GROUP_ID') || '';
+    if (active && !groups.some(g => g.id === active)) groups.push({ id: active });
+    const known = groups.some(g => g.id === id);
+    const writes: Array<[string, string]> = [];
+    if (action === 'check' || (action === 'observe' && (known || pending.has(id)))) {
+      return { approved: known, writes };
+    }
+    const remove = action === 'forget' || action === 'block';
+    if (action === 'observe' || action === 'block') pending.add(id);
+    else pending.delete(id);
+    if (action !== 'observe') {
+      if (!remove && !known) groups.push({ id, name: 'LINE #' + id.slice(-6) });
+      const next = remove ? groups.filter(g => g.id !== id) : groups;
+      if (remove && active === id) active = next[0]?.id || '';
+      if (!remove && (!active || action === 'activate')) active = id;
+      writes.push(['LINE_GROUPS', JSON.stringify(next)], ['ACTIVE_GROUP_ID', active]);
+    }
+    writes.push(['PENDING_LINE_GROUPS', JSON.stringify([...pending])]);
+    this.commit(writes.map(([k,v]) => [k,v,0]));
+    return { approved: !remove && action !== 'observe', writes };
+  }
+
+  // Older installations only have the bounded daily settlement indexes.
+  private legacyFees(day: string) {
+    const list = this.liveJson<any[]>('SETTLED_DAY_' + day) || [];
+    const fees = list.reduce((sum, o) => sum + (o?.status === 'settled' ? Number(o.commission) || 0 : 0), 0);
+    return { fees, partial: list.length >= 1000 };
+  }
+
+  async commissionHistory() {
+    await this.ready;
+    const days = this.liveJson<Record<string, { fees: number; partial: boolean }>>('COMMISSION_HISTORY') || {};
+    let migrated = false;
+    for (const [key] of this.cache.entries('SETTLED_DAY_')) {
+      if (key.startsWith('SETTLED_DAY_')) {
+        const day = key.slice(12);
+        if (!days[day]) {
+          days[day] = this.legacyFees(day);
+          migrated = true;
+        }
+      }
+    }
+    if (migrated) this.commit([['COMMISSION_HISTORY', JSON.stringify(days), 0]]);
+    return days;
+  }
+
   // ── Writes ───────────────────────────────────────────────────────────────
 
   async put(key: string, value: string, expiresAt?: number): Promise<void> {
@@ -990,6 +1041,7 @@ export class RocketStateDO extends DurableObject<Env> {
       }
 
       // 3. Orders: verify, then compute the post-transaction value.
+      let history: Record<string, { fees: number; partial: boolean }> | undefined;
       const orders = new Map<string, any>();
       const pendingCredits: TxnBalanceOp[] = [];
       for (const op of spec.orders || []) {
@@ -1122,6 +1174,13 @@ export class RocketStateDO extends DurableObject<Env> {
           pendingCredits.push({ shortId: id, lineUserId: lid, delta: Number(c.delta) });
         }
 
+        // Commit the fee delta alongside balances, before daily lists are capped.
+        if (op.settle || op.resettle) {
+          history ??= this.liveJson('COMMISSION_HISTORY') || {};
+          const day = new Date((Number(next.settledAt) || now) + 7 * 3600000).toISOString().slice(0, 10);
+          const bucket = history[day] ??= this.legacyFees(day);
+          bucket.fees += Number(next.commission || 0) - (op.resettle ? Number(stored.commission || 0) : 0);
+        }
         orders.set(op.orderNumber, next);
 
         // The mirror half of an auto-matched pair holds no stake and never
@@ -1198,6 +1257,7 @@ export class RocketStateDO extends DurableObject<Env> {
       // ── All checks passed: build the write set. ──
       const rows: Array<[string, string, number]> = [...claimRows];
 
+      if (history) rows.push(['COMMISSION_HISTORY', JSON.stringify(history), 0]);
       for (const [no, value] of orders) rows.push([`ORDER_${no}`, JSON.stringify(value), 0]);
 
       const balanceResults: TxnBalanceResult[] = [];

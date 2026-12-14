@@ -2,7 +2,7 @@ import { LINE_ICONS } from './lineIcons.js';
 import { Env, LineWebhookPayload, QueueMessage, LineEvent, PlayerProfile, Order, InFlightRound } from './types.js';
 import { verifyLineSignature } from './signature.js';
 import { state, type TxnSpec } from './state.js';
-import { getPaymentBank, setPaymentBank } from './paymentBank.js';
+import { getBankSettings, getPaymentBank, setPaymentBank } from './paymentBank.js';
 import { scanSlipImage } from './slipScanner.js';
 import {
   setAdminPassword,
@@ -99,7 +99,7 @@ import {
 
 function formatTime(timestamp?: number): string {
   const d = timestamp ? new Date(timestamp) : new Date();
-  return d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  return d.toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 }
 
 /**
@@ -122,7 +122,7 @@ function publicOrderView(b: Order): any {
     rocketName: f.rocketName ?? null,
     status: f.status,
     createdAt: f.createdAt,
-    timestamp: f.timestamp,
+    timestamp: f.createdAt ? formatTime(f.createdAt) : f.timestamp,
   };
 }
 
@@ -146,7 +146,7 @@ function formatOrderForDashboard(b: Order): any {
     rangeMin: b.rangeMin,
     rangeMax: b.rangeMax,
     status: b.status,
-    timestamp: b.createdAt ? new Date(b.createdAt).toLocaleTimeString('th-TH', { hour12: false, hour: '2-digit', minute: '2-digit' }) : '',
+    timestamp: b.createdAt ? new Date(b.createdAt).toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok', hour12: false, hour: '2-digit', minute: '2-digit' }) : '',
   };
 }
 
@@ -757,6 +757,7 @@ if (
               'LINE_GROUPS',
               'CHAT_LOGS',
               'CACHED_LINE_QUOTA',
+              'PENDING_LINE_GROUPS',
             ]),
             getPendingOrdersList(env),
             getMatchedOrdersList(env),
@@ -779,9 +780,9 @@ if (
           const validActiveGroupId = isUsableGroupId(activeGroupId) ? activeGroupId.trim() : '';
           // No hardcoded fallback group: if nothing is stored, the console shows
           // no group until the bot hears from one.
-          const lineGroups = validGroups.length > 0 || !validActiveGroupId
+          const lineGroups = validGroups.some(g => g.id === validActiveGroupId) || !validActiveGroupId
             ? validGroups
-            : [{ id: validActiveGroupId, name: `กลุ่มดวลสด (#${validActiveGroupId.slice(-4)})`, lastMessage: '', timestamp: 'Live' }];
+            : [...validGroups, { id: validActiveGroupId, name: `กลุ่มดวลสด (#${validActiveGroupId.slice(-4)})`, lastMessage: '', timestamp: 'Live' }];
           const chatLogs = chatLogsRaw ? JSON.parse(chatLogsRaw) : [];
 
           // High-speed non-blocking quota resolution: serve immediately from cache (< 1ms)
@@ -837,6 +838,7 @@ if (
               chatLogs,
               activeGroupId: validActiveGroupId,
               lineGroups,
+              pendingGroups: JSON.parse(scalars[5] || '[]'),
               activeRound: roundStr ? JSON.parse(roundStr) : { name: 'บั้งไฟสด', targetMin: 330, targetMax: 380, status: 'ACTIVE' },
               roundStatus: roundStr ? (JSON.parse(roundStr).status || 'ACTIVE') : 'ACTIVE',
               serverTime: new Date().toISOString(),
@@ -1467,10 +1469,12 @@ if (
               };
             }
           }
+        } else if (functionName === 'adminCommissionHistory') {
+          result = { days: await state(env).commissionHistory() };
         } else if (functionName === 'adminGetBankDetails') {
           // Readable by any admin — the deposit screen needs it and it is not
           // a secret beyond what players already see in LINE.
-          result = { success: true, bank: await getPaymentBank(env) };
+          result = { success: true, ...await getBankSettings(env) };
         } else if (functionName === 'adminSetBankDetails') {
           // Super Admin only: this is where player money is instructed to go,
           // so a compromised limited-admin session must not be able to redirect
@@ -1483,7 +1487,7 @@ if (
               accountNumber: args[1],
               accountName: args[2],
               note: args[3],
-            });
+            }, args[4]);
             if (!saved) {
               result = { success: false, error: 'กรุณากรอก ธนาคาร / เลขบัญชี / ชื่อบัญชี ให้ครบถ้วน' };
             } else {
@@ -1735,13 +1739,27 @@ if (
               removedFromDirectory: removedFromList,
             };
           }
-        } else if (functionName === 'adminSetActiveGroupId') {
+        } else if (functionName === 'adminRemoveGroup') {
+          const gid = String(args[0] || '').trim();
+          if (!isUsableGroupId(gid)) {
+            result = { success: false, error: 'Group ID ไม่ถูกต้อง' };
+          } else {
+            await state(env).manageGroup(gid, 'block');
+            const kind = gid.startsWith('R') ? 'room' : 'group';
+            const response = await fetch(`https://api.line.me/v2/bot/${kind}/${gid}/leave`, {
+              method: 'POST', headers: { Authorization: 'Bearer ' + env.LINE_CHANNEL_ACCESS_TOKEN },
+            });
+            if (response.ok) await state(env).manageGroup(gid, 'forget');
+            result = response.ok ? { success: true } :
+              { success: false, error: 'ระงับกลุ่มแล้ว แต่ LINE ออกจากกลุ่มไม่สำเร็จ กรุณาลองใหม่ (' + response.status + ')' };
+          }
+        } else if (functionName === 'adminSetActiveGroupId' || functionName === 'adminApproveGroup') {
           const gid = String(args[0] || '').trim();
           if (!isUsableGroupId(gid)) {
             result = { success: false, error: 'กลุ่มนี้ใช้ไม่ได้ (รหัสไม่ถูกต้อง หรือบอทไม่ได้อยู่ในกลุ่มแล้ว)' };
           } else {
-            await state(env).put('ACTIVE_GROUP_ID', gid);
-            result = { success: true, activeGroupId: gid };
+            await state(env).manageGroup(gid, functionName === 'adminApproveGroup' ? 'approve' : 'activate');
+            result = { success: true, activeGroupId: await state(env).get('ACTIVE_GROUP_ID') };
           }
         } else if (functionName === 'adminOpenRound') {
           const roundName = args[0] || 'บั้งไฟสด';
@@ -2024,6 +2042,7 @@ if (
           //    console poll in the gap rebuilt it from the records not yet
           //    deleted, and every balance survived the reset.
           await state(env).delete('TRANSACTIONS_LIST');
+          await state(env).delete('COMMISSION_HISTORY');
           await state(env).delete('CHAT_LOGS');
           // Admin chat history belongs to the players being wiped.
           try {
@@ -2188,7 +2207,7 @@ if (
                 name: p.displayName || p.name || 'ผู้เล่น',
                 displayName: p.displayName || p.name || 'ผู้เล่น',
                 balance: Number(p.balance) || 0,
-                joinDate: p.registeredAt ? new Date(p.registeredAt).toLocaleDateString('th-TH') : '-',
+                joinDate: p.registeredAt ? new Date(p.registeredAt).toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok' }) : '-',
                 bankName: p.bankName || '',
                 bankAccount: p.accountNumber || p.bankAccount || '',
                 accountName: p.accountName || p.displayName || p.name || '',

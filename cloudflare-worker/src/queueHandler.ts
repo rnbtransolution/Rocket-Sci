@@ -1,7 +1,7 @@
 import { Env, InFlightRound, LineEvent, Order, PlayerProfile, RocketRound, Transaction } from './types.js';
 import { state, TxnSpec, TxnResult } from './state.js';
 import { scanSlipImage } from './slipScanner.js';
-import { forgetLineGroup, isUsableGroupId } from './lineGroups.js';
+import { isUsableGroupId } from './lineGroups.js';
 import { getPaymentBank } from './paymentBank.js';
 import {
   generateOrderFlex,
@@ -212,13 +212,13 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
   const groupId = source.groupId || source.roomId || null;
   const isGroup = !!groupId;
 
-  // ── Bot removed from a group/room: stop broadcasting there ──
-  if (event.type === 'leave') {
-    if (groupId) {
-      const r = await forgetLineGroup(env, groupId);
-      console.log(`[leave] bot left ${groupId}; removed=${r.removed} active=${r.activeGroupId || '(none)'}`);
+  if (groupId) {
+    if (!isUsableGroupId(groupId)) return;
+    if (event.type === 'leave') {
+      await state(env).manageGroup(groupId, 'forget');
+      return;
     }
-    return;
+    if (!await state(env).manageGroup(groupId, 'observe')) return;
   }
 
   // ── Universal Inbound Chat Log (admin conversation monitor feed) ──
@@ -232,7 +232,7 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
         : msgType === 'image'
           ? '[รูปภาพ — สลิปโอนเงิน]'
           : `[${msgType}]`;
-    const evtTime = new Date(event.timestamp || Date.now()).toLocaleTimeString('th-TH', {
+    const evtTime = new Date(event.timestamp || Date.now()).toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok',
       hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
     });
     const logTask = async () => {
@@ -255,13 +255,6 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
     } else {
       logTask().catch(() => {});
     }
-  }
-
-  // Offload group activity recording to background (0ms on critical path)
-  if (groupId && ctx) {
-    ctx.waitUntil(recordActiveGroup(groupId, env));
-  } else if (groupId) {
-    recordActiveGroup(groupId, env).catch(() => {});
   }
 
   if (event.type === 'message' && event.message?.type === 'text') {
@@ -1432,7 +1425,7 @@ async function handleSlipUpload(
   const groupId = event.source?.groupId || null;
   const replyToken = event.replyToken;
 
-  const nowStr = new Date().toLocaleTimeString('th-TH', { hour12: false });
+  const nowStr = new Date().toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok', hour12: false });
   const txId = `TX${Date.now().toString(36).toUpperCase()}${Math.floor(100 + Math.random() * 900)}`;
 
   // `verifiedAmount` is passed only for a slip the scanner verified but the
@@ -2929,7 +2922,7 @@ export async function getPlayersList(env: Env): Promise<any[]> {
       name: p.displayName || p.name || 'ผู้เล่น',
       displayName: p.displayName || p.name || 'ผู้เล่น',
       balance: Number(p.balance) || 0,
-      joinDate: p.registeredAt ? new Date(p.registeredAt).toLocaleDateString('th-TH') : '-',
+      joinDate: p.registeredAt ? new Date(p.registeredAt).toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok' }) : '-',
       bankName: p.bankName || '',
       bankAccount: p.accountNumber || p.bankAccount || '',
       accountName: p.accountName || p.displayName || p.name || '',
@@ -3381,40 +3374,6 @@ export async function getOrCreatePlayerProfile(userId: string, env: Env, ctx?: E
 }
 
 
-async function recordActiveGroup(groupId: string, env: Env): Promise<void> {
-  if (!groupId || typeof groupId !== 'string') return;
-  const gid = groupId.trim();
-  // Valid LINE Group ID starts with 'C' (or room 'R') followed by 32 hex characters;
-  // retired groups (see lineGroups.ts) are never recorded again.
-  if (!isUsableGroupId(gid)) return;
-
-  await state(env).put('ACTIVE_GROUP_ID', gid);
-  const existing = await state(env).get(`GROUP_${gid}`);
-  if (!existing) {
-    await state(env).put(`GROUP_${gid}`, JSON.stringify({
-      id: gid,
-      firstSeen: Date.now(),
-      lastActive: Date.now(),
-    }));
-  }
-
-  // Ensure group is listed in LINE_GROUPS for discovery and multi-group broadcast
-  try {
-    const lineGroupsRaw = await state(env).get('LINE_GROUPS');
-    let lineGroups = lineGroupsRaw ? JSON.parse(lineGroupsRaw) : [];
-    if (!Array.isArray(lineGroups)) lineGroups = [];
-    if (!lineGroups.some((g: any) => g.id === groupId)) {
-      lineGroups.push({
-        id: groupId,
-        name: `กลุ่มดวลสด (#${groupId.slice(-4)})`,
-        lastMessage: '',
-        timestamp: 'Live',
-      });
-      await state(env).put('LINE_GROUPS', JSON.stringify(lineGroups));
-    }
-  } catch (_) {}
-}
-
 // ── LINE HTTP Dispatchers ──
 
 /**
@@ -3504,6 +3463,9 @@ async function replyToLine(replyToken: string, payload: any, env: Env, attachQui
 }
 
 export async function pushToLine(to: string, payload: any, env: Env, opts: { skipChatLog?: boolean; plainText?: boolean } = {}): Promise<{ success: boolean; code?: number; error?: string }> {
+  if (/^[CR][0-9a-f]{32}$/i.test(to) && (!isUsableGroupId(to) || !await state(env).manageGroup(to, 'check'))) {
+    return { success: false, error: 'กลุ่มยังไม่ได้รับอนุญาต' };
+  }
   try {
     const isUserDM = !!(to && to.startsWith('U'));
     // plainText: an admin typing to a player is sent as an ordinary chat

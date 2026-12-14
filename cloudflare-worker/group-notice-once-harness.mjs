@@ -26,7 +26,7 @@ import { createHmac } from 'node:crypto';
 const ADMIN_KEY = 'test_admin_key';
 const CHANNEL_SECRET = 'test_channel_secret';
 const CREATED_AT = 1750000000000;
-const GROUP = 'Cgroup000000000000000000000000001';
+const GROUP = 'C0000000000000000000000000000a001'; // a well-formed LINE id: malformed ids are now ignored
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => {
