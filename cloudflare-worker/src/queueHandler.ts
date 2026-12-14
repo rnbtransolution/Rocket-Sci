@@ -356,11 +356,9 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
     }
     const bankDetails = parseBankAccountText(text, !isGroup);
     if (bankDetails) {
-      profile.bankName = bankDetails.bankName;
-      profile.accountNumber = bankDetails.accountNumber;
-      profile.accountName = bankDetails.accountName;
+      applyPayoutAccount(profile, bankDetails, 'player');
       await savePlayerProfile(profile, env, ctx);
-      const saved = generateBankOnFileFlex(profile.bankName, profile.accountNumber, profile.accountName, true);
+      const saved = generateBankOnFileFlex(bankDetails.bankName, bankDetails.accountNumber, bankDetails.accountName, true);
       await deliverPrivateNotice(userId, replyToken, groupId, saved, env, profile.displayName, ctx);
       return;
     }
@@ -388,8 +386,9 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
     const boardRegex = /^(?:📊\s*)?(กระดานดวล|แผลค้าง|เปิดรอคู่|รอคู่|กระดาน|board)$/i;
     if (boardRegex.test(clean) || boardRegex.test(text)) {
       const pendingList = await getPendingOrdersList(env);
-      const openMatches = pendingList.filter((o) => o && o.status === 'pending_match');
-      const boardFlex = generatePendingBoardFlex(openMatches);
+      // Priced orders and the ones waiting for the ช่าง's price; the card
+      // keeps them in separate sections.
+      const boardFlex = generatePendingBoardFlex(pendingList);
       await deliverPrivateNotice(userId, replyToken, groupId, boardFlex, env, profile.displayName, ctx);
       return;
     }
@@ -1764,6 +1763,36 @@ export function fullAccountNumber(raw: string | undefined): string {
   return /^\d{10,15}$/.test(digits) ? digits : '';
 }
 
+/** A payout account set or changed within this window is flagged on the payout page. */
+export const RECENT_BANK_CHANGE_MS = 24 * 3600_000;
+
+/**
+ * Set a player's payout account and remember what it replaced. Money leaves
+ * the platform to this account every evening, so a change made shortly before
+ * a payout (for example from a LINE account someone else has taken over) must
+ * be visible to the admin. Same account again = no change recorded.
+ */
+export function applyPayoutAccount(
+  profile: PlayerProfile,
+  next: { bankName: string; accountNumber: string; accountName: string },
+  by: 'player' | 'admin',
+  now = Date.now()
+): void {
+  const digits = (v?: string) => String(v || '').replace(/\D/g, '');
+  const oldNo = digits(profile.accountNumber);
+  const changed = oldNo !== digits(next.accountNumber) || String(profile.bankName || '') !== String(next.bankName || '');
+  if (changed) {
+    profile.previousBank = oldNo
+      ? { bankName: profile.bankName || '', accountNumber: profile.accountNumber || '', accountName: profile.accountName || '' }
+      : null;
+    profile.bankUpdatedAt = now;
+    profile.bankUpdatedBy = by;
+  }
+  profile.bankName = next.bankName;
+  profile.accountNumber = next.accountNumber;
+  profile.accountName = next.accountName;
+}
+
 export function hasPayoutAccount(p: PlayerProfile): boolean {
   return !!(p.bankName && fullAccountNumber(p.accountNumber));
 }
@@ -2904,6 +2933,10 @@ export async function getPlayersList(env: Env): Promise<any[]> {
       bankName: p.bankName || '',
       bankAccount: p.accountNumber || p.bankAccount || '',
       accountName: p.accountName || p.displayName || p.name || '',
+      // Payout-account change record (payout page flags a change < 24 h).
+      bankUpdatedAt: Number(p.bankUpdatedAt) || 0,
+      bankUpdatedBy: p.bankUpdatedBy || '',
+      previousBank: p.previousBank || null,
       isUser: false,
       avatar: avatars[idx % avatars.length],
       lineUserId: p.lineUserId || '',
@@ -2930,6 +2963,9 @@ export async function savePlayerProfile(profile: PlayerProfile, env: Env, ctx?: 
       accountNumber: profile.accountNumber || '',
       bankAccount: profile.accountNumber || '',
       accountName: profile.accountName || profile.displayName || '',
+      bankUpdatedAt: Number(profile.bankUpdatedAt) || 0,
+      bankUpdatedBy: profile.bankUpdatedBy || '',
+      previousBank: profile.previousBank || null,
       registeredAt: profile.registeredAt || Date.now(),
       updatedAt: profile.updatedAt,
     };

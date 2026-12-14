@@ -558,6 +558,59 @@ export function generateSlipReceivedFlex(txId: string): any {
 }
 
 // ── 4. Live Betting Board (กระดานดวล) ──
+/**
+ * The board has two sections. "รอคู่" lists orders with a price (the ช่าง's
+ * band, or the player's own range). "รอราคาช่าง" lists ชล/ชถ orders opened
+ * before the ช่าง priced the rocket: they can be taken now, show the command
+ * instead of seconds, and are refunded to both sides if no price comes.
+ * Unpriced orders used to be left off the board entirely.
+ */
+const BOARD_PRICED_MAX = 10;
+const BOARD_WAITING_MAX = 5;
+
+function boardRow(b: Order, detail: string): any {
+  return {
+    type: 'box',
+    layout: 'horizontal',
+    alignItems: 'center',
+    spacing: 'md',
+    contents: [
+      {
+        type: 'box',
+        layout: 'vertical',
+        flex: 1,
+        contents: [
+          text(`#${b.orderNumber} · ${pt(Number(b.amount || 0))}`, { size: 'sm', color: INK, weight: 'bold', wrap: false, adjustMode: 'shrink-to-fit' }),
+          text(`${detail} · ${b.creatorName || 'ผู้เล่น'}`, { size: 'xs', color: MUTED, wrap: false }),
+        ],
+      },
+      // Accept button, ~36px tall
+      {
+        type: 'box',
+        layout: 'vertical',
+        width: '80px',
+        backgroundColor: TONES.info.accent,
+        cornerRadius: 'md',
+        paddingTop: '8px',
+        paddingBottom: '8px',
+        // "#" marks an order number: a bare "ต 1234" is read as 1234 pt once
+        // order #1234 is over, which would take a different order.
+        action: { type: 'message', label: `ต ${b.orderNumber}`, text: `ต #${b.orderNumber}` },
+        contents: [text('รับดวล', { size: 'sm', color: '#FFFFFF', weight: 'bold', align: 'center', wrap: false, adjustMode: 'shrink-to-fit' })],
+      },
+    ],
+  };
+}
+
+/** "ชล", "ชถ +5", "ชล -10": what the player typed, without seconds. */
+export function preQuoteCommandText(b: Order): string {
+  const off = Number(b.offset) || 0;
+  const word = b.side === 'high' ? 'ชล' : 'ชถ';
+  return off ? `${word} ${off > 0 ? '+' : ''}${off}` : word;
+}
+
+const isWaitingForPrice = (b: Order) => b.status === 'pending_hold' && b.betType === 'pre_quote';
+
 export function generatePendingBoardFlex(pendingList: Order[]): any {
   const footer = [
     {
@@ -568,7 +621,11 @@ export function generatePendingBoardFlex(pendingList: Order[]): any {
     },
   ];
 
-  if (!pendingList || pendingList.length === 0) {
+  const all = (pendingList || []).filter((b) => b && (b.status === 'pending_match' || isWaitingForPrice(b)));
+  const priced = all.filter((b) => b.status === 'pending_match');
+  const waiting = all.filter(isWaitingForPrice);
+
+  if (all.length === 0) {
     return flex(
       'กระดานดวล · ไม่มีแผลรอคู่',
       bubble({
@@ -584,56 +641,40 @@ export function generatePendingBoardFlex(pendingList: Order[]): any {
     );
   }
 
-  const displayItems = pendingList.slice(0, 10);
-  const itemRows = displayItems.map((b) => {
+  const withDividers = (rows: any[]) => rows.flatMap((r, i) => (i === 0 ? [r] : [divider('md'), r]));
+
+  const pricedShown = priced.slice(0, BOARD_PRICED_MAX);
+  const pricedRows = pricedShown.map((b) => {
     const sideText = b.side === 'low' ? '▼ ต่ำ' : '▲ สูง';
     const rangeText = (b.rangeMin && b.rangeMax) ? `${b.rangeMin}-${b.rangeMax}s` : 'ราคาช่าง';
-    return {
-      type: 'box',
-      layout: 'horizontal',
-      alignItems: 'center',
-      spacing: 'md',
-      contents: [
-        {
-          type: 'box',
-          layout: 'vertical',
-          flex: 1,
-          contents: [
-            text(`#${b.orderNumber} · ${pt(Number(b.amount || 0))}`, { size: 'sm', color: INK, weight: 'bold', wrap: false, adjustMode: 'shrink-to-fit' }),
-            text(`${sideText} · ${rangeText} · ${b.creatorName || 'ผู้เล่น'}`, { size: 'xs', color: MUTED, wrap: false }),
-          ],
-        },
-        // Accept button, ~36px tall
-        {
-          type: 'box',
-          layout: 'vertical',
-          width: '80px',
-          backgroundColor: TONES.info.accent,
-          cornerRadius: 'md',
-          paddingTop: '8px',
-          paddingBottom: '8px',
-          // "#" marks an order number: a bare "ต 1234" is read as 1234 pt once
-          // order #1234 is over, which would take a different order.
-          action: { type: 'message', label: `ต ${b.orderNumber}`, text: `ต #${b.orderNumber}` },
-          contents: [text('รับดวล', { size: 'sm', color: '#FFFFFF', weight: 'bold', align: 'center', wrap: false, adjustMode: 'shrink-to-fit' })],
-        },
-      ],
-    };
+    return boardRow(b, `${sideText} · ${rangeText}`);
   });
 
+  const waitingShown = waiting.slice(0, BOARD_WAITING_MAX);
+  const waitingRows = waitingShown.map((b) => boardRow(b, `${b.side === 'low' ? '▼ ต่ำ' : '▲ สูง'} · ${preQuoteCommandText(b)}`));
+
+  const waitingSection = waiting.length === 0 ? [] : [
+    ...(priced.length > 0 ? [divider('lg')] : []),
+    text(`รอราคาช่าง · ${waiting.length} แผล`, { size: 'sm', color: INK, weight: 'bold', margin: priced.length > 0 ? 'lg' : 'none' }),
+    text('รับดวลได้เลย ช่วงเวลาตามราคาที่ช่างประกาศ\nถ้าช่างไม่ต่อยราคา คืนแต้มทั้งสองฝ่าย', { size: 'xxs', color: MUTED, margin: 'xs' }),
+    ...waitingRows.flatMap((r, i) => [divider(i === 0 ? 'md' : 'md'), r]),
+    ...(waiting.length > waitingShown.length ? [note(`และอีก ${waiting.length - waitingShown.length} แผลที่รอราคาช่าง`)] : []),
+  ];
+
   return flex(
-    `กระดานดวล · รอคู่ ${pendingList.length} แผล`,
+    `กระดานดวล · รอคู่ ${all.length} แผล`,
     bubble({
       tone: 'neutral',
       icon: 'list',
       size: 'mega',
       compact: true,
       eyebrow: 'กระดานดวล',
-      title: `รอคู่ ${pendingList.length} แผล`,
+      title: `รอคู่ ${all.length} แผล`,
       // A hairline between orders, so a tap cannot be read as the next row's.
       body: [
-        ...itemRows.flatMap((r, i) => (i === 0 ? [r] : [divider('md'), r])),
-        ...(pendingList.length > displayItems.length ? [note(`และอีก ${pendingList.length - displayItems.length} แผลที่รอคู่`)] : []),
+        ...withDividers(pricedRows),
+        ...(priced.length > pricedShown.length ? [note(`และอีก ${priced.length - pricedShown.length} แผลที่รอคู่`)] : []),
+        ...waitingSection,
       ],
       footer,
     })

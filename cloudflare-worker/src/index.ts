@@ -72,6 +72,8 @@ import {
   getDailySettledOrders,
   voidInFlightRound,
   hasPayoutAccount,
+  applyPayoutAccount,
+  RECENT_BANK_CHANGE_MS,
   retryPendingSlips,
 } from './queueHandler.js';
 import {
@@ -412,6 +414,22 @@ async function correctableRounds(env: Env): Promise<Array<{ key: string; name: s
     });
   }
   return out.sort((a, b) => b.settledAt - a.settledAt);
+}
+
+/**
+ * The payout-page flag for an account set or changed in the last 24 hours:
+ * 'changed' replaced another account, 'new' is a first account.
+ */
+function recentBankChange(p: any, now = Date.now()): { bankFlag: '' | 'changed' | 'new'; bankUpdatedAt: number; bankUpdatedBy: string; previousBank: any } {
+  const at = Number(p?.bankUpdatedAt) || 0;
+  const recent = at > 0 && now - at < RECENT_BANK_CHANGE_MS && Boolean(p?.accountNumber || p?.bankAccount);
+  const prev = p?.previousBank && p.previousBank.accountNumber ? p.previousBank : null;
+  return {
+    bankFlag: recent ? (prev ? 'changed' : 'new') : '',
+    bankUpdatedAt: at,
+    bankUpdatedBy: String(p?.bankUpdatedBy || ''),
+    previousBank: recent ? prev : null,
+  };
 }
 
 /** True while the active board still holds a matched pair waiting for its result. */
@@ -2713,9 +2731,7 @@ if (
           const profileRaw = await state(env).get(`USER_${rawLine}`);
           if (profileRaw) {
             const p = JSON.parse(profileRaw);
-            p.bankName = bankName;
-            p.accountNumber = bankAccount;
-            p.accountName = accountName;
+            applyPayoutAccount(p, { bankName, accountNumber: bankAccount, accountName }, 'admin');
             p.updatedAt = Date.now();
             await savePlayerProfile(p, env, ctx);
           }
@@ -2842,6 +2858,7 @@ if (
               accountNumber: p.accountNumber || p.bankAccount || '',
               accountName: p.accountName || '',
               hasAccount: hasPayoutAccount({ ...p, accountNumber: p.accountNumber || p.bankAccount || '' } as PlayerProfile),
+              ...recentBankChange(p),
             }))
             .sort((a, b) => b.balance - a.balance);
           const today = bangkokDay();
@@ -2857,10 +2874,16 @@ if (
           const playerId = String(args[0] || '');
           const amount = Math.round(Number(args[1]));
           const requestId = String(args[2] || '');
+          const confirmedRecentBank = args[3] === true;
           const players = await getPlayersList(env);
           const p: any = players.find((x: any) => x && (x.shortId === playerId || x.id === playerId || x.lineUserId === playerId));
+          const bankFlag = p ? recentBankChange(p) : null;
           if (!p) {
             result = { success: false, error: 'ไม่พบผู้เล่น' };
+          } else if (bankFlag?.bankFlag && !confirmedRecentBank) {
+            // Second layer: money is about to leave to an account set in the
+            // last 24 hours. The admin confirms it with the player first.
+            result = { success: false, needsConfirm: 'recent_bank_change', ...bankFlag, error: 'บัญชีรับเงินนี้เพิ่งตั้ง/เปลี่ยนภายใน 24 ชม. — ยืนยันกับผู้เล่นก่อนโอน' };
           } else if (!Number.isFinite(amount) || amount <= 0) {
             result = { success: false, error: 'ยอดโอนต้องมากกว่า 0' };
           } else if (!/^[A-Za-z0-9_-]{6,40}$/.test(requestId)) {

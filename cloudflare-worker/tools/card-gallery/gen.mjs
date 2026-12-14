@@ -53,6 +53,17 @@ const board = [
   orderNumber, amount, side, creatorName, rangeMin: 330, rangeMax: 380, status: 'pending_match',
 }));
 
+// 14 Dec: orders opened before the ช่าง's price, shown in their own section.
+const boardWithWaiting = [
+  ...board.slice(0, 3),
+  ...[
+    ['5021', 500, 'high', 'Nok', 0],
+    ['5058', 1000, 'low', 'สมชาย', 5],
+  ].map(([orderNumber, amount, side, creatorName, offset]) => ({
+    orderNumber, amount, side, creatorName, offset, betType: 'pre_quote', status: 'pending_hold',
+  })),
+];
+
 const sampleBank = {
   bankName: 'กสิกรไทย', accountNumber: '012-3-45678-9', accountName: 'บจก. ตัวอย่าง',
   note: 'โอนจากบัญชีชื่อตัวเองเท่านั้น',
@@ -73,6 +84,11 @@ const CARD_SPECS = {
     build: () => ft.generatePendingBoardFlex(board),
     // 21 Nov: the accept button sends "ต #NNNN" instead of "ต NNNN".
     expectedDiff: (s) => s.replace(/"text":"ต #(\d{4})"/g, '"text":"ต $1"'),
+  },
+  'กระดานดวล (มีแผลรอราคาช่าง)': {
+    where: 'กลุ่ม',
+    build: () => ft.generatePendingBoardFlex(boardWithWaiting),
+    after: 'กระดานดวล',
   },
   'จับคู่ไม่สำเร็จ': {
     rename: 'จับคู่ไม่สำเร็จ (กดในกลุ่ม: ส่งครั้งเดียวต่อแผล)',
