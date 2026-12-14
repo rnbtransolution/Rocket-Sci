@@ -187,7 +187,7 @@ check('next rocket\'s quote does not revive it', cAfter?.status === 'cancelled' 
 console.log('\n[4] Opening the next rocket after a resolved round');
 await rpc('adminResolveBets', [420, 400, 450]);
 const before = (await rpc('getDashboardData')).inFlightRounds.length;
-await rpc('adminOpenNextRocket', ['ALL', 'ROCKET_E', 'quote', 330, 380, false, false]);
+await rpc('adminOpenNextRocket', ['ALL', 'ROCKET_E', 'quote', 330, 380, false, false, true]);
 const after = (await rpc('getDashboardData')).inFlightRounds.length;
 check('no empty in-flight round is parked', after === before, `before=${before} after=${after}`);
 
@@ -228,7 +228,7 @@ await say(P1, 'ชล400');
 const f = await newestOrder((b) => b.status === 'pending_match');
 await say(P2, `ต ${f.orderNumber} 400`);
 await say(P1, 'ชถ250'); // stays open on the board
-await rpc('adminOpenNextRocket', ['ALL', 'ROCKET_G', 'quote', 330, 380, false, false]); // parks F
+await rpc('adminOpenNextRocket', ['ALL', 'ROCKET_G', 'quote', 330, 380, false, false, true]); // parks F
 await say(P1, 'ชถ250');
 const anon = async (functionName, args = []) => mf.dispatchFetch('http://localhost/api/run', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ functionName, args }),

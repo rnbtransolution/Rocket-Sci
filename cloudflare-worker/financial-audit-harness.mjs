@@ -557,7 +557,7 @@ try {
     await sendGroupLineEvent(env, ctx, AK_ID, `ต #${ordA.orderNumber}`);
 
     // Launch Rocket A & Open Rocket B (quote 400-450) while Rocket A is in the air
-    const openNextRes = await rpc(env, ctx, 'adminOpenNextRocket', ['ALL', 'บั้งไฟ B', 'quote', 400, 450, false, true]);
+    const openNextRes = await rpc(env, ctx, 'adminOpenNextRocket', ['ALL', 'บั้งไฟ B', 'quote', 400, 450, false, true, true]);
     assert.equal(openNextRes.success, true);
     assert.equal(openNextRes.inFlightRounds.length, 1);
 
