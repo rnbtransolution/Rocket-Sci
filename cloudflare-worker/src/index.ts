@@ -63,6 +63,9 @@ import {
   getInFlightRounds,
   saveInFlightRounds,
   parkCurrentRoundToInFlight,
+  unfinishedSettlementBlock,
+  isFinishedRound,
+  boardHasOrders,
   newRoundId,
   bangkokDay,
   dailySettledKey,
@@ -1726,6 +1729,11 @@ if (
           const roundName = args[0] || 'บั้งไฟสด';
           const targetMin = Number(args[1]) || 330;
           const targetMax = Number(args[2]) || 380;
+          const openCurStr = await state(env).get('ACTIVE_ROUND');
+          const openBlock = unfinishedSettlementBlock(openCurStr ? JSON.parse(openCurStr) : null);
+          if (openBlock) {
+            result = { success: false, error: openBlock };
+          } else {
           const parked = await parkCurrentRoundToInFlight(env, ctx, false);
           await state(env).put('ACTIVE_ROUND', JSON.stringify({
             roundId: newRoundId(),
@@ -1744,6 +1752,7 @@ if (
             refundedPending: parked.refundedPending,
             refundedUnquoted: parked.refundedUnquoted,
           };
+          }
 
         } else if (functionName === 'adminOpenNextRocket') {
           // Concurrent Rocket Rounds:
@@ -1757,6 +1766,26 @@ if (
           const max = Number(args[4]) || 380;
           const isChotoy = Boolean(args[5]);
           const broadcastLine = args[6] !== false;
+          const confirmedCloseOpen = args[7] === true;
+
+          // Second layer. Opening the next rocket closes the one on the board.
+          // A half-paid settlement must be finished first, and closing a rocket
+          // that is still taking bets (no Final Call yet) needs the admin to
+          // say so: its open orders are refunded and its duels go in the air.
+          const nextCurStr = await state(env).get('ACTIVE_ROUND');
+          const nextCur = nextCurStr ? JSON.parse(nextCurStr) : null;
+          const nextBlock = unfinishedSettlementBlock(nextCur);
+          const stillOpen = Boolean(nextCur && nextCur.status === 'ACTIVE' && (await boardHasOrders(env)));
+          if (nextBlock) {
+            result = { success: false, error: nextBlock };
+          } else if (stillOpen && !confirmedCloseOpen) {
+            result = {
+              success: false,
+              needsConfirm: 'close_open_round',
+              roundName: nextCur.name || 'บั้งไฟสด',
+              error: `บั้งไฟ "${nextCur.name || 'บั้งไฟสด'}" ยังเปิดรับดวลอยู่ (ยังไม่ได้กดบั้งไฟออก/ปิดรับดวล)`,
+            };
+          } else {
 
           const parked = await parkCurrentRoundToInFlight(env, ctx, true);
 
@@ -1805,6 +1834,7 @@ if (
             targets,
             results: sendResults,
           };
+          }
 
         } else if (functionName === 'adminVoidInFlightRound') {
           const roundId = String(args[0] || '').trim();
@@ -2167,12 +2197,35 @@ if (
           const messageText = args[1];
           const targets = await resolveTargetGroupIds(target, env);
 
-          if (targets.length === 0) {
+          const isObjMsg = typeof messageText === 'object' && messageText !== null;
+          const cleanMsg = !isObjMsg ? String(messageText || '').replace(/\s+/g, '').toLowerCase() : '';
+          const msgRoundStr = await state(env).get('ACTIVE_ROUND');
+          const msgRound = msgRoundStr ? JSON.parse(msgRoundStr) : null;
+          // Second layer: a typed command that would act on the wrong rocket
+          // is refused before anything is sent to the group.
+          let msgRefusal: string | null = null;
+          if (!isObjMsg) {
+            const isBareRange = /^(\d{3})\s*[-/]\s*(\d{3})$/.test(String(messageText).trim());
+            if (isBareRange && !(msgRound && msgRound.roundId && msgRound.status === 'ACTIVE' && msgRound.quoteReleased === true)) {
+              // Before the first price this only changed the stored numbers:
+              // the group saw a price, but the rocket stayed unpriced and every
+              // ชล/ชถ duel was refunded at Final Call.
+              msgRefusal = 'พิมพ์ช่วงราคาในช่องข้อความได้เฉพาะตอนแก้ราคาของบั้งไฟที่เปิดรับดวลและประกาศราคาแล้ว — ประกาศราคาครั้งแรกให้ใช้ปุ่ม "ประกาศราคา"';
+            } else if (['บั้งไฟออก', 'rocketout', 'ปิดรับดวล', 'ปิดรอบ', 'ล็อครอบ'].includes(cleanMsg) && isFinishedRound(msgRound)) {
+              msgRefusal = 'รอบนี้ตัดสินผลหรือโมฆะไปแล้ว ไม่มีรอบที่เปิดรับดวลอยู่ — เปิดรอบใหม่ก่อน';
+            } else if (['เปิดรอบ', 'เปิดรับดวล'].includes(cleanMsg)) {
+              msgRefusal = unfinishedSettlementBlock(msgRound);
+            }
+          }
+
+          if (msgRefusal) {
+            result = { success: false, error: msgRefusal };
+          } else if (targets.length === 0) {
             result = { success: false, error: 'ไม่พบกลุ่ม LINE ที่เชื่อมต่อ (กรุณาตรวจสอบ Active Group ID)' };
           } else {
             let payload: any = messageText;
-            const isObj = typeof messageText === 'object' && messageText !== null;
-            const clean = !isObj ? String(messageText || '').replace(/\s+/g, '').toLowerCase() : '';
+            const isObj = isObjMsg;
+            const clean = cleanMsg;
 
             if (!isObj) {
               // Free text is an announcement first. It acts as a command only
@@ -2280,6 +2333,14 @@ if (
           const target = args[0];
           const roundStr = await state(env).get('ACTIVE_ROUND');
           const round = roundStr ? JSON.parse(roundStr) : { name: 'บั้งไฟสด', targetMin: 330, targetMax: 380 };
+          // A settled or voided rocket stays finished. Flipping it back to
+          // CLOSED made the next price continue it under its old round id.
+          if (isFinishedRound(roundStr ? round : null)) {
+            return new Response(JSON.stringify({ data: { success: false, error: 'รอบนี้ตัดสินผลหรือโมฆะไปแล้ว ไม่มีรอบที่เปิดรับดวลอยู่ — เปิดรอบใหม่ก่อน', round } }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders },
+            });
+          }
           round.status = 'CLOSED';
           round.updatedAt = Date.now();
           await state(env).put('ACTIVE_ROUND', JSON.stringify(round));
@@ -2324,6 +2385,43 @@ if (
           const min = Number(args[2]) || 330;
           const max = Number(args[3]) || 380;
           const isChotoy = Boolean(args[4]);
+          const confirmedCorrection = args[5] === true;
+
+          // Second layer. After Final Call the board still holds the rocket in
+          // the air. A price sent now was applied to THAT rocket: its duels
+          // moved to the new band, it was renamed, and it stayed locked, so
+          // the next rocket could take no bets. The admin almost always means
+          // the next rocket, which must be opened first.
+          const quoteCurRaw = await state(env).get('ACTIVE_ROUND');
+          const quoteCur = quoteCurRaw ? JSON.parse(quoteCurRaw) : null;
+          let quoteRefusal: any = null;
+          if (quoteCur && quoteCur.status === 'CLOSED') {
+            const curName = quoteCur.name || 'บั้งไฟสด';
+            const block = unfinishedSettlementBlock(quoteCur);
+            if (block) {
+              quoteRefusal = { success: false, error: block };
+            } else if (quoteCur.quoteReleased !== true) {
+              quoteRefusal = {
+                success: false,
+                error: `บั้งไฟ "${curName}" ปิดรับดวลแล้วและไม่มีราคาช่าง — ถ้าจะประกาศราคาลำถัดไป ให้กด "เปิดบั้งไฟลำถัดไป" ก่อน`,
+              };
+            } else if (!confirmedCorrection) {
+              // A real correction of the price this rocket flew on is still
+              // possible, but only as a deliberate second step.
+              quoteRefusal = {
+                success: false,
+                needsConfirm: 'correct_closed_price',
+                roundName: curName,
+                oldMin: Number(quoteCur.targetMin),
+                oldMax: Number(quoteCur.targetMax),
+                error: `บั้งไฟ "${curName}" ปิดรับดวลแล้ว ราคานี้จะไปแก้ราคาของลำนี้ (${quoteCur.targetMin}-${quoteCur.targetMax}) — ถ้าจะประกาศราคาลำถัดไป ให้กด "เปิดบั้งไฟลำถัดไป" ก่อน`,
+              };
+            }
+          }
+
+          if (quoteRefusal) {
+            result = quoteRefusal;
+          } else {
 
           // Only preserve the CLOSED lock — that is the Final Call, which
           // exists to stop players placing bets while the rocket is in the air.
@@ -2354,11 +2452,13 @@ if (
           }
           const roundData = {
             roundId: continuesRound ? existing.roundId : newRoundId(),
-            name,
+            // A confirmed correction after Final Call fixes the price only; the
+            // rocket keeps its name.
+            name: isLocked ? (existing.name || name) : name,
             targetMin: min,
             targetMax: max,
             status: isLocked ? existing.status : 'ACTIVE',
-            isChotoy,
+            isChotoy: isLocked ? Boolean(existing.isChotoy) : isChotoy,
             quoteReleased: true,
             updatedAt: Date.now(),
           };
@@ -2375,12 +2475,12 @@ if (
           const reRanged = continuesRound && existing.quoteReleased === true
             ? await reRangeBandOrdersOnRequote(
                 { min: Number(existing.targetMin), max: Number(existing.targetMax) },
-                { min, max }, String(existing.roundId), env, ctx, name)
+                { min, max }, String(existing.roundId), env, ctx, roundData.name)
             : { pending: 0, matched: 0 };
 
-          await releaseHeldPreQuoteOrders(min, max, env, ctx, name);
+          await releaseHeldPreQuoteOrders(min, max, env, ctx, roundData.name);
 
-          const quoteFlex = generateQuoteFlex(name, min, max, isChotoy);
+          const quoteFlex = generateQuoteFlex(roundData.name, min, max, isChotoy);
 
           const targets = await resolveTargetGroupIds(target, env);
           if (targets.length === 0) {
@@ -2393,9 +2493,9 @@ if (
             await appendChatLog(env, {
               timestamp: formatTime(),
               userId: targets[0],
-              displayName: name,
+              displayName: roundData.name,
               sender: 'admin',
-              text: `[เปิดราคา: ${name} (${min}-${max}s)]`,
+              text: `[เปิดราคา: ${roundData.name} (${min}-${max}s)]`,
               type: 'flex',
             });
 
@@ -2410,6 +2510,7 @@ if (
               isQuotaExhausted: !!quotaError,
               results: sendResults,
             };
+          }
           }
         } else if (functionName === 'adminBroadcastVoidRound') {
           const target = args[0];
@@ -2809,8 +2910,8 @@ if (
           }
         } else if (functionName === 'adminResolveBets') {
           const finalSecondsParsed = parseFlightSeconds(args[0]);
-          const tMin = Number(args[1]) || 330;
-          const tMax = Number(args[2]) || 380;
+          // The round the console was showing when the admin pressed settle.
+          const expectedRoundId = args[3] ? String(args[3]) : '';
           if (finalSecondsParsed === null) {
             return new Response(JSON.stringify({ success: false, error: 'กรุณาระบุเวลาบินจริง (วินาที) ให้ถูกต้องก่อนตัดสินผล' }), {
               status: 400,
@@ -2824,6 +2925,31 @@ if (
           // A different time would settle one rocket on two results.
           const lockStr = await state(env).get('ACTIVE_ROUND');
           const lockRound = lockStr ? JSON.parse(lockStr) : null;
+
+          // Second layer: this button settles the rocket on the BOARD. With a
+          // rocket in the air the admin may be holding that rocket's flight
+          // time, so the console must name the round it means, and a stale
+          // screen (a new rocket opened in another tab) is refused too.
+          const inFlightNow = await getInFlightRounds(env);
+          const boardRoundId = lockRound?.roundId ? String(lockRound.roundId) : '';
+          if ((expectedRoundId && expectedRoundId !== boardRoundId) || (!expectedRoundId && inFlightNow.length > 0)) {
+            const msg = inFlightNow.length > 0
+              ? `มีบั้งไฟบนฟ้า ${inFlightNow.length} ลำ — ปุ่มนี้ตัดสินผลบั้งไฟ "${lockRound?.name || 'บั้งไฟสด'}" ที่อยู่บนกระดานเท่านั้น หน้าจอไม่ตรงกับรอบปัจจุบัน รีเฟรชแล้วลองใหม่ (เวลาของลำที่บินอยู่ ให้กรอกที่การ์ดของลำนั้น)`
+              : 'หน้าจอไม่ตรงกับรอบปัจจุบัน (มีการเปิดรอบใหม่) รีเฟรชแล้วลองใหม่';
+            return new Response(JSON.stringify({ success: false, error: msg, data: { success: false, error: msg, roundMismatch: true } }), {
+              status: 409,
+              headers: { 'Content-Type': 'application/json', ...corsHeaders },
+            });
+          }
+
+          // The band is the one announced to the group, not whatever is in the
+          // console's form fields (those can be edited without publishing).
+          // Only an unpriced rocket takes the typed band, as a fallback for
+          // orders with no range of their own (normally none: unpriced ชล/ชถ
+          // are refunded below).
+          const priced = Boolean(lockRound && lockRound.quoteReleased === true && Number(lockRound.targetMin) > 0 && Number(lockRound.targetMax) > 0);
+          const tMin = priced ? Number(lockRound.targetMin) : (Number(args[1]) || 330);
+          const tMax = priced ? Number(lockRound.targetMax) : (Number(args[2]) || 380);
           const prior = lockRound?.partialSettlement;
           if (prior && prior.roundId === (lockRound.roundId ?? null) && prior.finalSeconds !== undefined
             && (prior.finalSeconds !== finalSeconds || prior.tMin !== tMin || prior.tMax !== tMax)) {

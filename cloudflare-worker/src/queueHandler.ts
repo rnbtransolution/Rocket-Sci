@@ -33,6 +33,30 @@ import {
 const FINISHED_ORDER_STATUSES = ['cancelled', 'settled', 'resolved', 'void'];
 
 /**
+ * Why no new rocket may be opened (nor this one reopened or re-priced) yet:
+ * the round's settlement stopped part-way and must be finished first, on the
+ * same flight time. Opening the next rocket used to park the unpaid pairs and
+ * lose that lock, so they could be settled on a different time. Null = clear.
+ */
+export function unfinishedSettlementBlock(round: any): string | null {
+  const p = round && round.partialSettlement;
+  if (!p || round.status !== 'CLOSED') return null;
+  const paid = Array.isArray(p.orderNumbers) ? p.orderNumbers.length : 0;
+  return `บั้งไฟ "${round.name || 'บั้งไฟสด'}" จ่ายผลไปแล้ว ${paid} แผล แต่ยังจ่ายไม่ครบ — กดตัดสินผลซ้ำด้วยเวลาเดิม ${p.finalSeconds} วิ ให้ครบก่อน`;
+}
+
+/** A rocket that is already settled or voided: Final Call on it means nothing. */
+export function isFinishedRound(round: any): boolean {
+  return !round || round.status === 'RESOLVED' || round.status === 'VOID';
+}
+
+/** True while the board holds any open order or live duel. */
+export async function boardHasOrders(env: Env): Promise<boolean> {
+  const [pending, matched] = await Promise.all([getPendingOrdersList(env), getMatchedOrdersList(env)]);
+  return pending.length > 0 || matched.some((o) => o && o.status === 'matched');
+}
+
+/**
  * A bare "ต 1234" naming an order that finished this recently is not read as
  * an amount (see the explicit-order branch of the match commands).
  */
@@ -555,7 +579,10 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
     }
 
     // ── 5. Admin Commands (e.g. "เปิด [ชื่อ]", "ปิดรอบ") ──
-    const openRoundRegex = /^(เปิดรอบ|เปิด|รอบ)\s*(.+)$/; // longest first, or "เปิดรอบ X" is named "รอบ X"
+    // Only "เปิดรอบ <ชื่อ>". This used to accept any admin message starting
+    // with เปิด or รอบ, so chat such as "รอบนี้ราคาดี" or "เปิดเลย" closed the
+    // rocket on the board and opened a new one.
+    const openRoundRegex = /^เปิดรอบ\s*(\S.{0,39})$/;
     if (openRoundRegex.test(text)) {
       if (!(await isSenderLineAdmin(userId, env))) {
         const unauthFlex = generateNoticeFlex('ไม่มีสิทธิ์ใช้คำสั่งนี้', 'คำสั่งเปิดรอบใช้ได้เฉพาะแอดมิน', 'error');
@@ -563,7 +590,21 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
         return;
       }
       const match = text.match(openRoundRegex);
-      const roundName = match ? match[2].trim() : 'รอบดวลสด';
+      const roundName = match ? match[1].trim() : 'รอบดวลสด';
+      // Second layer: the rocket on the board must be finished or closed
+      // (ปิดรับดวล) first, and any half-paid settlement completed.
+      const curStr = await state(env).get('ACTIVE_ROUND');
+      const cur = curStr ? JSON.parse(curStr) : null;
+      const blocked = unfinishedSettlementBlock(cur)
+        || (cur && cur.status === 'ACTIVE' && (await boardHasOrders(env))
+          ? `บั้งไฟ "${cur.name || 'บั้งไฟสด'}" ยังเปิดรับดวลและมีแผลอยู่ — พิมพ์ "ปิดรับดวล" ก่อน แล้วค่อยเปิดรอบใหม่`
+          : null);
+      if (blocked) {
+        const refuse = generateNoticeFlex('ยังเปิดรอบใหม่ไม่ได้', blocked, 'warning');
+        if (replyToken) await replyToLine(replyToken, refuse, env, !isGroup);
+        else await pushToLine(userId, refuse, env);
+        return;
+      }
       // Park the previous rocket first, exactly as the Admin Console does. This
       // used to overwrite ACTIVE_ROUND in place: the previous rocket's matched
       // orders stayed on the board and settled on the NEXT rocket's flight
@@ -604,6 +645,15 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
       const roundStr = await state(env).get('ACTIVE_ROUND');
       let roundName = 'รอบดวลสด';
       let quoteReleased = false;
+      // A settled or voided rocket stays finished: flipping it back to CLOSED
+      // made the next price continue the old rocket under its old id.
+      const before = roundStr ? JSON.parse(roundStr) : null;
+      if (isFinishedRound(before)) {
+        const doneFlex = generateNoticeFlex('รอบนี้จบไปแล้ว', 'ไม่มีรอบที่เปิดรับดวลอยู่ — เปิดรอบใหม่ก่อน', 'warning');
+        if (replyToken) await replyToLine(replyToken, doneFlex, env, !isGroup);
+        else await pushToLine(userId, doneFlex, env);
+        return;
+      }
       if (roundStr) {
         const round = JSON.parse(roundStr) as RocketRound;
         round.status = 'CLOSED';

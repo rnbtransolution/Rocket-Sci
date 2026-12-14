@@ -208,7 +208,7 @@ console.log('\nVOID ROUND + adminBroadcastQuote — must reopen to ACTIVE');
   // (without it the handler exits early with "no group" before checking round status).
   const env = await fresh('void-requote', { ...ACTIVE, status: 'VOID' });
   const kvC = await env.kvC();
-  await kvC.put('ACTIVE_GROUP_ID', 'Ctest001');
+  await kvC.put('ACTIVE_GROUP_ID', 'C0123456789abcdef0123456789abcdef');
 
   check('starts VOID', (await env.roundStatus()) === 'VOID');
   await env.rpc('adminBroadcastQuote', ['ALL', 'รอบใหม่', 300, 350, false]);

@@ -539,7 +539,24 @@ export default function App() {
     }
 
     try {
-      const res = await runBackendFunction('adminBroadcastQuote', [broadcastTargetGroup || 'ALL', name, min, max, isChotoy]);
+      let res = await runBackendFunction('adminBroadcastQuote', [broadcastTargetGroup || 'ALL', name, min, max, isChotoy]);
+      // After Final Call the board still holds the rocket in the air. A price
+      // now corrects THAT rocket, so it takes a deliberate second step.
+      if (res && res.needsConfirm === 'correct_closed_price') {
+        const ok = await ask({
+          title: `แก้ราคาของ "${res.roundName}" ที่ปิดรับดวลแล้ว?`,
+          items: [
+            `ราคาเดิม ${res.oldMin}-${res.oldMax} วิ → ราคาใหม่ ${min}-${max} วิ`,
+            'คู่ดวลราคาช่างของลำนี้ทุกคู่จะย้ายไปราคาใหม่ และแจ้งผู้เล่นทาง DM',
+            'ถ้าจะประกาศราคาบั้งไฟลำถัดไป ให้กดยกเลิก แล้วไปที่ "เปิดบั้งไฟลำถัดไป" ก่อน',
+          ],
+          tone: 'danger',
+          typeToConfirm: 'แก้ราคา',
+          confirmLabel: 'แก้ราคาลำนี้',
+        });
+        if (!ok) return;
+        res = await runBackendFunction('adminBroadcastQuote', [broadcastTargetGroup || 'ALL', name, min, max, isChotoy, true]);
+      }
       if (res && res.success === false) {
         addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
       } else {
@@ -938,7 +955,7 @@ export default function App() {
 
     setIsOpeningNextRocket(true);
     try {
-      const res = await runBackendFunction('adminOpenNextRocket', [
+      const openArgs = [
         broadcastTargetGroup || 'ALL',
         cleanName,
         nextRocketMode,
@@ -946,7 +963,23 @@ export default function App() {
         nextRocketMode === 'quote' ? Number(nextRocketMax) : 0,
         Boolean(nextRocketChotoy),
         Boolean(nextRocketBroadcast),
-      ]);
+      ];
+      let res = await runBackendFunction('adminOpenNextRocket', openArgs);
+      // The rocket on the board is still taking bets (no Final Call yet).
+      if (res && res.needsConfirm === 'close_open_round') {
+        const ok = await ask({
+          title: `ปิดรับดวล "${res.roundName}" แล้วเปิด "${cleanName}"?`,
+          items: [
+            `"${res.roundName}" ยังไม่ได้กดบั้งไฟออก/ปิดรับดวล`,
+            'แผลที่ยังไม่มีคู่จะถูกยกเลิกและคืนแต้ม คู่ที่ต่อติดแล้วย้ายไปรอผลในคิวบั้งไฟบนฟ้า',
+            'กลุ่ม LINE จะไม่ได้รับการ์ดบั้งไฟออก ถ้าต้องการให้กลุ่มรู้ ให้กด "บั้งไฟออกแล้ว" ก่อน',
+          ],
+          tone: 'danger',
+          confirmLabel: 'ปิดรับดวลและเปิดลำถัดไป',
+        });
+        if (!ok) return;
+        res = await runBackendFunction('adminOpenNextRocket', [...openArgs, true]);
+      }
       if (res && res.success === false) {
         addToast(`เปิดรอบถัดไปไม่สำเร็จ: ${res.message || res.error || 'เกิดข้อผิดพลาด'}`, 'danger');
         return;
@@ -1173,7 +1206,9 @@ export default function App() {
       return;
     }
 
-    if (!targetMin || !targetMax || Number(targetMin) >= Number(targetMax)) {
+    // A priced rocket settles on its announced price; only an unpriced one
+    // needs the form fields filled in.
+    if (!activeRoundObj?.quoteReleased && (!targetMin || !targetMax || Number(targetMin) >= Number(targetMax))) {
       addToast('กรุณาระบุช่วงราคาช่าง (Min ต้องน้อยกว่า Max) ก่อนชำระแต้มครับ', 'warning');
       return;
     }
@@ -1189,6 +1224,12 @@ export default function App() {
    * high side wins, inside it is a draw refunded in full. The winner gets their
    * stake back plus the loser's stake less a 10% fee (Math.round).
    */
+  // The band a settlement of the board's rocket uses: the announced price, or
+  // the form fields for a rocket that was never priced.
+  const settleBand = () => (activeRoundObj?.quoteReleased && Number(activeRoundObj.targetMin) > 0 && Number(activeRoundObj.targetMax) > 0
+    ? { min: Number(activeRoundObj.targetMin), max: Number(activeRoundObj.targetMax) }
+    : { min: Number(targetMin) || 330, max: Number(targetMax) || 380 });
+
   const computePayouts = (timeSec, tMin, tMax) => bets.filter(b => b.status === 'matched').map(b => {
     const minSec = Number.isFinite(Number(b.rangeMin)) && Number(b.rangeMin) > 0 ? Number(b.rangeMin) : tMin;
     const maxSec = Number.isFinite(Number(b.rangeMax)) && Number(b.rangeMax) > 0 ? Number(b.rangeMax) : tMax;
@@ -1220,6 +1261,7 @@ export default function App() {
       title: `ยืนยันผล ${timeSec} วิ?`,
       // A round with no matched pair still reports its flight time to the group.
       items: preview.length > 0 ? [
+        ...(inFlightRounds.length > 0 ? [`ผลนี้เป็นของ "${activeRoundObj?.name || rocketName || 'ลำบนกระดาน'}" ไม่ใช่ลำที่บินอยู่ (${inFlightRounds.map((f) => f.name).join(', ')}) — เวลาของลำที่บินอยู่ให้กรอกที่การ์ดของลำนั้น`] : []),
         `ตัดสินผล ${preview.length} คู่ของรอบ ${activeRoundObj?.name || rocketName || 'ปัจจุบัน'}`,
         `จ่ายผู้ชนะรวม ${totals.paid.toLocaleString()} pt · คืนคู่เสมอ ${totals.refund.toLocaleString()} pt`,
         `ค่าธรรมเนียมรวม ${totals.fee.toLocaleString()} pt`,
@@ -1236,8 +1278,9 @@ export default function App() {
   // Settle bets and calculate payouts (instant, no animations)
   const resolveMatchedBets = async (finalTime) => {
     const timeSec = Number(finalTime);
-    const tMin = targetMin ? Number(targetMin) : 330;
-    const tMax = targetMax ? Number(targetMax) : 380;
+    // The Worker settles on the price announced to the group; the form fields
+    // can hold an edit that was never published.
+    const { min: tMin, max: tMax } = settleBand();
     const name = rocketName || 'ช่างบั้งไฟสด';
 
     setFlightLogs(prev => [`Telemetry link settled. Final Air Time: ${finalTime}s.`, ...prev]);
@@ -1254,7 +1297,7 @@ export default function App() {
     });
 
     try {
-      const data = await runBackendFunction('adminResolveBets', [finalTime, tMin, tMax]);
+      const data = await runBackendFunction('adminResolveBets', [finalTime, tMin, tMax, activeRoundObj?.roundId || '']);
       if (data && data.success === false) {
         // Partly settled or refused: nothing is paid twice, so a retry is safe.
         addToast(`ตัดสินผลไม่สำเร็จ: ${data.error || data.message || 'ไม่ทราบสาเหตุ'}`, 'error');
@@ -2370,8 +2413,7 @@ export default function App() {
 
           {/* TAB 2: FINAL RESULT TELEMETRY & ROUND SETTLEMENT */}
           {adminTab === 'settle' && (() => {
-            const tMinNum = Number(targetMin) || 0;
-            const tMaxNum = Number(targetMax) || 0;
+            const { min: tMinNum, max: tMaxNum } = settleBand();
             const hasTime = customRocketTime !== '' && Number(customRocketTime) > 0;
             const timeSec = Number(customRocketTime);
             const preview = hasTime ? computePayouts(timeSec, tMinNum || 330, tMaxNum || 380) : [];
