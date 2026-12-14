@@ -90,6 +90,13 @@ const CARD_SPECS = {
     build: () => ft.generatePendingBoardFlex(boardWithWaiting),
     after: 'กระดานดวล',
   },
+  // 14 Dec: a rocket with no pairs gets a kilo card with one body line, so it
+  // lines up with the other group cards instead of a wider header-only strip.
+  'ผลการแข่งขัน (ไม่มีคู่ดวล)': {
+    where: 'กลุ่ม',
+    build: () => ft.generateSettlementFlex('บั้งไฟสด', 176, 330, 380, []),
+    after: 'ผลการแข่งขัน + ผลดวล',
+  },
   'จับคู่ไม่สำเร็จ': {
     rename: 'จับคู่ไม่สำเร็จ (กดในกลุ่ม: ส่งครั้งเดียวต่อแผล)',
   },

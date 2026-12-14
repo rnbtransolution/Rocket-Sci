@@ -285,17 +285,20 @@ export function generateSettlementFlex(name: string, finalSeconds: number, tMin:
     bubble({
       tone: 'info',
       icon: 'flag',
-      size: 'mega',
+      // mega only when there is a pairs table to fit. A wider bubble with no
+      // table sat out of line with the kilo cards around it: in a narrow LINE
+      // desktop window it is pushed left under the avatar.
+      size: shown.length > 0 ? 'mega' : 'kilo',
       compact: true,
       eyebrow: `ผลการแข่งขัน · ${name}`,
       title: `เวลาบิน ${finalSeconds} วิ`,
-      sub: `ช่าง ${tMin}–${tMax} วิ · ${orders.length > 0 ? `ตัดสินผล ${orders.length} คู่` : 'รอบนี้ไม่มีคู่ดวล'}`,
+      sub: `ช่าง ${tMin}–${tMax} วิ${orders.length > 0 ? ` · ตัดสินผล ${orders.length} คู่` : ''}`,
       body: shown.length > 0
         ? [
             ...duelTable(shown),
             ...(orders.length > shown.length ? [note(`และอีก ${orders.length - shown.length} คู่`, 'sm')] : []),
           ]
-        : undefined,
+        : [note('รอบนี้ไม่มีคู่ดวล แต้มของทุกคนไม่เปลี่ยน', 'sm')],
     })
   );
 }
