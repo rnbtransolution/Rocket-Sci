@@ -48,5 +48,5 @@ export function useFinanceReport(enabled, backend, transactions) {
   const days = Object.entries(history || {}).filter(([day]) => includes(day));
   const fees = days.reduce((sum, [, d]) => sum + d.fees, 0);
   const partial = days.some(([, d]) => d.partial);
-  return { rows, period, setPeriod, from, to, setCustom, fees, partial, invalid, history };
+  return { rows, period, setPeriod, from, to, setCustom, fees, partial, invalid, history, days };
 }

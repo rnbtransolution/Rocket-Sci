@@ -1,11 +1,9 @@
+import { financeTotals, printFinanceReport } from './financePdf.js';
+
 export function FinanceReport({ report, isWithdrawal }) {
-  const { rows, period, setPeriod, from, to, setCustom, fees, partial, invalid, history } = report;
-  let deposits = 0, payouts = 0;
-  for (const t of rows) {
-    if (t.status !== 'success' || ['ADMIN_ADJUST', 'RESULT_CORRECTION'].includes(t.slipRef)) continue;
-    if (isWithdrawal(t)) payouts += Math.abs(Number(t.actualAmount) || 0);
-    else deposits += Number(t.actualAmount) || 0;
-  }
+  const { rows, period, setPeriod, from, to, setCustom, fees, partial, invalid, history, days } = report;
+  const { deposits, payouts } = financeTotals(rows, isWithdrawal);
+  const exportPdf = () => printFinanceReport({ rows, from, to, fees, days, partial, historyOk: Boolean(history), isWithdrawal });
   const feeText = history === null ? 'กำลังโหลด…' : history === false ? 'โหลดไม่สำเร็จ' : fees.toLocaleString('th-TH') + ' pt';
   return <section aria-label="สรุปการเงิน" className="space-y-3 text-xs text-[#3B424C]">
     <div className="flex flex-wrap items-center gap-2">
@@ -13,6 +11,10 @@ export function FinanceReport({ report, isWithdrawal }) {
         <button key={key} aria-pressed={period === key} onClick={() => setPeriod(key)}
           className="rounded-lg border border-[#D9DDE2] px-3 py-2 aria-pressed:bg-[#1E4DB7] aria-pressed:text-white">{label}</button>)}
       <span>กรุงเทพฯ (GMT+7)</span>
+      <button onClick={exportPdf} disabled={invalid || history === null}
+        className="ml-auto rounded-lg border border-[#1E4DB7] px-3 py-2 font-semibold text-[#1E4DB7] hover:bg-[#EEF4FF] disabled:opacity-40">
+        ส่งออก PDF
+      </button>
     </div>
     <div className="flex flex-wrap gap-3">
       {[from, to].map((value, i) => <label key={i}>{i ? 'ถึง' : 'จาก'}
