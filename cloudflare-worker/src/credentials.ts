@@ -30,7 +30,7 @@
 import { StateStore } from './state.js';
 
 /** Password maximum age. After this the account is locked out at login. */
-export const PASSWORD_MAX_AGE_DAYS = 30;
+export const PASSWORD_MAX_AGE_DAYS = 90;
 const PASSWORD_MAX_AGE_MS = PASSWORD_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
 
 /**
@@ -304,7 +304,7 @@ export async function verifyAdminLogin(
   if (ageMs > PASSWORD_MAX_AGE_MS) {
     return {
       status: 'expired',
-      daysOverdue: Math.floor(ageMs / PASSWORD_MAX_AGE_MS) - PASSWORD_MAX_AGE_DAYS,
+      daysOverdue: Math.floor(ageMs / (24 * 60 * 60 * 1000)) - PASSWORD_MAX_AGE_DAYS,
       mustChange: true,
     };
   }
