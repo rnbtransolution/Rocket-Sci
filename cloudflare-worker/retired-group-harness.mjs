@@ -149,16 +149,21 @@ console.log('\nLEAVE EVENT');
   const env = await freshEnv('c');
   await env.kvC.put('ACTIVE_GROUP_ID', OTHER);
   await env.kvC.put('LINE_GROUPS', JSON.stringify([env.group(LIVE), env.group(OTHER)]));
+  // Read the Worker's own view: the KV copy is written in the background.
+  const view = async () => {
+    const d = await env.rpc('getDashboardData');
+    return { groups: d.lineGroups || [], active: d.activeGroupId || '' };
+  };
   await env.leave(OTHER);
-  const stored = JSON.parse((await env.kvC.get('LINE_GROUPS')) || '[]');
+  const stored = (await view()).groups;
   check('group the bot left is removed', ids(stored) === LIVE, ids(stored));
-  check('active group moves to the remaining group', (await env.kvC.get('ACTIVE_GROUP_ID')) === LIVE,
-    String(await env.kvC.get('ACTIVE_GROUP_ID')));
+  check('active group moves to the remaining group', (await view()).active === LIVE,
+    String((await view()).active));
 
   await env.leave(LIVE);
-  const after = JSON.parse((await env.kvC.get('LINE_GROUPS')) || '[]');
+  const after = (await view()).groups;
   check('leaving the last group empties the list', after.length === 0, ids(after));
-  check('...and clears the active group', !(await env.kvC.get('ACTIVE_GROUP_ID')), String(await env.kvC.get('ACTIVE_GROUP_ID')));
+  check('...and clears the active group', !(await view()).active, String((await view()).active));
   check('no push was sent for a leave event', env.pushes.length === 0, String(env.pushes.length));
   await env.dispose();
 }

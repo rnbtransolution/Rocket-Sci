@@ -82,10 +82,12 @@ async function freshEnv(suffix) {
     await kvC.put(`USER_${P2.shortId}`, prof(P2, bal2));
     await kvC.put(`RAW_LINE_${P2.shortId}`, P2.lineUserId);
     await kvC.put('ACTIVE_ROUND', JSON.stringify({ name: 'บั้งไฟสด', status: 'ACTIVE' }));
+    // Groups must be approved before the bot answers there.
+    await kvC.put('ACTIVE_GROUP_ID', 'C0000000000000000000000000000a001');
   }
 
   let seq = 0;
-  async function say(user, text, groupId = 'Cgroup001') {
+  async function say(user, text, groupId = 'C0000000000000000000000000000a001') {
     const eventId = `e${++seq}`;
     const body = JSON.stringify({
       destination: 'Utest',
