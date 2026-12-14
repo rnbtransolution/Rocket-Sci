@@ -548,7 +548,7 @@ export default function App() {
           items: [
             `ราคาเดิม ${res.oldMin}-${res.oldMax} วิ → ราคาใหม่ ${min}-${max} วิ`,
             'คู่ดวลราคาช่างของลำนี้ทุกคู่จะย้ายไปราคาใหม่ และแจ้งผู้เล่นทาง DM',
-            'ถ้าจะประกาศราคาบั้งไฟลำถัดไป ให้กดยกเลิก แล้วไปที่ "เปิดบั้งไฟลำถัดไป" ก่อน',
+            'ถ้าจะประกาศราคาบั้งไฟลำถัดไป ให้กดยกเลิก แล้วไปที่ "เปิดบั้งไฟ" ก่อน',
           ],
           tone: 'danger',
           typeToConfirm: 'แก้ราคา',
@@ -1483,19 +1483,76 @@ export default function App() {
   // Worker/GAS report an open round as 'ACTIVE'; legacy builds used 'OPEN'.
   const isRoundOpen = roundStatus === 'ACTIVE' || roundStatus === 'OPEN';
 
+  // Where the current rocket is in its life, so the console can point at the
+  // next thing to do. Display only: it reads round state and never changes it.
+  // The side menu (รอบแข่ง) uses the same four steps, names and order, so a
+  // step and its page always read the same.
+  const FLOW_STEPS = [
+    { n: 1, tab: 'next_rocket', label: 'เปิดบั้งไฟ', hint: 'ยังไม่มีรอบที่เปิดรับ เริ่มจากตั้งชื่อบั้งไฟแล้วเปิดรอบ', action: 'ไปเปิดบั้งไฟ' },
+    { n: 2, tab: 'quote', label: 'ออกราคาช่าง', hint: 'รอบเปิดแล้ว ผู้เล่นเปิดแผลล่วงหน้าได้ ประกาศราคาช่างเมื่อช่างต่อยราคา', action: 'ไปออกราคาช่าง' },
+    { n: 3, tab: 'bets', label: 'กระดานดวล · ปิดรับ', hint: 'กำลังรับดวล พอบั้งไฟขึ้นให้กด “บั้งไฟออกแล้ว” ที่หน้ากระดานดวล เพื่อปิดรับทันที', action: 'ไปกระดานดวล' },
+    { n: 4, tab: 'settle', label: 'ป้อนผลเวลา', hint: 'ปิดรับแล้ว ใส่เวลาบินเพื่อตัดสินผลและจ่ายแต้ม ถ้าจะเปิดลำถัดไประหว่างที่ลำนี้ยังบินอยู่ ให้กด “เปิดบั้งไฟ” ก่อนประกาศราคา', action: 'ไปป้อนผลเวลา' },
+  ];
+  const flowCurrent = isRoundOpen
+    ? (activeRoundObj?.quoteReleased ? 3 : 2)
+    : roundStatus === 'CLOSED' ? 4 : 1;
+  const flowStep = FLOW_STEPS[flowCurrent - 1];
+  const stepOfTab = (tab) => FLOW_STEPS.find((st) => st.tab === (tab === 'rocket' ? 'quote' : tab));
+  // Round state of a step: done, where the round is now, or not reached yet.
+  const stepState = (n) => (n < flowCurrent ? 'done' : n === flowCurrent ? 'now' : 'later');
+
+  // Step 3: lock the round and tell the group the rocket is up. Same call as
+  // the card on ประกาศและสรุปรายวัน; kept here so กระดานดวล has it too.
+  const closeForLaunch = async (group = 'ALL') => {
+    try {
+      const res = await runBackendFunction('adminBroadcastRocketLaunched', [group || 'ALL']);
+      if (res && res.success === false) {
+        addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
+      } else {
+        await forceSyncFreshData();
+        addToast('บั้งไฟออกแล้ว & ปิดรับดวลเรียบร้อย!', 'warning');
+      }
+    } catch {
+      addToast('ส่งไม่สำเร็จ', 'danger');
+    }
+  };
+
+  const StepDot = ({ n, size = 'md' }) => {
+    const st = stepState(n);
+    const dim = size === 'sm' ? 'w-5 h-5 text-[11px]' : 'w-6 h-6 text-[12px]';
+    const tone = st === 'now' ? 'bg-[#1E4DB7] text-white' : st === 'done' ? 'bg-[#E2F2E9] text-[#1B6E43]' : 'bg-[#EEF0F2] text-[#5B636E]';
+    return (
+      <span className={`${dim} rounded-full shrink-0 inline-flex items-center justify-center font-semibold ${tone}`} style={{ aspectRatio: '1 / 1' }}>
+        {st === 'done' ? <Check size={size === 'sm' ? 12 : 13} /> : n}
+      </span>
+    );
+  };
+
   const NAV_GROUPS = ['รอบแข่ง', 'ผู้เล่น', 'การเงิน', 'การตั้งค่า'];
   const navItems = [
     {
+      id: 'next_rocket',
+      activeMatch: (t) => t === 'next_rocket',
+      label: FLOW_STEPS[0].label,
+      step: 1,
+      icon: Rocket,
+      section: 'รอบแข่ง',
+      badge: inFlightRounds.length > 0 ? `${inFlightRounds.length} บินอยู่` : null,
+      attention: inFlightRounds.length > 0,
+    },
+    {
       id: 'quote',
       activeMatch: (t) => t === 'quote' || t === 'rocket',
-      label: 'ออกราคาช่าง',
+      label: FLOW_STEPS[1].label,
+      step: 2,
       icon: Layers,
       section: 'รอบแข่ง',
     },
     {
       id: 'bets',
       activeMatch: (t) => t === 'bets',
-      label: 'กระดานดวล',
+      label: FLOW_STEPS[2].label,
+      step: 3,
       icon: Trophy,
       section: 'รอบแข่ง',
       badge: bets.filter(b => b.status === 'matched' || b.status === 'pending_match').length || null,
@@ -1503,19 +1560,11 @@ export default function App() {
     {
       id: 'settle',
       activeMatch: (t) => t === 'settle',
-      label: 'ป้อนผลเวลา',
+      label: FLOW_STEPS[3].label,
+      step: 4,
       icon: Zap,
       section: 'รอบแข่ง',
       badge: inFlightRounds.length > 0 ? inFlightRounds.length : null,
-      attention: inFlightRounds.length > 0,
-    },
-    {
-      id: 'next_rocket',
-      activeMatch: (t) => t === 'next_rocket',
-      label: 'บั้งไฟลำถัดไป',
-      icon: Rocket,
-      section: 'รอบแข่ง',
-      badge: inFlightRounds.length > 0 ? `${inFlightRounds.length} บินอยู่` : null,
       attention: inFlightRounds.length > 0,
     },
     {
@@ -1524,6 +1573,7 @@ export default function App() {
       label: 'ประกาศและสรุปรายวัน',
       icon: Radio,
       section: 'รอบแข่ง',
+      divider: true,
     },
     {
       id: 'chat',
@@ -1584,19 +1634,7 @@ export default function App() {
   const menuItem = 'w-full min-h-[44px] px-3 py-2 flex items-center gap-2.5 text-left text-[13px] font-medium text-[#16191D] hover:bg-[#F3F4F6] cursor-pointer';
   const passwordExpiringSoon = passwordStatus?.daysUntilExpiry !== undefined && passwordStatus.daysUntilExpiry <= 7;
 
-  // Where the current rocket is in its life, so the console can point at the
-  // next thing to do. Display only: it reads round state and never changes it.
-  const FLOW_STEPS = [
-    { n: 1, tab: 'next_rocket', label: 'เปิดบั้งไฟ', hint: 'ยังไม่มีรอบที่เปิดรับ เริ่มจากตั้งชื่อบั้งไฟแล้วเปิดรอบ', action: 'ไปเปิดบั้งไฟ' },
-    { n: 2, tab: 'quote', label: 'ออกราคาช่าง', hint: 'รอบเปิดแล้ว ผู้เล่นเปิดแผลล่วงหน้าได้ ประกาศราคาช่างเมื่อช่างต่อยราคา', action: 'ไปออกราคาช่าง' },
-    { n: 3, tab: 'broadcast', label: 'บั้งไฟขึ้น ปิดรับ', hint: 'กำลังรับดวล พอบั้งไฟขึ้นให้กด “บั้งไฟออกแล้ว” เพื่อปิดรับทันที', action: 'ไปหน้าปิดรับ' },
-    { n: 4, tab: 'settle', label: 'ป้อนผลเวลา', hint: 'ปิดรับแล้ว ใส่เวลาบินเพื่อตัดสินผลและจ่ายแต้ม ถ้าจะเปิดลำถัดไประหว่างที่ลำนี้ยังบินอยู่ ให้กด “บั้งไฟลำถัดไป” ก่อนประกาศราคา', action: 'ไปป้อนผลเวลา' },
-  ];
-  const flowCurrent = isRoundOpen
-    ? (activeRoundObj?.quoteReleased ? 3 : 2)
-    : roundStatus === 'CLOSED' ? 4 : 1;
-  const flowStep = FLOW_STEPS[flowCurrent - 1];
-  const flowOnStepTab = flowStep.tab === 'quote' ? (adminTab === 'quote' || adminTab === 'rocket') : adminTab === flowStep.tab;
+  const flowOnStepTab = stepOfTab(adminTab)?.n === flowStep.n;
 
   // Preset announcements for the free-text box. Keep the wording clear of
   // "NNN-NNN" and of the words the Worker treats as commands when an admin
@@ -1708,11 +1746,13 @@ export default function App() {
                         onClick={() => (item.onClick ? item.onClick() : setAdminTab(item.id))}
                         aria-current={isActive ? 'page' : undefined}
                         className={`w-full min-h-[40px] flex items-center justify-between gap-2 px-2.5 rounded-md text-left text-sm cursor-pointer ${
+                          item.divider ? 'mt-1.5 border-t border-[#2A2F36] rounded-t-none' : ''
+                        } ${
                           isActive ? 'bg-[#2A2F36] text-white font-medium' : 'text-[#C9CED6] hover:bg-[#1F242A] hover:text-white'
                         }`}
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
-                          <IconComp size={16} className={`shrink-0 ${isActive ? 'text-white' : 'text-[#8A929D]'}`} />
+                          {item.step ? <StepDot n={item.step} size="sm" /> : <IconComp size={16} className={`shrink-0 ${isActive ? 'text-white' : 'text-[#8A929D]'}`} />}
                           <span className="truncate">{item.label}</span>
                         </span>
                         {item.badge !== null && item.badge !== undefined && (
@@ -1855,7 +1895,7 @@ export default function App() {
                   isActive ? 'bg-[#16191D] text-white font-medium' : 'text-[#3B424C] hover:bg-[#F3F4F6]'
                 }`}
               >
-                <IconComp size={14} className="shrink-0" />
+                {item.step ? <StepDot n={item.step} size="sm" /> : <IconComp size={14} className="shrink-0" />}
                 <span className="min-w-0 flex-1 leading-tight">{item.label}</span>
                 {item.badge !== null && item.badge !== undefined && (
                   <span className={`shrink-0 whitespace-nowrap text-[11px] font-mono ${item.attention ? 'px-1 rounded bg-[#F0C46A] text-[#16191D]' : 'opacity-70'}`}>
@@ -1876,22 +1916,21 @@ export default function App() {
                 {FLOW_STEPS.map((st) => {
                   const isCurrent = st.n === flowCurrent;
                   const isDone = st.n < flowCurrent;
+                  // The page open now: a dark bar under the step. Separate from
+                  // the circle, which shows where the ROUND is.
+                  const isHere = stepOfTab(adminTab)?.n === st.n;
                   return (
                     <li key={st.n} className="min-w-0">
                       <button
                         onClick={() => setAdminTab(st.tab)}
-                        aria-current={isCurrent ? 'step' : undefined}
-                        className={`w-full min-h-[48px] px-2 sm:px-3 py-2 flex flex-col sm:flex-row items-center justify-center sm:justify-start gap-1 sm:gap-2 cursor-pointer text-center sm:text-left ${
-                          isCurrent ? 'bg-[#EEF2FB]' : 'bg-white hover:bg-[#F7F8F9]'
-                        }`}
+                        aria-current={isHere ? 'page' : isCurrent ? 'step' : undefined}
+                        className={`w-full min-h-[48px] px-2 sm:px-3 py-2 flex flex-col sm:flex-row items-center justify-center sm:justify-start gap-1 sm:gap-2 cursor-pointer text-center sm:text-left border-b-[3px] ${
+                          isHere ? 'border-[#16191D]' : 'border-transparent'
+                        } ${isCurrent ? 'bg-[#EEF2FB]' : 'bg-white hover:bg-[#F7F8F9]'}`}
                       >
-                        <span className={`w-6 h-6 rounded-full shrink-0 inline-flex items-center justify-center text-[12px] font-semibold ${
-                          isCurrent ? 'bg-[#1E4DB7] text-white' : isDone ? 'bg-[#E2F2E9] text-[#1B6E43]' : 'bg-[#EEF0F2] text-[#5B636E]'
-                        }`}>
-                          {isDone ? <Check size={13} /> : st.n}
-                        </span>
+                        <StepDot n={st.n} />
                         <span className={`text-[12px] sm:text-[13px] leading-tight ${
-                          isCurrent ? 'font-semibold text-[#1E4DB7]' : isDone ? 'text-[#3B424C]' : 'text-[#5B636E]'
+                          isHere ? 'font-semibold text-[#16191D]' : isCurrent ? 'font-semibold text-[#1E4DB7]' : isDone ? 'text-[#3B424C]' : 'text-[#5B636E]'
                         }`}>
                           {st.label}
                         </span>
@@ -1904,6 +1943,12 @@ export default function App() {
                 <div className="min-w-0 flex flex-col gap-0.5">
                   <span className="text-[13px] text-[#16191D]">
                     <span className="font-semibold">ขั้นต่อไป:</span> {flowStep.hint}
+                  </span>
+                  <span className="text-[12px] text-[#5B636E] flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="inline-flex items-center gap-1"><span className="w-3.5 h-3.5 rounded-full bg-[#E2F2E9] text-[#1B6E43] inline-flex items-center justify-center" style={{ aspectRatio: '1 / 1' }}><Check size={9} /></span>ทำแล้ว</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-3.5 h-3.5 rounded-full bg-[#1E4DB7]" style={{ aspectRatio: '1 / 1' }} />รอบอยู่ขั้นนี้</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-3.5 h-3.5 rounded-full bg-[#EEF0F2]" style={{ aspectRatio: '1 / 1' }} />ยังไม่ถึง</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-4 h-[3px] bg-[#16191D]" />หน้าที่เปิดอยู่</span>
                   </span>
                   {inFlightRounds.length > 0 && (
                     <button onClick={() => setAdminTab('next_rocket')} className="self-start text-[13px] text-[#8A4B00] hover:underline cursor-pointer">
@@ -1949,10 +1994,10 @@ export default function App() {
                 <div>
                   <h3 className="text-base font-semibold text-[#16191D] flex items-center gap-2 font-heading">
                     <Rocket size={18} className="text-[#8A4B00]" />
-                    เปิดบั้งไฟลำถัดไปขณะลำเดิมยังบินอยู่
+                    เปิดบั้งไฟ
                   </h3>
                   <p className="text-xs text-[#5B636E] font-sans mt-0.5">
-                    คู่ดวลของลำที่ขึ้นแล้วย้ายไปรอผลในคิว ลำใหม่รับออเดอร์ได้ทันที เลขออเดอร์และราคาไม่ปนกัน
+                    เปิดลำใหม่ได้ทุกเมื่อ ถ้าลำเดิมยังบินอยู่ คู่ดวลของลำนั้นย้ายไปรอผลในคิว ลำใหม่รับออเดอร์ได้ทันที เลขออเดอร์และราคาไม่ปนกัน
                   </p>
                 </div>
               </div>
@@ -2661,6 +2706,21 @@ export default function App() {
             const heldPt = bets.filter(b => b.status === 'pending_match' || b.status === 'matched').reduce((sum, b) => sum + (b.amount || 0), 0);
 
             return (
+              <>
+              {isRoundOpen && (
+                <div className="bg-[#FFF8EC] border border-[#E8C48F] rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <span className="text-[13px] text-[#16191D]">
+                    <span className="font-semibold">บั้งไฟขึ้นแล้ว?</span> กดปุ่มนี้ทันทีเพื่อปิดรับดวลทุกกลุ่ม แผลที่ไม่มีคู่คืนแต้มอัตโนมัติ
+                  </span>
+                  <button
+                    onClick={() => closeForLaunch('ALL')}
+                    style={{ backgroundColor: '#9A5B00', color: '#ffffff' }}
+                    className="min-h-[40px] px-4 rounded-md text-[13px] font-semibold shrink-0 cursor-pointer"
+                  >
+                    บั้งไฟออกแล้ว (ปิดรับดวล)
+                  </button>
+                </div>
+              )}
               <section aria-labelledby="board-title" className={ui.panel}>
                 <div className={ui.panelHead}>
                   <div className="flex flex-col gap-0.5">
@@ -2774,6 +2834,7 @@ export default function App() {
                   แผลที่ต่อติดแล้วยกเลิกทีละแผลไม่ได้ ใช้ “โมฆะรอบ” ในหน้าประกาศเพื่อคืนเงินทั้งรอบ
                 </p>
               </section>
+              </>
             );
           })()}
 
@@ -3353,19 +3414,7 @@ export default function App() {
                     </div>
                     <div className="space-y-1.5">
                       <button
-                        onClick={async () => {
-                          try {
-                            const res = await runBackendFunction('adminBroadcastRocketLaunched', [broadcastTargetGroup || 'ALL']);
-                            if (res && res.success === false) {
-                              addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
-                            } else {
-                              await forceSyncFreshData();
-                              addToast('บั้งไฟออกแล้ว & ปิดรับดวลเรียบร้อย!', 'warning');
-                            }
-                          } catch {
-                            addToast('ส่งไม่สำเร็จ', 'danger');
-                          }
-                        }}
+                        onClick={() => closeForLaunch(broadcastTargetGroup)}
                         style={{ backgroundColor: '#9A5B00', color: '#ffffff' }}
                         className="w-full py-2.5 px-3 bg-[#9A5B00] hover:bg-[#7A4800] text-white rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                       >
@@ -3376,7 +3425,7 @@ export default function App() {
                         className="w-full py-1.5 px-2.5 bg-white hover:bg-white text-[#8A4B00] border border-[#E8C48F] rounded-lg text-[12px] font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer"
                       >
                         <Rocket size={12} className="text-[#8A4B00]" />
-                        <span>เปิดลำถัดไป</span>
+                        <span>เปิดบั้งไฟ (ลำถัดไป)</span>
                       </button>
                     </div>
                   </div>
