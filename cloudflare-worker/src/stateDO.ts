@@ -473,28 +473,38 @@ export class RocketStateDO extends DurableObject<Env> {
   }
 
   // Synchronous read/modify/write after startup keeps concurrent invitations separate.
-  async manageGroup(id: string, action: 'observe' | 'approve' | 'activate' | 'block' | 'forget' | 'check') {
+  // A group is in exactly one place: approved (LINE_GROUPS / ACTIVE_GROUP_ID),
+  // waiting (PENDING_LINE_GROUPS) or blocked (BLOCKED_LINE_GROUPS: removed by an
+  // admin, the bot has not managed to leave yet). Blocked groups never show up
+  // as waiting, so they cannot be approved again by mistake.
+  async manageGroup(id: string, action: 'observe' | 'approve' | 'activate' | 'block' | 'forget' | 'check', name?: string) {
     await this.ready;
     const groups = this.liveJson<any[]>('LINE_GROUPS') || [];
     const pending = new Set(this.liveJson<string[]>('PENDING_LINE_GROUPS') || []);
+    const blocked = new Set(this.liveJson<string[]>('BLOCKED_LINE_GROUPS') || []);
     let active = this.live('ACTIVE_GROUP_ID') || '';
     if (active && !groups.some(g => g.id === active)) groups.push({ id: active });
     const known = groups.some(g => g.id === id);
     const writes: Array<[string, string]> = [];
-    if (action === 'check' || (action === 'observe' && (known || pending.has(id)))) {
+    if (action === 'check' || (action === 'observe' && (known || pending.has(id) || blocked.has(id)))) {
       return { approved: known, writes };
     }
     const remove = action === 'forget' || action === 'block';
-    if (action === 'observe' || action === 'block') pending.add(id);
-    else pending.delete(id);
+    pending.delete(id);
+    if (action === 'observe') pending.add(id);
+    if (action === 'block') blocked.add(id);
+    else blocked.delete(id);
     if (action !== 'observe') {
-      if (!remove && !known) groups.push({ id, name: 'LINE #' + id.slice(-6) });
+      const label = String(name || '').trim().slice(0, 100);
+      if (!remove && !known) groups.push({ id, name: label || 'LINE #' + id.slice(-6) });
+      else if (!remove && label) groups.forEach(g => { if (g.id === id) g.name = label; });
       const next = remove ? groups.filter(g => g.id !== id) : groups;
       if (remove && active === id) active = next[0]?.id || '';
       if (!remove && (!active || action === 'activate')) active = id;
       writes.push(['LINE_GROUPS', JSON.stringify(next)], ['ACTIVE_GROUP_ID', active]);
     }
     writes.push(['PENDING_LINE_GROUPS', JSON.stringify([...pending])]);
+    writes.push(['BLOCKED_LINE_GROUPS', JSON.stringify([...blocked])]);
     this.commit(writes.map(([k,v]) => [k,v,0]));
     return { approved: !remove && action !== 'observe', writes };
   }

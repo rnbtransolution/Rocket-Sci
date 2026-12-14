@@ -587,6 +587,7 @@ export default function App() {
   const [settlementResult, setSettlementResult] = useState(null); // Settle results popup summary
   const [activeGroupId, setActiveGroupId] = useState(null); // Active connected LINE Group ID
   const [pendingGroups, setPendingGroups] = useState([]);
+  const [blockedGroups, setBlockedGroups] = useState([]);
   const [changingGroup, setChangingGroup] = useState(false);
   const [lineGroups, setLineGroups] = useState([]); // List of active connected LINE Groups
   const [broadcastTargetGroup, setBroadcastTargetGroup] = useState('ALL'); // Multi-group broadcast target
@@ -625,6 +626,7 @@ export default function App() {
       if (data.roundStatus) setRoundStatus(data.roundStatus);
       if (data.activeGroupId !== undefined) setActiveGroupId(data.activeGroupId);
       setPendingGroups(data.pendingGroups || []);
+      setBlockedGroups(data.blockedGroups || []);
       if (data.lineGroups && data.lineGroups.length > 0) {
         setLineGroups(data.lineGroups);
       } else if (data.activeGroupId) {
@@ -1341,12 +1343,17 @@ export default function App() {
   const runForInbox = useRef(null);
   useEffect(() => { runForInbox.current = runBackendFunction; });
   const report = useFinanceReport(adminAuthenticated && adminTab === 'logs', runForInbox, transactions);
-  const changeGroup = async (gid, approve) => {
+  const changeGroup = async (gid, approve, name = '') => {
+    const label = name ? `${name} (${gid})` : gid;
     const ok = await ask({
       title: approve ? 'อนุญาตกลุ่ม LINE' : 'ให้บอทออกจากกลุ่ม LINE',
-      body: gid,
+      body: approve
+        ? `${label}\nกลุ่มนี้จะเล่นดวลและรับประกาศทุกอย่างได้ทันที`
+        : `${label}\nบอทจะออกจากกลุ่มจริง ต้องให้คนในกลุ่มเชิญบอทกลับเข้ามาใหม่เท่านั้น`,
       tone: approve ? 'primary' : 'danger',
       confirmLabel: approve ? 'อนุญาต' : 'ออกจากกลุ่ม',
+      // Leaving an approved group cannot be undone from the console.
+      typeToConfirm: !approve && lineGroups.some(g => g.id === gid) ? 'ออกจากกลุ่ม' : undefined,
     });
     if (!ok) return;
     setChangingGroup(true);
@@ -1355,6 +1362,7 @@ export default function App() {
       if (!result?.success) throw new Error(result?.error || 'ดำเนินการไม่สำเร็จ');
       const data = await runBackendFunction('getDashboardData');
       setPendingGroups(data.pendingGroups || []);
+      setBlockedGroups(data.blockedGroups || []);
       setActiveGroupId(data.activeGroupId);
       setLineGroups(data.lineGroups || []);
       addToast(approve ? 'อนุญาตกลุ่มแล้ว' : 'บอทออกจากกลุ่มแล้ว', 'success');
@@ -3769,7 +3777,8 @@ export default function App() {
                             });
                             const gid = ok?.values.gid;
                             if (gid && gid !== activeGroupId) {
-                              await runBackendFunction('adminSetActiveGroupId', [gid.trim()]);
+                              const set = await runBackendFunction('adminSetActiveGroupId', [gid.trim()]);
+                              if (!set?.success) { addToast(set?.error || 'เปลี่ยนกลุ่มไม่สำเร็จ', 'danger'); return; }
                               const dash = await runBackendFunction('getDashboardData', []);
                               if (dash) { setActiveGroupId(dash.activeGroupId); setLineGroups(dash.lineGroups || []); }
                               addToast(`เปลี่ยน Group ID เป็น ...${gid.trim().slice(-8)}`, 'success');
@@ -3812,7 +3821,8 @@ export default function App() {
                           if (res && res.discovered && res.discovered.length > 0) {
                             const first = res.discovered[0];
                             addToast(`พบ Group ID: ...${first.id.slice(-6)}`, 'info');
-                            await runBackendFunction('adminSetActiveGroupId', [first.id]);
+                            const set = await runBackendFunction('adminSetActiveGroupId', [first.id]);
+                            if (!set?.success) { addToast(set?.error || 'ตั้งค่าไม่สำเร็จ', 'danger'); return; }
                             const dash = await runBackendFunction('getDashboardData', []);
                             if (dash) { setActiveGroupId(dash.activeGroupId); setLineGroups(dash.lineGroups || []); }
                             addToast('ตั้งค่า Group ID สำเร็จ', 'success');
@@ -3835,7 +3845,8 @@ export default function App() {
                         if (e.key === 'Enter' && e.target.value.trim().length > 5) {
                           const gid = e.target.value.trim();
                           try {
-                            await runBackendFunction('adminSetActiveGroupId', [gid]);
+                            const set = await runBackendFunction('adminSetActiveGroupId', [gid]);
+                            if (!set?.success) { addToast(set?.error || 'ตั้งค่าไม่สำเร็จ', 'danger'); return; }
                             const dash = await runBackendFunction('getDashboardData', []);
                             if (dash) { setActiveGroupId(dash.activeGroupId); setLineGroups(dash.lineGroups || []); }
                             addToast(`ตั้งค่า Group ID สำเร็จ: ...${gid.slice(-8)}`, 'success');
@@ -3851,12 +3862,31 @@ export default function App() {
 
                   <section className="text-xs space-y-2">
                     <h4 className="font-semibold">รออนุญาต ({pendingGroups.length})</h4>
-                    <p>กลุ่มใหม่จะใช้บอทและรับประกาศได้เมื่อแอดมินอนุญาตเท่านั้น ตรวจสอบ Group ID ก่อนอนุญาต</p>
-                    {pendingGroups.map(id => <div key={id} className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-white p-3">
-                      <code className="break-all mr-auto">{id}</code>
-                      <button disabled={changingGroup} className="bg-[#1E4DB7] text-white rounded-lg px-3 py-2" onClick={() => changeGroup(id, true)}>อนุญาต</button>
-                      <button disabled={changingGroup} className="text-[#B42318] px-2 py-2" onClick={() => changeGroup(id, false)}>ออกจากกลุ่ม</button>
-                    </div>)}
+                    <p>กลุ่มใหม่จะใช้บอทและรับประกาศได้เมื่อ Super Admin อนุญาตเท่านั้น ดูชื่อกลุ่มให้แน่ใจก่อนอนุญาต</p>
+                    {pendingGroups.map(entry => {
+                      const id = typeof entry === 'string' ? entry : entry.id;
+                      const name = typeof entry === 'string' ? '' : (entry.name || '');
+                      return <div key={id} className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-white p-3">
+                        <div className="min-w-0 mr-auto">
+                          <span className="font-bold text-[#16191D] block">{name || 'ไม่ทราบชื่อกลุ่ม'}</span>
+                          <code className="break-all text-[#8A929D]">{id}</code>
+                        </div>
+                        {adminRole === 'superadmin' && <>
+                          <button disabled={changingGroup} className="bg-[#1E4DB7] text-white rounded-lg px-3 py-2" onClick={() => changeGroup(id, true, name)}>อนุญาต</button>
+                          <button disabled={changingGroup} className="text-[#B42318] px-2 py-2" onClick={() => changeGroup(id, false, name)}>ออกจากกลุ่ม</button>
+                        </>}
+                      </div>;
+                    })}
+                    {blockedGroups.length > 0 && <>
+                      <h4 className="font-semibold pt-1">ระงับแล้ว แต่บอทยังออกจากกลุ่มไม่สำเร็จ ({blockedGroups.length})</h4>
+                      <p>บอทไม่ตอบและไม่ส่งข้อความเข้ากลุ่มเหล่านี้แล้ว กดลองใหม่เพื่อให้บอทออกจากกลุ่ม</p>
+                      {blockedGroups.map(id => <div key={id} className="flex flex-wrap items-center gap-2 rounded-lg border border-[#D9DDE2] bg-white p-3">
+                        <code className="break-all mr-auto text-[#8A929D]">{id}</code>
+                        {adminRole === 'superadmin' &&
+                          <button disabled={changingGroup} className="text-[#B42318] px-2 py-2" onClick={() => changeGroup(id, false)}>ลองออกจากกลุ่มอีกครั้ง</button>}
+                      </div>)}
+                    </>}
+                    {adminRole !== 'superadmin' && <p className="text-[#8A929D]">อนุญาตหรือนำบอทออกจากกลุ่มได้เฉพาะ Super Admin</p>}
                   </section>
                   {/* Connected Groups List */}
                   {lineGroups.length > 0 && (
@@ -3871,7 +3901,8 @@ export default function App() {
                               <span className="font-bold text-[#16191D] block truncate">{g.name || `กลุ่ม #${i + 1}`}</span>
                               <span className="text-[12px] text-[#8A929D] font-mono block break-all">{g.id}</span>
                             </div>
-                            <button disabled={changingGroup} className="text-[#B42318] shrink-0 p-2" onClick={() => changeGroup(g.id, false)}>ออกจากกลุ่ม</button>
+                            {adminRole === 'superadmin' &&
+                              <button disabled={changingGroup} className="text-[#B42318] shrink-0 p-2" onClick={() => changeGroup(g.id, false, g.name)}>ออกจากกลุ่ม</button>}
                           </div>
                         ))}
                       </div>
