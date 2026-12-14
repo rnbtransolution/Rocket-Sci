@@ -31,8 +31,10 @@ const env = { KV_CACHE: kv, KV_ORDERS: kv, ADMIN_API_KEY: 'super', ADMIN1_API_KE
 const state = new RocketStateDO(ctx, env);
 let status = 200;
 const calls = [];
-globalThis.fetch = async url => {
+const bodies = [];
+globalThis.fetch = async (url, init) => {
   calls.push(String(url));
+  bodies.push(String(init?.body || ''));
   if (String(url).endsWith('/summary')) return new Response(JSON.stringify({ groupName: 'Test Group' }), { status: 200 });
   return new Response('{}', { status });
 };
@@ -105,8 +107,36 @@ const second = ['B', '002', 'Second', '', 1];
 assert.equal((await rpc('adminSetBankDetails', second, 'limited')).success, false);
 assert.equal((await rpc('adminSetBankDetails', second)).bank.accountNumber, '002');
 assert.deepEqual((await rpc('adminGetBankDetails')).accounts[0], first);
+// Saving the spare account does not change what players are told.
+const player = { shortId: 'PL000009', lineUserId: 'U' + '9'.repeat(32), balance: 0, displayName: 'P' };
+await state.put('USER_' + player.shortId, JSON.stringify(player));
+await state.put('USER_' + player.lineUserId, JSON.stringify(player));
+const depositCard = async () => {
+  bodies.length = 0;
+  await processLineEvent({ type: 'message', source: { type: 'user', userId: player.lineUserId },
+    message: { type: 'text', text: 'ฝากเงิน' }, replyToken: 'r'.repeat(32) }, env, ctx);
+  return bodies.join('\n');
+};
+assert.equal((await rpc('adminGetBankDetails')).active, 0);
+assert.match(await depositCard(), /"001"/);
+assert.doesNotMatch(await depositCard(), /"002"/);
+// Switching is its own call, Super Admin only, and the bot follows it.
+assert.equal((await rpc('adminSetActiveBank', [1], 'limited')).success, false);
+const switched = await rpc('adminSetActiveBank', [1]);
+assert.equal(switched.success, true);
+assert.equal(switched.active, 1);
+assert.match(await depositCard(), /"002"/);
+assert.doesNotMatch(await depositCard(), /"001"/);
+// Editing account 1 while account 2 is live keeps account 2 live.
 await rpc('adminSetBankDetails', [...Object.values(first), '', 0]);
+assert.equal((await rpc('adminGetBankDetails')).active, 1);
+assert.match(await depositCard(), /"002"/);
 assert.equal((await rpc('adminGetBankDetails')).accounts[1].accountNumber, '002');
+await rpc('adminSetActiveBank', [0]);
+assert.match(await depositCard(), /"001"/);
+// An empty slot cannot be switched to.
+await state.put('PAYMENT_BANK_DETAILS', JSON.stringify(first));
+assert.equal((await rpc('adminSetActiveBank', [1])).success, false);
 
 await state.put('SETTLED_DAY_2025-01-01', JSON.stringify([{ status:'settled', commission:7 }]));
 for (const n of [1,2]) {
@@ -125,4 +155,4 @@ for (const [action, finalSeconds, expected] of [['settle', 300, 50], ['resettle'
   assert.equal(days['2025-01-01'].fees, 7);
   assert.equal(days[thaiDay()].fees, expected);
 }
-console.log('PASS: Bangkok dates, group isolation and removal (Super Admin only, busy board, blocked list, names), bank permissions and selection, commission and correction');
+console.log('PASS: Bangkok dates, group isolation and removal (Super Admin only, busy board, blocked list, names), bank permissions, edit vs switch, deposit card follows the live account, commission and correction');
