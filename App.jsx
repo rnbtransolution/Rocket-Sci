@@ -1,3 +1,5 @@
+import { FinanceReport } from './FinanceReport.jsx';
+import { useFinanceReport, txStamp } from './useFinanceReport.js';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import AdminLockScreen from './AdminLockScreen.jsx';
 import PasswordPanel from './PasswordPanel.jsx';
@@ -429,6 +431,10 @@ export default function App() {
   // rather than a code change plus redeploy — and so the operator can see what
   // players are actually being told without reading the source.
   const [paymentBank, setPaymentBank] = useState({ bankName: '', accountNumber: '', accountName: '', note: '' });
+  const [bankError, setBankError] = useState(false);
+  const [bankSlots, setBankSlots] = useState([]);
+  const [bankIndex, setBankIndex] = useState(0);
+  const [activeBank, setActiveBank] = useState(0);
   const [paymentBankSaving, setPaymentBankSaving] = useState(false);
   // Second factor for the irreversible Factory Reset. Held only long enough to
   // save — the PIN itself is never fetched back or cached, only its existence.
@@ -441,7 +447,12 @@ export default function App() {
     let cancelled = false;
     runBackendFunction('adminGetBankDetails', [])
       .then((res) => {
-        if (cancelled || !res || !res.bank) return;
+        if (cancelled) return;
+        if (!res?.bank || !Array.isArray(res.accounts)) throw new Error('Bank settings unavailable');
+        setBankError(false);
+        setBankSlots(res.accounts);
+        setActiveBank(res.active || 0);
+        setBankIndex(res.active || 0);
         setPaymentBank({
           bankName: res.bank.bankName || '',
           accountNumber: res.bank.accountNumber || '',
@@ -449,7 +460,11 @@ export default function App() {
           note: res.bank.note || '',
         });
       })
-      .catch(() => { /* the panel simply shows empty fields */ });
+      .catch(() => {
+        if (cancelled) return;
+        setBankSlots([]);
+        setBankError(true);
+      });
     return () => { cancelled = true; };
   }, [adminAuthenticated]);
 
@@ -461,19 +476,16 @@ export default function App() {
         paymentBank.accountNumber,
         paymentBank.accountName,
         paymentBank.note,
+        bankIndex,
       ]);
       if (res && res.success === false) {
         addToast(`บันทึกไม่สำเร็จ: ${res.error || 'ข้อมูลไม่ครบถ้วน'}`, 'danger');
         return;
       }
-      if (res && res.bank) {
-        setPaymentBank({
-          bankName: res.bank.bankName || '',
-          accountNumber: res.bank.accountNumber || '',
-          accountName: res.bank.accountName || '',
-          note: res.bank.note || '',
-        });
-      }
+      if (!res?.bank) throw new Error('ไม่พบข้อมูลบัญชี');
+      setBankSlots(slots => slots.map((b, i) => i === bankIndex ? res.bank : b));
+      setActiveBank(bankIndex);
+      setPaymentBank({ ...res.bank, note: res.bank.note || '' });
       addToast('บันทึกบัญชีรับเงินเรียบร้อย (ใช้กับข้อความฝากใน LINE ทันที)', 'success');
     } catch (err) {
       addToast(`บันทึกไม่สำเร็จ: ${err?.message || err}`, 'danger');
@@ -574,6 +586,8 @@ export default function App() {
   const [, setFlightLogs] = useState([]);
   const [settlementResult, setSettlementResult] = useState(null); // Settle results popup summary
   const [activeGroupId, setActiveGroupId] = useState(null); // Active connected LINE Group ID
+  const [pendingGroups, setPendingGroups] = useState([]);
+  const [changingGroup, setChangingGroup] = useState(false);
   const [lineGroups, setLineGroups] = useState([]); // List of active connected LINE Groups
   const [broadcastTargetGroup, setBroadcastTargetGroup] = useState('ALL'); // Multi-group broadcast target
 
@@ -610,6 +624,7 @@ export default function App() {
       if (Array.isArray(data.inFlightRounds)) setInFlightRounds(data.inFlightRounds);
       if (data.roundStatus) setRoundStatus(data.roundStatus);
       if (data.activeGroupId !== undefined) setActiveGroupId(data.activeGroupId);
+      setPendingGroups(data.pendingGroups || []);
       if (data.lineGroups && data.lineGroups.length > 0) {
         setLineGroups(data.lineGroups);
       } else if (data.activeGroupId) {
@@ -1042,7 +1057,7 @@ export default function App() {
         setSettlementResult(res.summary);
       }
       setFlightLogs(prev => [
-        `[${new Date().toLocaleTimeString('th-TH')}] ตัดสินบั้งไฟกลางอากาศ "${flt.name}" เวลา ${finalSec}s เคลียร์ ${res?.resolvedCount ?? 0} คู่ดวล`,
+        `[${new Date().toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok' })}] ตัดสินบั้งไฟกลางอากาศ "${flt.name}" เวลา ${finalSec}s เคลียร์ ${res?.resolvedCount ?? 0} คู่ดวล`,
         ...prev,
       ]);
       await forceSyncFreshData();
@@ -1213,7 +1228,7 @@ export default function App() {
       return;
     }
 
-    setFlightLogs(prev => [`[LAUNCHPAD] [${new Date().toLocaleTimeString()}] Manual telemetry result submitted: ${finalTime}s.`, ...prev]);
+    setFlightLogs(prev => [`[LAUNCHPAD] [${new Date().toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok' })}] Manual telemetry result submitted: ${finalTime}s.`, ...prev]);
 
     resolveMatchedBets(finalTime);
   };
@@ -1325,6 +1340,30 @@ export default function App() {
   // Poll the admin chat inbox: every 4 s on the chat tab, every 10 s elsewhere.
   const runForInbox = useRef(null);
   useEffect(() => { runForInbox.current = runBackendFunction; });
+  const report = useFinanceReport(adminAuthenticated && adminTab === 'logs', runForInbox, transactions);
+  const changeGroup = async (gid, approve) => {
+    const ok = await ask({
+      title: approve ? 'อนุญาตกลุ่ม LINE' : 'ให้บอทออกจากกลุ่ม LINE',
+      body: gid,
+      tone: approve ? 'primary' : 'danger',
+      confirmLabel: approve ? 'อนุญาต' : 'ออกจากกลุ่ม',
+    });
+    if (!ok) return;
+    setChangingGroup(true);
+    try {
+      const result = await runBackendFunction(approve ? 'adminApproveGroup' : 'adminRemoveGroup', [gid]);
+      if (!result?.success) throw new Error(result?.error || 'ดำเนินการไม่สำเร็จ');
+      const data = await runBackendFunction('getDashboardData');
+      setPendingGroups(data.pendingGroups || []);
+      setActiveGroupId(data.activeGroupId);
+      setLineGroups(data.lineGroups || []);
+      addToast(approve ? 'อนุญาตกลุ่มแล้ว' : 'บอทออกจากกลุ่มแล้ว', 'success');
+    } catch (err) {
+      addToast(err.message, 'danger');
+    } finally {
+      setChangingGroup(false);
+    }
+  };
   const refreshDmInbox = useCallback(async () => {
     try {
       const res = await runForInbox.current('getDmInbox', []);
@@ -1613,7 +1652,7 @@ export default function App() {
       id: 'logs',
       activeMatch: (t) => t === 'logs',
       onClick: () => { setAdminTab('logs'); setTxStatusFilter('all'); },
-      label: 'ธุรกรรมทั้งหมด',
+      label: 'สรุปการเงินและธุรกรรม',
       icon: Database,
       section: 'การเงิน',
     },
@@ -1968,7 +2007,7 @@ export default function App() {
           {/* Summary numbers */}
           <section aria-label="ตัวเลขสรุป" className="grid grid-cols-2 md:grid-cols-4 gap-px bg-[#D9DDE2] border border-[#D9DDE2] rounded-lg overflow-hidden">
             {[
-              { label: 'ยอดฝากเครดิตรวม', value: transactions.filter(t => t.status === 'success').reduce((acc, t) => acc + t.actualAmount, 0).toLocaleString(), unit: 'บาท' },
+              { label: 'ยอดฝากในประวัติล่าสุด', value: transactions.filter(t => t.status === 'success' && !isWithdrawalTx(t) && !['ADMIN_ADJUST', 'RESULT_CORRECTION'].includes(t.slipRef)).reduce((acc, t) => acc + Number(t.actualAmount || 0), 0).toLocaleString(), unit: 'บาท' },
               { label: 'สลิปรอตรวจ', value: transactions.filter(t => t.status === 'escalated').length, unit: 'รายการ', attention: transactions.some(t => t.status === 'escalated') },
               { label: 'ต่อติด รอผล', value: bets.filter(b => b.status === 'matched').length, unit: 'คู่', note: inFlightRounds.length > 0 ? `บั้งไฟบนฟ้า ${inFlightRounds.length} ลำ` : null },
               { label: 'ผู้เล่น', value: players.length, unit: 'บัญชี' },
@@ -2843,7 +2882,7 @@ export default function App() {
             const isReviewOnly = adminTab === 'review';
             const effectiveStatusFilter = isReviewOnly && txStatusFilter === 'all' ? 'escalated' : txStatusFilter;
 
-            const filteredTxList = transactions.filter(tx => {
+            const filteredTxList = report.rows.filter(tx => {
               const isWithdrawal = isWithdrawalTx(tx);
               
               if (txTypeFilter === 'deposit' && isWithdrawal) return false;
@@ -2866,9 +2905,9 @@ export default function App() {
               return true;
             });
 
-            const escalatedCount = transactions.filter(t => t.status === 'escalated').length;
-            const successCount = transactions.filter(t => t.status === 'success').length;
-            const rejectedCount = transactions.filter(t => t.status === 'rejected').length;
+            const escalatedCount = report.rows.filter(t => t.status === 'escalated').length;
+            const successCount = report.rows.filter(t => t.status === 'success').length;
+            const rejectedCount = report.rows.filter(t => t.status === 'rejected').length;
 
             return (
               <div className="bg-white border border-[#D9DDE2] rounded-lg p-4 space-y-4">
@@ -2876,7 +2915,7 @@ export default function App() {
                   <div>
                     <h3 className="text-base font-semibold text-[#16191D] flex items-center gap-2 font-heading">
                       <FileText size={18} className={isReviewOnly ? 'text-amber-600' : 'text-slate-600'} />
-                      {isReviewOnly ? 'สลิปรอตรวจสอบ' : 'ประวัติการเงินทั้งหมด'}
+                      {isReviewOnly ? 'สลิปรอตรวจสอบ' : 'สรุปการเงินและธุรกรรม'}
                     </h3>
                     <p className="text-xs text-[#5B636E] font-sans mt-0.5">
                       {isReviewOnly 
@@ -2886,6 +2925,7 @@ export default function App() {
                   </div>
                 </div>
 
+                {!isReviewOnly && <FinanceReport report={report} isWithdrawal={isWithdrawalTx} />}
                   {/* Filter & Search Bar */}
                   <div className="flex items-center justify-between gap-3 flex-wrap bg-[#F7F8F9] p-3 rounded-lg border border-[#D9DDE2]">
                     <div className="flex items-center gap-2 flex-wrap text-xs font-bold font-sans">
@@ -2894,7 +2934,7 @@ export default function App() {
                         onClick={() => setTxStatusFilter('all')}
                         className={`px-2.5 py-1 rounded-lg transition-all ${txStatusFilter === 'all' ? 'bg-[#16191D] text-white' : 'bg-white text-[#3B424C] border border-[#D9DDE2] hover:bg-[#EEF0F2]'}`}
                       >
-                        ทั้งหมด ({transactions.length})
+                        ทั้งหมด ({report.rows.length})
                       </button>
                       <button 
                         onClick={() => setTxStatusFilter('escalated')}
@@ -2988,7 +3028,7 @@ export default function App() {
                             <tr key={tx.id} className="hover:bg-[#F7F8F9] transition-colors">
                               <td className="py-2.5 px-3">
                                 <div className="font-bold font-mono text-[#16191D] text-[12px]">{tx.id}</div>
-                                <div className="text-[12px] text-[#8A929D] font-mono">{tx.timestamp}</div>
+                                <div className="text-[12px] text-[#8A929D] font-mono">{txStamp(tx)}</div>
                               </td>
 
                               <td className="py-2.5 px-3">
@@ -3239,7 +3279,23 @@ export default function App() {
                 และระบบจะเติมเครดิตอัตโนมัติจากยอดในสลิปที่ส่งมา
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block text-sm font-semibold">
+                บัญชีที่จะใช้รับเงิน
+                {bankError && <span role="alert" className="block text-[#B42318]">โหลดบัญชีไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่อและรีเฟรช</span>}
+                <select className="block mt-1 w-full rounded-lg border border-[#D9DDE2] p-2"
+                  value={bankIndex} disabled={paymentBankSaving || !bankSlots.length}
+                  onChange={e => {
+                    const i = Number(e.target.value);
+                    setBankIndex(i);
+                    setPaymentBank({ bankName: '', accountNumber: '', accountName: '', note: '', ...bankSlots[i] });
+                  }}>
+                  {bankSlots.map((bank, i) => <option key={i} value={i}>
+                    บัญชี {i + 1} · {bank ? bank.bankName + ' ' + bank.accountNumber : 'ยังไม่ได้ตั้งค่า'} {activeBank === i ? '(ใช้งานอยู่)' : ''}
+                  </option>)}
+                </select>
+                <span className="text-xs font-normal">การเลือกจะโหลดข้อมูลที่บันทึกไว้ กดบันทึกเพื่อเปลี่ยนบัญชีใน LINE</span>
+              </label>
+              <fieldset disabled={paymentBankSaving || !bankSlots.length || adminRole !== 'superadmin'} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block">
                   <span className="text-xs font-bold text-[#3B424C]">ธนาคาร</span>
                   <input
@@ -3280,12 +3336,12 @@ export default function App() {
                     className="mt-1 w-full px-3 py-2 text-sm border border-[#C3C9D1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
                   />
                 </label>
-              </div>
+              </fieldset>
 
               <div className="flex justify-end">
                 <button
                   onClick={handleSavePaymentBank}
-                  disabled={paymentBankSaving}
+                  disabled={paymentBankSaving || !bankSlots.length || adminRole !== 'superadmin'}
                   className={`px-4 py-2.5 rounded-lg text-sm font-bold text-white transition-all flex items-center gap-2 ${
                     paymentBankSaving ? 'bg-slate-400 cursor-not-allowed' : 'bg-[#1E4DB7] hover:bg-[#1E4DB7]'
                   }`}
@@ -3793,6 +3849,15 @@ export default function App() {
                     />
                   </div>
 
+                  <section className="text-xs space-y-2">
+                    <h4 className="font-semibold">รออนุญาต ({pendingGroups.length})</h4>
+                    <p>กลุ่มใหม่จะใช้บอทและรับประกาศได้เมื่อแอดมินอนุญาตเท่านั้น ตรวจสอบ Group ID ก่อนอนุญาต</p>
+                    {pendingGroups.map(id => <div key={id} className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-white p-3">
+                      <code className="break-all mr-auto">{id}</code>
+                      <button disabled={changingGroup} className="bg-[#1E4DB7] text-white rounded-lg px-3 py-2" onClick={() => changeGroup(id, true)}>อนุญาต</button>
+                      <button disabled={changingGroup} className="text-[#B42318] px-2 py-2" onClick={() => changeGroup(id, false)}>ออกจากกลุ่ม</button>
+                    </div>)}
+                  </section>
                   {/* Connected Groups List */}
                   {lineGroups.length > 0 && (
                     <div className="pt-2">
@@ -3804,11 +3869,9 @@ export default function App() {
                           <div key={g.id || i} className="p-2.5 bg-white border border-[#D9DDE2] rounded-lg flex items-center justify-between text-xs">
                             <div className="min-w-0">
                               <span className="font-bold text-[#16191D] block truncate">{g.name || `กลุ่ม #${i + 1}`}</span>
-                              <span className="text-[12px] text-[#8A929D] font-mono block">{g.id}</span>
+                              <span className="text-[12px] text-[#8A929D] font-mono block break-all">{g.id}</span>
                             </div>
-                            <span className="text-[12px] px-2 py-0.5 bg-[#E2F2E9] text-[#1B6E43] border border-[#B9DEC8] rounded-md font-bold shrink-0">
-                              Connected
-                            </span>
+                            <button disabled={changingGroup} className="text-[#B42318] shrink-0 p-2" onClick={() => changeGroup(g.id, false)}>ออกจากกลุ่ม</button>
                           </div>
                         ))}
                       </div>
@@ -4341,7 +4404,7 @@ function PlayerDashboard({ player, transactions, bets, playerUserId, players }) 
                             {!isWithdrawal ? 'ฝากเงิน' : 'จ่ายเงิน'}
                           </span>
                           <span className="text-[10px] font-mono text-slate-400 block mt-1">Ref: {t.slipRef || '-'}</span>
-                          <span className="text-[9px] text-slate-400 block">{t.timestamp}</span>
+                          <span className="text-[9px] text-slate-400 block">{txStamp(t)}</span>
                         </div>
                         <div className="text-right space-y-1.5">
                           <span className={`text-sm font-black font-mono block ${!isWithdrawal ? 'text-sky-600' : 'text-slate-600'}`}>

@@ -45,30 +45,29 @@ function sanitise(input: any): PaymentBankDetails | null {
   };
 }
 
-/**
- * Read the configured account, falling back to the built-in defaults.
- *
- * Never throws and never returns an incomplete record: the deposit screen must
- * always be able to tell a player where to transfer, because a blank account
- * number would send their money nowhere.
- */
-export async function getPaymentBank(env: Env): Promise<PaymentBankDetails> {
-  try {
-    const raw = await state(env).get(STORAGE_KEY);
-    if (raw) {
-      const parsed = sanitise(JSON.parse(raw));
-      if (parsed) return parsed;
-    }
-  } catch (err) {
-    console.warn('[PaymentBank] read failed, using defaults:', err);
-  }
-  return { ...DEFAULT_PAYMENT_BANK };
+// Keep the active fields at the top level for older Worker versions.
+export async function getBankSettings(env: Env) {
+  const raw = await state(env).get(STORAGE_KEY);
+  const value = raw ? JSON.parse(raw) : null;
+  const active = value?.active === 1 ? 1 : 0;
+  const bank = sanitise(value) || { ...DEFAULT_PAYMENT_BANK };
+  const accounts = [sanitise(value?.accounts?.[0]), sanitise(value?.accounts?.[1])];
+  accounts[active] = bank;
+  return { bank, accounts, active };
 }
 
-/** Persist a new account. Returns the stored value, or null if invalid. */
-export async function setPaymentBank(env: Env, input: any): Promise<PaymentBankDetails | null> {
+export async function getPaymentBank(env: Env): Promise<PaymentBankDetails> {
+  return (await getBankSettings(env)).bank;
+}
+
+export async function setPaymentBank(env: Env, input: any, slot?: number) {
   const cleaned = sanitise(input);
   if (!cleaned) return null;
-  await state(env).put(STORAGE_KEY, JSON.stringify(cleaned));
+  const previous = await getBankSettings(env);
+  const active = slot === undefined ? previous.active : slot;
+  if (active !== 0 && active !== 1) return null;
+  const accounts = previous.accounts;
+  accounts[active] = cleaned;
+  await state(env).put(STORAGE_KEY, JSON.stringify({ ...cleaned, accounts, active }));
   return cleaned;
 }

@@ -82,6 +82,8 @@ function toExpiryMillis(opts?: StatePutOptions): number | undefined {
 
 interface DOStub {
   get(key: string): Promise<string | null>;
+  manageGroup(id: string, action: string): Promise<{ approved: boolean; writes: Array<[string, string]> }>;
+  commissionHistory(): Promise<Record<string, { fees: number; partial: boolean }>>;
   multi(keys: string[]): Promise<Array<string | null>>;
   put(key: string, value: string, expiresAt?: number): Promise<void>;
   delete(key: string): Promise<boolean>;
@@ -155,6 +157,20 @@ export class StateStore {
     if (msg.includes('exceeded') || msg.includes('limit') || msg.includes('quota') || msg.includes('storage')) {
       this.doCircuitOpenUntil = Date.now() + 15_000;
     }
+  }
+
+  async manageGroup(id: string, action: 'observe' | 'approve' | 'activate' | 'block' | 'forget' | 'check') {
+    const stub = this.stub();
+    if (!stub) throw new Error('Group authorization unavailable');
+    const result = await stub.manageGroup(id, action);
+    if (result.writes.length) await this.mirror(result.writes);
+    return result.approved;
+  }
+
+  async commissionHistory() {
+    const stub = this.stub();
+    if (!stub) throw new Error('Commission history unavailable');
+    return stub.commissionHistory();
   }
 
   // ── get ──────────────────────────────────────────────────────────────────
