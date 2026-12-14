@@ -186,6 +186,11 @@ export interface PlayerProfile {
   bankName?: string;
   accountNumber?: string;
   accountName?: string;
+  /** When the payout account was last set, and by whom (24 h payout check). */
+  bankUpdatedAt?: number;
+  bankUpdatedBy?: 'player' | 'admin';
+  /** The account it replaced, so the admin can compare before paying. */
+  previousBank?: { bankName: string; accountNumber: string; accountName: string } | null;
   registeredAt: number;
   updatedAt: number;
 }

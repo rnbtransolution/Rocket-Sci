@@ -27,6 +27,10 @@ function useLatest(value) {
 }
 
 const fmt = (n) => Number(n || 0).toLocaleString('th-TH');
+/** "14 ธ.ค. 16:05" in Bangkok time, for when a payout account was set. */
+const when = (ts) => (Number(ts) > 0
+  ? new Date(Number(ts)).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  : '-');
 const clock = (ts) => new Date(ts).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Bangkok' });
 const dayLabel = (ts) => new Date(ts).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' });
 
@@ -170,16 +174,28 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
     }
   };
 
+  // Money leaves to this account tonight. One set or changed in the last
+  // 24 hours (perhaps from a LINE account someone else has taken over) is
+  // shown with what it replaced, and the admin checks with the player first.
+  const bankWarning = (p) => (p.bankFlag === 'changed'
+    ? [`บัญชีนี้เพิ่งเปลี่ยนเมื่อ ${when(p.bankUpdatedAt)} โดย${p.bankUpdatedBy === 'admin' ? 'แอดมิน' : 'ผู้เล่น'} (เดิม ${p.previousBank?.bankName || ''} ${p.previousBank?.accountNumber || ''})`, 'โทรหรือทักผู้เล่นยืนยันบัญชีก่อนโอน']
+    : p.bankFlag === 'new'
+      ? [`บัญชีนี้เพิ่งแจ้งครั้งแรกเมื่อ ${when(p.bankUpdatedAt)}`, 'ตรวจชื่อบัญชีให้ตรงกับผู้เล่นก่อนโอน']
+      : []);
+
   const recordPayout = async (p) => {
     // One id per dialog: a double click or a retried request records once.
     const requestId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const warn = bankWarning(p);
     const ok = await ask({
       title: `บันทึกโอนให้ ${p.name}`,
       body: p.hasAccount ? `${p.bankName} ${p.accountNumber} · ${p.accountName}` : 'ผู้เล่นยังไม่ได้แจ้งบัญชีรับเงิน',
       items: [
+        ...warn,
         `ยอดคงเหลือ ${fmt(p.balance)} pt`,
         'กดยืนยันหลังโอนเงินจริงแล้วเท่านั้น ระบบหักคะแนนตามยอดที่โอน และแจ้งผู้เล่นทาง DM',
       ],
+      ...(warn.length > 0 ? { tone: 'danger', typeToConfirm: 'ยืนยันบัญชี' } : {}),
       fields: [{
         name: 'amount',
         label: 'ยอดที่โอน (บาท)',
@@ -198,7 +214,19 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
     if (!ok) return;
     setBusyId(p.playerId);
     try {
-      const res = await run('adminRecordPayout', [p.playerId, Number(ok.values.amount), requestId]);
+      let res = await run('adminRecordPayout', [p.playerId, Number(ok.values.amount), requestId, warn.length > 0]);
+      // The account changed after this page was loaded: confirm again.
+      if (res && res.needsConfirm === 'recent_bank_change') {
+        const again = await ask({
+          title: `บัญชีของ ${p.name} เพิ่งเปลี่ยน`,
+          items: [...bankWarning({ ...p, ...res }), 'รายการยังไม่ถูกบันทึก ตรวจบัญชีใหม่ก่อน'],
+          tone: 'danger',
+          typeToConfirm: 'ยืนยันบัญชี',
+          confirmLabel: 'โอนแล้ว หักคะแนน',
+        });
+        if (!again) { await load(); return; }
+        res = await run('adminRecordPayout', [p.playerId, Number(ok.values.amount), requestId, true]);
+      }
       if (!res || res.success === false) {
         addToast(`บันทึกไม่สำเร็จ: ${res?.error || 'เกิดข้อผิดพลาด'}`, 'danger');
         return;
@@ -259,10 +287,21 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
                   </td>
                   <td className={ui.td}>
                     {p.hasAccount ? (
-                      <button type="button" onClick={() => copy(p.accountNumber)} className="text-left cursor-pointer" title="คัดลอกเลขบัญชี">
-                        <div>{p.bankName} <span className="font-mono">{p.accountNumber}</span></div>
-                        <div className="text-[12px] text-[#5B636E]">{p.accountName}</div>
-                      </button>
+                      <div className="flex flex-col gap-1">
+                        <button type="button" onClick={() => copy(p.accountNumber)} className="text-left cursor-pointer" title="คัดลอกเลขบัญชี">
+                          <div>{p.bankName} <span className="font-mono">{p.accountNumber}</span></div>
+                          <div className="text-[12px] text-[#5B636E]">{p.accountName}</div>
+                        </button>
+                        {p.bankFlag === 'changed' && (
+                          <div className="text-[12px] text-[#B42318]">
+                            <span className={`${ui.chip} bg-[#F6D7D3] text-[#B42318]`}>เปลี่ยนบัญชี {when(p.bankUpdatedAt)}</span>
+                            <span className="ml-1.5">เดิม {p.previousBank?.bankName} <span className="font-mono">{p.previousBank?.accountNumber}</span></span>
+                          </div>
+                        )}
+                        {p.bankFlag === 'new' && (
+                          <span className={`${ui.chip} bg-[#FBE5C6] text-[#8A4B00] self-start`}>บัญชีใหม่ {when(p.bankUpdatedAt)}</span>
+                        )}
+                      </div>
                     ) : (
                       <span className={`${ui.chip} bg-[#F6D7D3] text-[#B42318]`}>ยังไม่แจ้งบัญชี</span>
                     )}

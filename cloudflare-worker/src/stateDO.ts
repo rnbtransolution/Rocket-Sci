@@ -913,6 +913,9 @@ export class RocketStateDO extends DurableObject<Env> {
       accountNumber: profile.accountNumber || '',
       bankAccount: profile.accountNumber || '',
       accountName: profile.accountName || profile.displayName || '',
+      bankUpdatedAt: Number(profile.bankUpdatedAt) || 0,
+      bankUpdatedBy: profile.bankUpdatedBy || '',
+      previousBank: profile.previousBank || null,
       registeredAt: profile.registeredAt || Date.now(),
       updatedAt: profile.updatedAt,
     };
