@@ -36,6 +36,17 @@ import { CorrectionPanel, PayoutPanel } from './MoneyPanels.jsx';
 import ChatPanel from './ChatPanel.jsx';
 import SlipReviewModal from './SlipReviewModal.jsx';
 
+// Money leaving a player: the daily payout (PO… ids, slipRef ADMIN_PAYOUT,
+// type 'withdraw') and the old WD… withdrawal requests.
+const isWithdrawalTx = (tx) => {
+  if (!tx) return false;
+  if (tx.type === 'withdraw' || tx.slipRef === 'ADMIN_PAYOUT') return true;
+  const id = String(tx.id || '');
+  if (id.startsWith('WD')) return true;
+  if (tx.slipRef && tx.slipRef.toString().toUpperCase().includes('WD')) return true;
+  return Boolean(tx.reviewReason && tx.reviewReason.toString().toLowerCase().includes('withdraw'));
+};
+
 const INITIAL_PLAYERS = [];
 
 // Presets for the Slip Upload Simulator
@@ -2730,9 +2741,7 @@ export default function App() {
             const effectiveStatusFilter = isReviewOnly && txStatusFilter === 'all' ? 'escalated' : txStatusFilter;
 
             const filteredTxList = transactions.filter(tx => {
-              const isWithdrawal = tx.id.startsWith('WD') || 
-                (tx.slipRef && tx.slipRef.toString().toUpperCase().includes('WD')) || 
-                (tx.reviewReason && tx.reviewReason.toString().toLowerCase().includes('withdraw'));
+              const isWithdrawal = isWithdrawalTx(tx);
               
               if (txTypeFilter === 'deposit' && isWithdrawal) return false;
               if (txTypeFilter === 'withdrawal' && !isWithdrawal) return false;
@@ -2870,9 +2879,7 @@ export default function App() {
                         </tr>
                       ) : (
                         filteredTxList.map(tx => {
-                          const isWithdrawal = tx.id.startsWith('WD') || 
-                            (tx.slipRef && tx.slipRef.toString().toUpperCase().includes('WD')) || 
-                            (tx.reviewReason && tx.reviewReason.toString().toLowerCase().includes('withdraw'));
+                          const isWithdrawal = isWithdrawalTx(tx);
                           
                           return (
                             <tr key={tx.id} className="hover:bg-[#F7F8F9] transition-colors">
@@ -4231,7 +4238,7 @@ function PlayerDashboard({ player, transactions, bets, playerUserId, players }) 
                   <div className="text-center py-12 text-slate-400 text-xs italic">ไม่มีประวัติการทำรายการโอนเงิน</div>
                 ) : (
                   transactions.slice().reverse().map(t => {
-                    const isWithdrawal = t.id.startsWith('WD');
+                    const isWithdrawal = isWithdrawalTx(t);
                     const amountVal = isWithdrawal ? t.requestedAmount : t.actualAmount;
                     const amountText = (isWithdrawal ? '-' : '+') + amountVal.toLocaleString();
                     return (
