@@ -53,21 +53,42 @@ export async function getBankSettings(env: Env) {
   const bank = sanitise(value) || { ...DEFAULT_PAYMENT_BANK };
   const accounts = [sanitise(value?.accounts?.[0]), sanitise(value?.accounts?.[1])];
   accounts[active] = bank;
-  return { bank, accounts, active };
+  // false until an admin has saved an account (the default is a placeholder).
+  const configured = Boolean(sanitise(value));
+  return { bank, accounts, active, configured };
 }
 
 export async function getPaymentBank(env: Env): Promise<PaymentBankDetails> {
   return (await getBankSettings(env)).bank;
 }
 
+/**
+ * Save the details of one account slot. Only the live slot changes what
+ * players are told; the other slot is edited without being switched to.
+ */
 export async function setPaymentBank(env: Env, input: any, slot?: number) {
   const cleaned = sanitise(input);
   if (!cleaned) return null;
   const previous = await getBankSettings(env);
-  const active = slot === undefined ? previous.active : slot;
-  if (active !== 0 && active !== 1) return null;
+  const target = slot === undefined ? previous.active : Number(slot);
+  if (target !== 0 && target !== 1) return null;
   const accounts = previous.accounts;
-  accounts[active] = cleaned;
-  await state(env).put(STORAGE_KEY, JSON.stringify({ ...cleaned, accounts, active }));
+  accounts[target] = cleaned;
+  // The very first save becomes live: nothing real is configured yet.
+  const active = previous.configured ? previous.active : target;
+  if (!previous.configured) accounts[1 - target] = null;
+  const live = accounts[active] || cleaned;
+  await state(env).put(STORAGE_KEY, JSON.stringify({ ...live, accounts, active }));
   return cleaned;
+}
+
+/** Make a saved slot the account players are told to transfer to. */
+export async function setActivePaymentBank(env: Env, slot: number) {
+  const target = Number(slot);
+  if (target !== 0 && target !== 1) return null;
+  const previous = await getBankSettings(env);
+  const bank = previous.accounts[target];
+  if (!bank) return null;
+  await state(env).put(STORAGE_KEY, JSON.stringify({ ...bank, accounts: previous.accounts, active: target }));
+  return { bank, active: target };
 }

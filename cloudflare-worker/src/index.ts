@@ -2,7 +2,7 @@ import { LINE_ICONS } from './lineIcons.js';
 import { Env, LineWebhookPayload, QueueMessage, LineEvent, PlayerProfile, Order, InFlightRound } from './types.js';
 import { verifyLineSignature } from './signature.js';
 import { state, type TxnSpec } from './state.js';
-import { getBankSettings, getPaymentBank, setPaymentBank } from './paymentBank.js';
+import { getBankSettings, getPaymentBank, setActivePaymentBank, setPaymentBank } from './paymentBank.js';
 import { scanSlipImage } from './slipScanner.js';
 import {
   setAdminPassword,
@@ -1479,6 +1479,16 @@ if (
           // Readable by any admin — the deposit screen needs it and it is not
           // a secret beyond what players already see in LINE.
           result = { success: true, ...await getBankSettings(env) };
+        } else if (functionName === 'adminSetActiveBank') {
+          // Super Admin only, like editing: this decides where deposits go.
+          if (!isSuperAdminKeyAuth && adminRole !== 'superadmin') {
+            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่เปลี่ยนบัญชีรับเงินได้' };
+          } else {
+            const switched = await setActivePaymentBank(env, args[0]);
+            result = switched
+              ? { success: true, ...switched }
+              : { success: false, error: 'บัญชีนี้ยังไม่ได้ตั้งค่า กรุณากรอกข้อมูลและบันทึกก่อน' };
+          }
         } else if (functionName === 'adminSetBankDetails') {
           // Super Admin only: this is where player money is instructed to go,
           // so a compromised limited-admin session must not be able to redirect
@@ -1495,7 +1505,8 @@ if (
             if (!saved) {
               result = { success: false, error: 'กรุณากรอก ธนาคาร / เลขบัญชี / ชื่อบัญชี ให้ครบถ้วน' };
             } else {
-              result = { success: true, bank: saved };
+              const now = await getBankSettings(env);
+              result = { success: true, bank: saved, active: now.active, live: now.bank };
             }
           }
         } else if (functionName === 'adminSetPlayerBalance') {

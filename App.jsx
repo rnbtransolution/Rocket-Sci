@@ -484,11 +484,38 @@ export default function App() {
       }
       if (!res?.bank) throw new Error('ไม่พบข้อมูลบัญชี');
       setBankSlots(slots => slots.map((b, i) => i === bankIndex ? res.bank : b));
-      setActiveBank(bankIndex);
+      const live = typeof res.active === 'number' ? res.active : activeBank;
+      setActiveBank(live);
       setPaymentBank({ ...res.bank, note: res.bank.note || '' });
-      addToast('บันทึกบัญชีรับเงินเรียบร้อย (ใช้กับข้อความฝากใน LINE ทันที)', 'success');
+      addToast(live === bankIndex
+        ? `บันทึกบัญชี ${bankIndex + 1} แล้ว ผู้เล่นเห็นบัญชีนี้ใน LINE ทันที`
+        : `บันทึกบัญชี ${bankIndex + 1} แล้ว ยังไม่ได้ใช้ใน LINE (กด "ใช้บัญชีนี้รับเงิน" เพื่อสลับ)`, 'success');
     } catch (err) {
       addToast(`บันทึกไม่สำเร็จ: ${err?.message || err}`, 'danger');
+    } finally {
+      setPaymentBankSaving(false);
+    }
+  };
+
+  // Switching is its own action: picking an account to edit never changes
+  // what players are told.
+  const handleSwitchPaymentBank = async (i) => {
+    const bank = bankSlots[i];
+    if (!bank) return;
+    const ok = await ask({
+      title: `ใช้บัญชี ${i + 1} รับเงินฝาก`,
+      body: `${bank.bankName} ${bank.accountNumber}\n${bank.accountName}\nผู้เล่นที่กดฝากเงินใน LINE จะเห็นบัญชีนี้ทันที`,
+      confirmLabel: 'ใช้บัญชีนี้',
+    });
+    if (!ok) return;
+    setPaymentBankSaving(true);
+    try {
+      const res = await runBackendFunction('adminSetActiveBank', [i]);
+      if (!res?.success) throw new Error(res?.error || 'สลับบัญชีไม่สำเร็จ');
+      setActiveBank(res.active);
+      addToast(`ตอนนี้ LINE แสดงบัญชี ${res.active + 1}: ${res.bank.bankName} ${res.bank.accountNumber}`, 'success');
+    } catch (err) {
+      addToast(`สลับบัญชีไม่สำเร็จ: ${err?.message || err}`, 'danger');
     } finally {
       setPaymentBankSaving(false);
     }
@@ -3287,9 +3314,31 @@ export default function App() {
                 และระบบจะเติมเครดิตอัตโนมัติจากยอดในสลิปที่ส่งมา
               </div>
 
+              {bankError && <p role="alert" className="text-sm text-[#B42318]">โหลดบัญชีไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่อและรีเฟรช</p>}
+              <section aria-label="บัญชีที่ผู้เล่นเห็นใน LINE" className="space-y-2">
+                <h4 className="text-sm font-semibold text-[#16191D]">บัญชีที่ผู้เล่นเห็นใน LINE ตอนนี้</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {bankSlots.map((bank, i) => {
+                    const live = activeBank === i;
+                    return <div key={i} className={`rounded-lg border p-3 text-sm ${live ? 'border-[#1B6E43] bg-[#E2F2E9]' : 'border-[#D9DDE2] bg-white'}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold">บัญชี {i + 1}</span>
+                        {live && <span className="text-xs font-bold text-[#1B6E43]">ใช้งานอยู่</span>}
+                      </div>
+                      {bank ? <div className="mt-1 text-[#3B424C]">
+                        <span className="block">{bank.bankName}</span>
+                        <span className="block font-mono">{bank.accountNumber}</span>
+                        <span className="block">{bank.accountName}</span>
+                      </div> : <p className="mt-1 text-[#8A929D]">ยังไม่ได้ตั้งค่า</p>}
+                      {!live && bank && adminRole === 'superadmin' &&
+                        <button disabled={paymentBankSaving} onClick={() => handleSwitchPaymentBank(i)}
+                          className="mt-2 px-3 py-2 rounded-lg text-xs font-bold text-white bg-[#1E4DB7]">ใช้บัญชีนี้รับเงิน</button>}
+                    </div>;
+                  })}
+                </div>
+              </section>
               <label className="block text-sm font-semibold">
-                บัญชีที่จะใช้รับเงิน
-                {bankError && <span role="alert" className="block text-[#B42318]">โหลดบัญชีไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่อและรีเฟรช</span>}
+                แก้ไขข้อมูลบัญชี
                 <select className="block mt-1 w-full rounded-lg border border-[#D9DDE2] p-2"
                   value={bankIndex} disabled={paymentBankSaving || !bankSlots.length}
                   onChange={e => {
@@ -3298,10 +3347,10 @@ export default function App() {
                     setPaymentBank({ bankName: '', accountNumber: '', accountName: '', note: '', ...bankSlots[i] });
                   }}>
                   {bankSlots.map((bank, i) => <option key={i} value={i}>
-                    บัญชี {i + 1} · {bank ? bank.bankName + ' ' + bank.accountNumber : 'ยังไม่ได้ตั้งค่า'} {activeBank === i ? '(ใช้งานอยู่)' : ''}
+                    บัญชี {i + 1}{activeBank === i ? ' (ใช้งานอยู่)' : ''}
                   </option>)}
                 </select>
-                <span className="text-xs font-normal">การเลือกจะโหลดข้อมูลที่บันทึกไว้ กดบันทึกเพื่อเปลี่ยนบัญชีใน LINE</span>
+                <span className="text-xs font-normal">การบันทึกตรงนี้แก้เฉพาะข้อมูลบัญชีที่เลือก ไม่สลับบัญชีใน LINE</span>
               </label>
               <fieldset disabled={paymentBankSaving || !bankSlots.length || adminRole !== 'superadmin'} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block">
