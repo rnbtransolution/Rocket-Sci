@@ -3719,7 +3719,7 @@ function pushToLine(userId, text) {
 function constructCancelOrderMiniFlex(orderNo) {
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -3794,7 +3794,7 @@ function constructUnsendAlertFlex(displayName, originalText, orderNo) {
 
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -3900,7 +3900,7 @@ function constructEditAlertFlex(displayName, originalText, newText, orderNo) {
 
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -4048,7 +4048,7 @@ function constructMainMenuQuickReply() {
 function constructMainMenuFlex() {
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -4153,7 +4153,7 @@ function constructBalanceFlex(displayName, balance) {
   var formattedBal = Number(balance || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -4250,7 +4250,7 @@ function constructBalanceFlex(displayName, balance) {
 function constructDepositFlex() {
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -4403,7 +4403,7 @@ function constructDepositInvoiceFlex(depositAmt) {
   var formattedAmt = Number(depositAmt || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -4491,7 +4491,7 @@ function constructDepositInvoiceFlex(depositAmt) {
 function constructBankRegistrationFlex() {
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -4549,7 +4549,7 @@ function constructWithdrawalFlex(bankName, accountNumber, accountName, balance) 
   var formattedBal = Number(balance || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -4657,7 +4657,7 @@ function constructWithdrawalFlex(bankName, accountNumber, accountName, balance) 
 function constructRuleGuideFlex() {
   return {
     "type": "bubble",
-    "size": "mega",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -4991,7 +4991,7 @@ function constructBetOpenFlex(orderNo, amount, side, creatorName, rangeInfo, isC
 
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -5050,7 +5050,7 @@ function constructMatchMismatchFlex(orderNo, reason, hint) {
     "altText": '🚫 จับคู่ไม่สำเร็จ' + (orderNo ? (' Order #' + orderNo) : ''),
     "contents": {
       "type": "bubble",
-      "size": "kilo",
+      "size": "giga",
       "header": {
         "type": "box",
         "layout": "vertical",
@@ -5086,7 +5086,7 @@ function constructMatchNotificationFlex(orderNo, amount, playerLowName, playerHi
 
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -5170,7 +5170,7 @@ function constructPendingBetsFlex(pendingList) {
   if (!pendingList || pendingList.length === 0) {
     return {
       "type": "bubble",
-      "size": "kilo",
+      "size": "giga",
       "header": {
         "type": "box",
         "layout": "vertical",
@@ -5384,7 +5384,7 @@ function constructPendingBetsFlex(pendingList) {
 
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -5529,7 +5529,7 @@ function constructRoundSummaryFlex(finalTime, targetMin, targetMax, rocketName) 
 
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -5582,7 +5582,7 @@ function constructBankingFlex(type, amount, accountDetails, targetUrl, userId) {
 
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -5852,7 +5852,7 @@ function adminBroadcastQuote(targetId, name, minVal, maxVal, isChotoy) {
 
   var quoteFlex = {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -6000,7 +6000,7 @@ function cancelHeldPreQuoteBets() {
 function constructFinalCallFlex() {
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -6047,7 +6047,7 @@ function adminBroadcastVoidRound(targetId) {
   adminVoidRound();
   var voidFlex = {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": { "type": "box", "layout": "vertical", "backgroundColor": "#FECDD3", "paddingAll": "md", "contents": [
       { "type": "text", "text": "⛔ ช่าง ⛔ (โมฆะรอบ)", "weight": "bold", "color": "#9F1239", "size": "sm", "align": "center", "wrap": true }
     ]},
@@ -6065,7 +6065,7 @@ function adminBroadcastRuleGuide(targetId) {
 function adminBroadcastScamWarning(targetId) {
   var warnFlex = {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": { "type": "box", "layout": "vertical", "backgroundColor": "#FDE68A", "paddingAll": "md", "contents": [
       { "type": "text", "text": "🚨 เตือนความปลอดภัย", "weight": "bold", "color": "#92400E", "size": "sm", "align": "center", "wrap": true }
     ]},
@@ -6083,7 +6083,7 @@ function adminBroadcastRocketLaunched(targetId) {
   setRocketRoundStatus('CLOSED');
   var rocketLaunchFlex = {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -6328,7 +6328,7 @@ function constructRejectionFlex(type, amount, reason, currentBalance, userId) {
 
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -6478,7 +6478,7 @@ function constructOpenRoundQuoteFlex(name, min, max, isChotoy) {
 
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -6528,7 +6528,7 @@ function constructOpenRoundQuoteFlex(name, min, max, isChotoy) {
 function constructRoundCloseFlex() {
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -6570,7 +6570,7 @@ function constructRoundCloseFlex() {
 function constructVoidRoundFlex() {
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",
@@ -6612,7 +6612,7 @@ function constructVoidRoundFlex() {
 function constructSecurityWarningFlex() {
   return {
     "type": "bubble",
-    "size": "kilo",
+    "size": "giga",
     "header": {
       "type": "box",
       "layout": "vertical",

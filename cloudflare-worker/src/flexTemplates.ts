@@ -126,7 +126,6 @@ interface BubbleSpec {
   sub?: string;
   body?: any[];
   footer?: any[];
-  size?: 'kilo' | 'mega' | 'giga';
   /**
    * Tighter padding and a smaller title, for cards posted to the group. Group
    * chats scroll fast and every card pushes the conversation up, so group
@@ -135,10 +134,12 @@ interface BubbleSpec {
   compact?: boolean;
 }
 
-function bubble({ tone, icon, eyebrow, title, sub, body, footer, size = 'kilo', compact = false }: BubbleSpec): any {
+function bubble({ tone, icon, eyebrow, title, sub, body, footer, compact = false }: BubbleSpec): any {
   return {
     type: 'bubble',
-    size,
+    // Every card is giga, LINE's widest bubble, so cards line up at one
+    // width and fill as much of the chat screen as LINE allows.
+    size: 'giga',
     header: {
       type: 'box',
       layout: 'vertical',
@@ -285,10 +286,6 @@ export function generateSettlementFlex(name: string, finalSeconds: number, tMin:
     bubble({
       tone: 'info',
       icon: 'flag',
-      // mega only when there is a pairs table to fit. A wider bubble with no
-      // table sat out of line with the kilo cards around it: in a narrow LINE
-      // desktop window it is pushed left under the avatar.
-      size: shown.length > 0 ? 'mega' : 'kilo',
       compact: true,
       eyebrow: `ผลการแข่งขัน · ${name}`,
       title: `เวลาบิน ${finalSeconds} วิ`,
@@ -359,7 +356,6 @@ export function generateOrderFlex(order: Order): any {
     bubble({
       tone: 'neutral',
       icon: 'ticket',
-      size: 'mega',
       compact: true,
       eyebrow: `ออเดอร์ #${orderNumber} · ${creatorName || '-'} · ${rocketName || 'บั้งไฟสด'}`,
       title: `${cardTitle}${isChotoy ? ' (ชตย)' : ''}`,
@@ -634,7 +630,6 @@ export function generatePendingBoardFlex(pendingList: Order[]): any {
       bubble({
         tone: 'neutral',
         icon: 'list',
-        size: 'mega',
         compact: true,
         eyebrow: 'กระดานดวล',
         title: 'ยังไม่มีแผลรอคู่',
@@ -669,7 +664,6 @@ export function generatePendingBoardFlex(pendingList: Order[]): any {
     bubble({
       tone: 'neutral',
       icon: 'list',
-      size: 'mega',
       compact: true,
       eyebrow: 'กระดานดวล',
       title: `รอคู่ ${all.length} แผล`,
@@ -693,7 +687,6 @@ export function generateRuleGuideFlex(): any {
     bubble({
       tone: 'neutral',
       icon: 'book',
-      size: 'mega',
       eyebrow: 'Bangfai Commander',
       title: 'กติกาการเล่น',
       // Rewritten 11 Nov 2026 after the test round: players could not tell
@@ -1267,7 +1260,6 @@ export function generateDailySummaryFlex(day: string, orders: Order[]): any {
     ? bubble({
         tone: 'neutral',
         icon: 'calendar',
-        size: 'mega',
         compact: true,
         eyebrow: `สรุปผลวันที่ ${day}`,
         title: `อีก ${hiddenGroups.length} รอบก่อนหน้า`,
@@ -1283,7 +1275,6 @@ export function generateDailySummaryFlex(day: string, orders: Order[]): any {
       return bubble({
         tone: 'info',
         icon: 'calendar',
-        size: 'mega',
         compact: true,
         eyebrow: `สรุปผลวันที่ ${day}`,
         title: first.rocketName || 'บั้งไฟสด',
