@@ -137,9 +137,9 @@ interface BubbleSpec {
 function bubble({ tone, icon, eyebrow, title, sub, body, footer, compact = false }: BubbleSpec): any {
   return {
     type: 'bubble',
-    // Every card is giga, LINE's widest bubble, so cards line up at one
-    // width and fill as much of the chat screen as LINE allows.
-    size: 'giga',
+    // Every card is mega, LINE's default width, so cards line up at one
+    // width. giga (tried 15 Dec 2026) covered the whole chat window.
+    size: 'mega',
     header: {
       type: 'box',
       layout: 'vertical',
