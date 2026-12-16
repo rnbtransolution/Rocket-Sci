@@ -27,7 +27,25 @@
 
 const TOKEN_TTL_SECONDS = 8 * 60 * 60; // 8 hours — one working shift.
 
-export type AdminRole = 'superadmin' | 'admin';
+/**
+ * Three roles since 16 Dec 2026 (owner's request):
+ *   superadmin — everything, including the Factory Reset PIN and Factory Reset.
+ *   manager    — shown as "Admin" in the console. Everything EXCEPT the PIN and
+ *                Factory Reset: bank accounts, LINE group approval, audits.
+ *   admin      — the limited operator (Admin1): rounds, prices, results, slips.
+ */
+export type AdminRole = 'superadmin' | 'manager' | 'admin';
+
+export const ADMIN_ROLES: readonly AdminRole[] = ['superadmin', 'manager', 'admin'];
+
+export function isAdminRole(value: unknown): value is AdminRole {
+  return typeof value === 'string' && (ADMIN_ROLES as readonly string[]).includes(value);
+}
+
+/** Bank, group approval and audit tools: Super Admin and the manager-level Admin. */
+export function hasFullAdmin(role: AdminRole | undefined | null): boolean {
+  return role === 'superadmin' || role === 'manager';
+}
 
 /**
  * What a session is permitted to do.
@@ -159,7 +177,7 @@ export async function verifySessionToken(
 
   const now = Math.floor(Date.now() / 1000);
   if (!claims || typeof claims.exp !== 'number' || claims.exp <= now) return null;
-  if (claims.role !== 'superadmin' && claims.role !== 'admin') return null;
+  if (!isAdminRole(claims.role)) return null;
   // Tokens issued before scopes existed default to full access; an unknown
   // scope value is rejected rather than trusted.
   if (claims.scope !== 'full' && claims.scope !== 'reset') return null;

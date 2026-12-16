@@ -13,6 +13,9 @@ import {
   regenerateRecoveryCodes,
   validatePasswordStrength,
   PASSWORD_MAX_AGE_DAYS,
+  isValidAdminUsername,
+  readCredentialRole,
+  setAdminRole,
 } from './credentials.js';
 import {
   setDangerPin,
@@ -30,6 +33,8 @@ import {
   
   SessionClaims,
   AdminRole,
+  hasFullAdmin,
+  isAdminRole,
 } from './auth.js';
 import {
   processLineEvent,
@@ -692,6 +697,17 @@ export default {
           : isSuperAdminKeyAuth
             ? 'superadmin'
             : 'admin';
+        // Bank, LINE groups and audits: Super Admin or the manager-level Admin.
+        const isFullAdmin = isSuperAdminKeyAuth || hasFullAdmin(adminRole);
+        // The Factory Reset PIN and Factory Reset itself. A session token keeps
+        // its role for up to 8 hours, so an account moved down from Super Admin
+        // would otherwise keep these until its token expired. Read the stored
+        // role instead; only these rare actions pay for the extra lookup.
+        const isLiveSuperAdmin = async (): Promise<boolean> => {
+          if (isSuperAdminKeyAuth) return true;
+          if (!sessionClaims || sessionClaims.role !== 'superadmin') return false;
+          return (await readCredentialRole(state(env), sessionClaims.sub)) === 'superadmin';
+        };
 
         // `adminResetPasswordWithRecoveryCode` is deliberately unauthenticated: it IS
         // the forgotten-password path. It is safe because a single-use recovery
@@ -1018,11 +1034,13 @@ if (
             // password. Hash it into the store so the plaintext secret can be
             // dropped from the deployment afterwards.
             if (superPass && username === superUsername && timingSafeEqual(password, superPass)) {
-              const bootstrap = await setAdminPassword(state(env), 'Admin', 'superadmin', password, {
+              // Since 16 Dec 2026 the env-bootstrapped "Admin" login is the
+              // manager-level Admin. Super Admin is created with adminSetAccount.
+              const bootstrap = await setAdminPassword(state(env), 'Admin', 'manager', password, {
                 mustChange: true,
                 mustChangeReason: 'initial',
               });
-              authenticated = { username: 'Admin', role: 'superadmin' };
+              authenticated = { username: 'Admin', role: 'manager' };
               // First-run codes are shown once in the login response so the
               // operator can store them immediately. The session is
               // password-change scoped, matching mustChange.
@@ -1033,7 +1051,7 @@ if (
                 scope: 'reset',
                 status: await getCredentialStatus(state(env), 'Admin'),
                 session: env.SESSION_SECRET
-                  ? await issueSessionToken('Admin', 'superadmin', env.SESSION_SECRET, 60 * 60, 'reset')
+                  ? await issueSessionToken('Admin', 'manager', env.SESSION_SECRET, 60 * 60, 'reset')
                   : undefined,
                 message: 'ครั้งแรก: กรุณาตั้งรหัสผ่านใหม่และบันทึก Recovery Codes',
               };
@@ -1123,11 +1141,11 @@ if (
                   ? {
                       session: await issueSessionToken(
                         sessionClaims.sub,
-                        sessionClaims.role,
+                        changed.role,
                         env.SESSION_SECRET
                       ),
                       username: sessionClaims.sub,
-                      role: sessionClaims.role,
+                      role: changed.role,
                       expiresIn: 8 * 60 * 60,
                     }
                   : {}),
@@ -1480,9 +1498,9 @@ if (
           // a secret beyond what players already see in LINE.
           result = { success: true, ...await getBankSettings(env) };
         } else if (functionName === 'adminSetActiveBank') {
-          // Super Admin only, like editing: this decides where deposits go.
-          if (!isSuperAdminKeyAuth && adminRole !== 'superadmin') {
-            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่เปลี่ยนบัญชีรับเงินได้' };
+          // Super Admin or Admin, like editing: this decides where deposits go.
+          if (!isFullAdmin) {
+            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin และ Admin เท่านั้นที่เปลี่ยนบัญชีรับเงินได้' };
           } else {
             const switched = await setActivePaymentBank(env, args[0]);
             result = switched
@@ -1490,11 +1508,11 @@ if (
               : { success: false, error: 'บัญชีนี้ยังไม่ได้ตั้งค่า กรุณากรอกข้อมูลและบันทึกก่อน' };
           }
         } else if (functionName === 'adminSetBankDetails') {
-          // Super Admin only: this is where player money is instructed to go,
-          // so a compromised limited-admin session must not be able to redirect
-          // deposits. With a stale account number, players transfer into the void.
-          if (!isSuperAdminKeyAuth && adminRole !== 'superadmin') {
-            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่แก้ไขบัญชีรับเงินได้' };
+          // Super Admin or Admin: this is where player money is instructed to go,
+          // so a compromised limited-admin (Admin1) session must not be able to
+          // redirect deposits. With a stale account number, players transfer into the void.
+          if (!isFullAdmin) {
+            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin และ Admin เท่านั้นที่แก้ไขบัญชีรับเงินได้' };
           } else {
             const saved = await setPaymentBank(env, {
               bankName: args[0],
@@ -1768,8 +1786,8 @@ if (
             ...((JSON.parse(scalars[0] || '[]') as any[]) || []).map((g) => String(g?.id || '')),
             String(scalars[1] || ''),
           ]);
-          if (!isSuperAdminKeyAuth && adminRole !== 'superadmin') {
-            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่อนุญาตหรือนำบอทออกจากกลุ่มได้' };
+          if (!isFullAdmin) {
+            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin และ Admin เท่านั้นที่อนุญาตหรือนำบอทออกจากกลุ่มได้' };
           } else if (!isUsableGroupId(gid)) {
             result = { success: false, error: 'Group ID ไม่ถูกต้อง' };
           } else if (functionName === 'adminRemoveGroup') {
@@ -2017,10 +2035,53 @@ if (
         ) {
           const res = await clearAllPendingOrders(env);
           result = { success: true, message: 'Cleared pending orders and board cache', cleared: res.cleared };
+        } else if (functionName === 'adminSetAccount' || functionName === 'adminSetAccountRole') {
+          // Account set-up, Super Admin only (or the server ADMIN_API_KEY, which is
+          // how the first Super Admin account is created).
+          //   adminSetAccount(username, role, password) — create or replace a login.
+          //     The password is set as given (no forced change) and fresh
+          //     recovery codes come back once, in this response only.
+          //   adminSetAccountRole(username, role) — move an existing login to
+          //     another role; its password and recovery codes stay.
+          // A Super Admin cannot move their own login down, so the console is
+          // never left without anyone who can set the PIN.
+          const targetUser = args[0];
+          const targetRole = args[1];
+          if (!(await isLiveSuperAdmin())) {
+            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่จัดการบัญชีผู้ดูแลได้' };
+          } else if (!isValidAdminUsername(targetUser)) {
+            result = { success: false, error: 'ชื่อผู้ใช้ไม่ถูกต้อง (a-z, 0-9, . _ - ความยาว 3–32 ตัว)' };
+          } else if (!isAdminRole(targetRole)) {
+            result = { success: false, error: 'สิทธิ์ไม่ถูกต้อง (superadmin, manager หรือ admin)' };
+          } else if (
+            sessionClaims &&
+            targetUser.toLowerCase() === sessionClaims.sub.toLowerCase() &&
+            targetRole !== 'superadmin'
+          ) {
+            result = { success: false, error: 'ลดสิทธิ์บัญชีของตัวเองไม่ได้' };
+          } else if (functionName === 'adminSetAccountRole') {
+            try {
+              await setAdminRole(state(env), targetUser, targetRole);
+              result = { success: true, status: await getCredentialStatus(state(env), targetUser) };
+            } catch (err) {
+              result = { success: false, error: (err as Error)?.message || 'เปลี่ยนสิทธิ์ไม่สำเร็จ' };
+            }
+          } else {
+            try {
+              const created = await setAdminPassword(state(env), targetUser, targetRole, String(args[2] ?? ''));
+              result = {
+                success: true,
+                recoveryCodes: created.recoveryCodes,
+                status: await getCredentialStatus(state(env), targetUser),
+              };
+            } catch (err) {
+              result = { success: false, error: (err as Error)?.message || 'ตั้งค่าบัญชีไม่สำเร็จ' };
+            }
+          }
         } else if (functionName === 'adminSetDangerPin') {
           // Super Admin only, matching the action it guards. Without this any
           // admin could set (and then satisfy) their own PIN.
-          if (adminRole !== 'superadmin') {
+          if (!(await isLiveSuperAdmin())) {
             return new Response(JSON.stringify({ error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่ตั้ง PIN ได้' }), {
               status: 403,
               headers: { 'Content-Type': 'application/json', ...corsHeaders },
@@ -2037,7 +2098,7 @@ if (
           result = { success: true, message: 'ตั้งค่า PIN ยืนยันเรียบร้อย' };
 
         } else if (functionName === 'adminGetDangerPinStatus') {
-          if (adminRole !== 'superadmin') {
+          if (!(await isLiveSuperAdmin())) {
             return new Response(JSON.stringify({ error: 'Forbidden' }), {
               status: 403,
               headers: { 'Content-Type': 'application/json', ...corsHeaders },
@@ -2046,8 +2107,8 @@ if (
           result = { success: true, configured: await isPinConfigured(state(env)) };
 
         } else if (functionName === 'resetGoogleSheetsDatabase') {
-          // Strict privilege check: Super Admin only
-          const isSuperAdmin = adminRole === 'superadmin';
+          // Strict privilege check: Super Admin only (the manager-level Admin is refused)
+          const isSuperAdmin = await isLiveSuperAdmin();
           if (!isSuperAdmin) {
             return new Response(JSON.stringify({ 
               error: 'Forbidden: สิทธิ์ไม่เพียงพอ เฉพาะ Super Admin เท่านั้นที่สามารถล้างระเบียนข้อมูลระบบ (Factory Reset) ได้' 
@@ -3286,9 +3347,8 @@ if (
         } else if (functionName === 'adminStateStats') {
           // Operational introspection for the strongly-consistent state store.
           // Super Admin only, same as the destructive actions it sits beside.
-          const isSuperAdmin = adminRole === 'superadmin';
-          if (!isSuperAdmin) {
-            result = { error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่สามารถดูสถานะระบบจัดเก็บข้อมูลได้' };
+          if (!isFullAdmin) {
+            result = { error: 'Forbidden: เฉพาะ Super Admin และ Admin เท่านั้นที่สามารถดูสถานะระบบจัดเก็บข้อมูลได้' };
           } else {
             const stats = await state(env).stats();
             result = { stats, usingDurableObject: Boolean((env as any).ROCKET_STATE) };
@@ -3298,9 +3358,8 @@ if (
           // The claim is the authoritative record of WHICH path paid an order and
           // how much, which is the only way to tell a double refund from a
           // legitimate one paid on two different orders.
-          const isSuperAdmin = adminRole === 'superadmin';
-          if (!isSuperAdmin) {
-            result = { error: 'Forbidden: เฉพาะ Super Admin เท่านั้น' };
+          if (!isFullAdmin) {
+            result = { error: 'Forbidden: เฉพาะ Super Admin และ Admin เท่านั้น' };
           } else {
             const orderNo = String(args[0] || '').trim().replace(/^#/, '');
             const rec = orderNo ? await getOrderRecord(orderNo, env) : null;
@@ -3324,9 +3383,8 @@ if (
           // KV list is eventually consistent and slow, which is why it is not on
           // any hot path — but for a one-off audit it is the only way to see
           // orders that are no longer in the pending or matched indexes.
-          const isSuperAdmin = adminRole === 'superadmin';
-          if (!isSuperAdmin) {
-            result = { error: 'Forbidden: เฉพาะ Super Admin เท่านั้น' };
+          if (!isFullAdmin) {
+            result = { error: 'Forbidden: เฉพาะ Super Admin และ Admin เท่านั้น' };
           } else {
             const scan = await env.KV_ORDERS.list({ prefix: 'ORDER_' });
             const rows: any[] = [];
@@ -3477,9 +3535,8 @@ if (
           // a self-match, a second order for the same stake — produces the
           // same number. Guessing between them burns more time than one
           // endpoint does. Super Admin only because it exposes player IDs.
-          const isSuperAdmin = adminRole === 'superadmin';
-          if (!isSuperAdmin) {
-            result = { error: 'Forbidden: เฉพาะ Super Admin เท่านั้น' };
+          if (!isFullAdmin) {
+            result = { error: 'Forbidden: เฉพาะ Super Admin และ Admin เท่านั้น' };
           } else {
             const orderNo = String(args[0] || '').trim().replace(/^#/, '');
             const rec = orderNo ? await getOrderRecord(orderNo, env) : null;
