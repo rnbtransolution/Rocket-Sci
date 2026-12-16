@@ -28,6 +28,7 @@
  */
 
 import { StateStore } from './state.js';
+import type { AdminRole } from './auth.js';
 
 /** Password maximum age. After this the account is locked out at login. */
 export const PASSWORD_MAX_AGE_DAYS = 90;
@@ -54,7 +55,7 @@ export interface RecoveryCodeRecord {
 
 export interface AdminCredential {
   username: string;
-  role: 'superadmin' | 'admin';
+  role: AdminRole;
   /** PBKDF2 salt, hex encoded. */
   salt: string;
   /** PBKDF2 hash of the current password, hex encoded. */
@@ -201,7 +202,7 @@ async function writeCredential(state: StateStore, credential: AdminCredential): 
 export async function setAdminPassword(
   state: StateStore,
   username: string,
-  role: 'superadmin' | 'admin',
+  role: AdminRole,
   password: string,
   options: { mustChange?: boolean; mustChangeReason?: AdminCredential['mustChangeReason'] } = {}
 ): Promise<{ recoveryCodes: string[] }> {
@@ -274,7 +275,7 @@ export async function regenerateRecoveryCodes(
 }
 
 export type LoginOutcome =
-  | { status: 'ok'; username: string; role: 'superadmin' | 'admin' }
+  | { status: 'ok'; username: string; role: AdminRole }
   | { status: 'invalid' }
   | { status: 'expired'; daysOverdue: number; mustChange: true }
   | { status: 'must_change'; mustChange: true }
@@ -321,7 +322,7 @@ export async function changeAdminPassword(
   username: string,
   currentPassword: string,
   newPassword: string
-): Promise<{ recoveryCodes: string[]; daysUntilExpiry: number }> {
+): Promise<{ recoveryCodes: string[]; daysUntilExpiry: number; role: AdminRole }> {
   const credential = await readCredential(state, username);
   if (!credential) throw new Error('ไม่พบข้อมูลบัญชีผู้ดูแลระบบ');
 
@@ -358,7 +359,7 @@ export async function changeAdminPassword(
     recoveryCodes: records,
   });
 
-  return { recoveryCodes: plainCodes, daysUntilExpiry: PASSWORD_MAX_AGE_DAYS };
+  return { recoveryCodes: plainCodes, daysUntilExpiry: PASSWORD_MAX_AGE_DAYS, role: credential.role };
 }
 
 /**
@@ -371,7 +372,7 @@ export async function resetAdminPasswordWithRecoveryCode(
   username: string,
   recoveryCode: string,
   newPassword: string
-): Promise<{ username: string; role: 'superadmin' | 'admin'; recoveryCodes: string[]; daysUntilExpiry: number }> {
+): Promise<{ username: string; role: AdminRole; recoveryCodes: string[]; daysUntilExpiry: number }> {
   const credential = await readCredential(state, username);
   if (!credential) {
     // Deliberately identical to the "wrong code" message: a distinct error
@@ -436,6 +437,27 @@ export async function resetAdminPasswordWithRecoveryCode(
   };
 }
 
+/** A login name: letters, digits, dot, dash, underscore; 3–32 characters. */
+export function isValidAdminUsername(username: unknown): username is string {
+  return typeof username === 'string' && /^[A-Za-z0-9._-]{3,32}$/.test(username);
+}
+
+/** The role stored for this account right now, or null if there is no account. */
+export async function readCredentialRole(state: StateStore, username: string): Promise<AdminRole | null> {
+  const credential = await readCredential(state, username);
+  return credential ? credential.role : null;
+}
+
+/**
+ * Change an existing account's role. The password, its expiry and the recovery
+ * codes stay as they are, so the person keeps logging in the same way.
+ */
+export async function setAdminRole(state: StateStore, username: string, role: AdminRole): Promise<void> {
+  const credential = await readCredential(state, username);
+  if (!credential) throw new Error('ไม่พบบัญชีผู้ดูแลระบบนี้');
+  await writeCredential(state, { ...credential, role });
+}
+
 /** Status for the "change your password" screen. Never exposes the hash. */
 export async function getCredentialStatus(
   state: StateStore,
@@ -443,7 +465,7 @@ export async function getCredentialStatus(
 ): Promise<{
   exists: boolean;
   username?: string;
-  role?: 'superadmin' | 'admin';
+  role?: AdminRole;
   daysUntilExpiry?: number;
   daysOverdue?: number;
   mustChange?: boolean;

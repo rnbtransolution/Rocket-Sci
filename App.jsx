@@ -134,6 +134,16 @@ const SLIP_PRESETS = [
 const SUPER_ADMIN_USERNAME = import.meta.env.VITE_SUPER_ADMIN_USERNAME || import.meta.env.VITE_ADMIN_USERNAME || '';
 const LIMITED_ADMIN_USERNAME = import.meta.env.VITE_LIMITED_ADMIN_USERNAME || import.meta.env.VITE_ADMIN1_USERNAME || '';
 
+// Roles (16 Dec 2026): 'superadmin' = everything incl. the Factory Reset PIN and
+// Factory Reset; 'manager' = shown as "Admin", everything except those two;
+// 'admin' = the limited operator (Admin1). The Worker enforces the same split.
+const isFullAdminRole = (role) => role === 'superadmin' || role === 'manager';
+const adminRoleLabel = (role, username = '') => {
+  if (role === 'superadmin') return 'Super Admin';
+  if (role === 'manager') return 'Admin';
+  return `Admin${username ? ` (${username})` : ''}`;
+};
+
 export default function App() {
   const isGASHost = typeof window !== 'undefined' && (
     window.location.hostname.includes('googleusercontent.com') ||
@@ -260,9 +270,10 @@ export default function App() {
       if (storedRole) return storedRole;
       const storedUser = sessionStorage.getItem('rocket_admin_user');
       if (storedUser && storedUser.toLowerCase() === 'admin1') return 'admin';
-      if (storedUser && storedUser.toLowerCase() === 'admin') return 'superadmin';
+      if (storedUser && storedUser.toLowerCase() === 'admin') return 'manager';
+      if (storedUser && storedUser.toLowerCase() === 'superadmin') return 'superadmin';
     }
-    return 'superadmin';
+    return 'admin';
   });
   const [usernameInput, setUsernameInput] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -1834,7 +1845,7 @@ export default function App() {
 
         <div className="px-5 py-4 border-t border-[#2A2F36] flex flex-col gap-1 text-[12px]">
           <span className="text-[#C9CED6]">
-            {adminRole === 'superadmin' ? 'Super Admin' : `Admin${usernameInput ? ` (${usernameInput})` : ''}`}
+            {adminRoleLabel(adminRole, usernameInput)}
           </span>
           <span className="text-[#8A929D] truncate">
             กลุ่ม LINE {activeGroupId ? `#${activeGroupId.slice(-6)}` : 'ยังไม่ได้เชื่อม'}
@@ -1855,7 +1866,7 @@ export default function App() {
                 <span className="w-1.5 h-1.5 rounded-full bg-current" />
                 {isConnected ? 'เชื่อมต่อระบบจริง' : 'โหมดทดลอง'}
               </span>
-              <span className="lg:hidden">{adminRole === 'superadmin' ? 'Super Admin' : 'Admin'}</span>
+              <span className="lg:hidden">{adminRoleLabel(adminRole)}</span>
             </div>
             <h1 className="m-0 text-2xl font-bold leading-tight text-[#16191D]">{activeNav?.label || 'คอนโซลแอดมิน'}</h1>
           </div>
@@ -1889,7 +1900,7 @@ export default function App() {
                   <div className="fixed inset-0 z-40" onClick={() => setAccountMenuOpen(false)} />
                   <div role="menu" className="absolute right-0 z-50 mt-1.5 w-64 py-1 rounded-md border border-[#C3C9D1] bg-white shadow-lg">
                     <div className="px-3 py-2 text-[12px] text-[#5B636E] border-b border-[#E6E9ED]">
-                      เข้าใช้งานเป็น {adminRole === 'superadmin' ? 'Super Admin' : `Admin${usernameInput ? ` (${usernameInput})` : ''}`}
+                      เข้าใช้งานเป็น {adminRoleLabel(adminRole, usernameInput)}
                     </div>
                     <button
                       role="menuitem"
@@ -3317,7 +3328,7 @@ export default function App() {
                         <span className="block font-mono">{bank.accountNumber}</span>
                         <span className="block">{bank.accountName}</span>
                       </div> : <p className="mt-1 text-[#8A929D]">ยังไม่ได้ตั้งค่า</p>}
-                      {!live && bank && adminRole === 'superadmin' &&
+                      {!live && bank && isFullAdminRole(adminRole) &&
                         <button disabled={paymentBankSaving} onClick={() => handleSwitchPaymentBank(i)}
                           className="mt-2 px-3 py-2 rounded-lg text-xs font-bold text-white bg-[#1E4DB7]">ใช้บัญชีนี้รับเงิน</button>}
                     </div>;
@@ -3339,7 +3350,7 @@ export default function App() {
                 </select>
                 <span className="text-xs font-normal">การบันทึกตรงนี้แก้เฉพาะข้อมูลบัญชีที่เลือก ไม่สลับบัญชีใน LINE</span>
               </label>
-              <fieldset disabled={paymentBankSaving || !bankSlots.length || adminRole !== 'superadmin'} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <fieldset disabled={paymentBankSaving || !bankSlots.length || !isFullAdminRole(adminRole)} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block">
                   <span className="text-xs font-bold text-[#3B424C]">ธนาคาร</span>
                   <input
@@ -3385,7 +3396,7 @@ export default function App() {
               <div className="flex justify-end">
                 <button
                   onClick={handleSavePaymentBank}
-                  disabled={paymentBankSaving || !bankSlots.length || adminRole !== 'superadmin'}
+                  disabled={paymentBankSaving || !bankSlots.length || !isFullAdminRole(adminRole)}
                   className={`px-4 py-2.5 rounded-lg text-sm font-bold text-white transition-all flex items-center gap-2 ${
                     paymentBankSaving ? 'bg-slate-400 cursor-not-allowed' : 'bg-[#1E4DB7] hover:bg-[#1E4DB7]'
                   }`}
@@ -3907,7 +3918,7 @@ export default function App() {
                           <span className="font-bold text-[#16191D] block">{name || 'ไม่ทราบชื่อกลุ่ม'}</span>
                           <code className="break-all text-[#8A929D]">{id}</code>
                         </div>
-                        {adminRole === 'superadmin' && <>
+                        {isFullAdminRole(adminRole) && <>
                           <button disabled={changingGroup} className="bg-[#1E4DB7] text-white rounded-lg px-3 py-2" onClick={() => changeGroup(id, true, name)}>อนุญาต</button>
                           <button disabled={changingGroup} className="text-[#B42318] px-2 py-2" onClick={() => changeGroup(id, false, name)}>ออกจากกลุ่ม</button>
                         </>}
@@ -3918,11 +3929,11 @@ export default function App() {
                       <p>บอทไม่ตอบและไม่ส่งข้อความเข้ากลุ่มเหล่านี้แล้ว กดลองใหม่เพื่อให้บอทออกจากกลุ่ม</p>
                       {blockedGroups.map(id => <div key={id} className="flex flex-wrap items-center gap-2 rounded-lg border border-[#D9DDE2] bg-white p-3">
                         <code className="break-all mr-auto text-[#8A929D]">{id}</code>
-                        {adminRole === 'superadmin' &&
+                        {isFullAdminRole(adminRole) &&
                           <button disabled={changingGroup} className="text-[#B42318] px-2 py-2" onClick={() => changeGroup(id, false)}>ลองออกจากกลุ่มอีกครั้ง</button>}
                       </div>)}
                     </>}
-                    {adminRole !== 'superadmin' && <p className="text-[#8A929D]">อนุญาตหรือนำบอทออกจากกลุ่มได้เฉพาะ Super Admin</p>}
+                    {!isFullAdminRole(adminRole) && <p className="text-[#8A929D]">อนุญาตหรือนำบอทออกจากกลุ่มได้เฉพาะ Super Admin และ Admin</p>}
                   </section>
                   {/* Connected Groups List */}
                   {lineGroups.length > 0 && (
@@ -3937,7 +3948,7 @@ export default function App() {
                               <span className="font-bold text-[#16191D] block truncate">{g.name || `กลุ่ม #${i + 1}`}</span>
                               <span className="text-[12px] text-[#8A929D] font-mono block break-all">{g.id}</span>
                             </div>
-                            {adminRole === 'superadmin' &&
+                            {isFullAdminRole(adminRole) &&
                               <button disabled={changingGroup} className="text-[#B42318] shrink-0 p-2" onClick={() => changeGroup(g.id, false, g.name)}>ออกจากกลุ่ม</button>}
                           </div>
                         ))}
