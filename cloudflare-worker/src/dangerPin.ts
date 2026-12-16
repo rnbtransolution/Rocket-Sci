@@ -1,6 +1,6 @@
 /**
  * ─────────────────────────────────────────────────────────────────────────────
- * Second-factor PIN for irreversible operations (Factory Reset, voiding a round)
+ * Second-factor PIN for Factory Reset (void and flight-time correction dropped it 16 Dec 2026)
  * ─────────────────────────────────────────────────────────────────────────────
  *
  * WHY THIS EXISTS
@@ -46,6 +46,8 @@ const BITS = 256;
 /** Longest PIN accepted. Digits only — this is typed on a phone keypad or a portal modal. */
 const MIN_PIN_LENGTH = 4;
 const MAX_PIN_LENGTH = 12;
+/** A NEW PIN must be exactly this long (owner's choice, 16 Dec 2026). Verify still accepts 4–12 so an older longer PIN keeps working until replaced. */
+const SET_PIN_LENGTH = 4;
 
 /** Brute-force throttle: consecutive failures allowed before a cool-off. */
 const MAX_ATTEMPTS = 5;
@@ -124,13 +126,10 @@ export function validatePinFormat(input: unknown): PinValidation {
   if (!/^\d+$/.test(digits)) {
     return { ok: false, error: 'PIN ต้องเป็นตัวเลขเท่านั้น' };
   }
-  if (digits.length < MIN_PIN_LENGTH) {
-    return { ok: false, error: `PIN ต้องมีอย่างน้อย ${MIN_PIN_LENGTH} หลัก` };
+  if (digits.length !== SET_PIN_LENGTH) {
+    return { ok: false, error: `PIN ต้องเป็นตัวเลข ${SET_PIN_LENGTH} หลัก` };
   }
-  if (digits.length > MAX_PIN_LENGTH) {
-    return { ok: false, error: `PIN ต้องไม่เกิน ${MAX_PIN_LENGTH} หลัก` };
-  }
-  const COMMON = ['0000', '1111', '1234', '4321', '9999', '000000', '123456', '111111'];
+  const COMMON = ['0000', '1111', '2222', '3333', '4444', '5555', '6666', '7777', '8888', '9999', '1234', '4321', '0123', '9876'];
   if (COMMON.includes(digits)) {
     return { ok: false, error: 'PIN นี้ใช้ง่ายเกินไป กรุณาตั้งค่าใหม่' };
   }

@@ -1,16 +1,15 @@
 /**
- * Regression harness: voiding a round requires the danger PIN, server-side.
+ * Regression harness: voiding a round needs NO danger PIN (client request, 16 Dec 2026).
  *
- * Voiding refunds every duel of a round and cannot be undone. The console used
- * to guard it by making the admin type the round's Thai name — slow on a phone
- * and only a client-side speed bump; anyone able to call /api/run could void
- * directly. Both void RPCs now take the danger PIN (the Factory Reset PIN) and
- * verify it in the Worker, failing closed when none is set.
+ * Until then both void RPCs took the Factory Reset PIN. The client asked for a
+ * faster void at the launch site, so the console's confirm dialog is now the
+ * only step. Factory Reset still takes the PIN (danger-pin-harness.mjs).
  *
- * ASSERTED HERE, for the active round and a parked in-flight round:
- *  * no PIN configured  → refused (409), nothing refunded;
- *  * missing / wrong PIN → refused (403), nothing refunded, round untouched;
- *  * correct PIN        → voided and both stakes refunded exactly once.
+ * ASSERTED HERE, for the active round and a parked in-flight round, with and
+ * without a PIN configured:
+ *  * a void with no PIN argument is accepted;
+ *  * both stakes are refunded exactly once and the round ends (VOID / unparked);
+ *  * an old console that still sends a PIN (even a wrong one) is not refused.
  *
  * Usage:  node void-pin-harness.mjs
  */
@@ -59,7 +58,7 @@ const order = (roundId) => ({
   status: 'matched', createdAt: CREATED_AT, matchedAt: CREATED_AT,
 });
 
-async function scenario(label, { inFlight, setPin }) {
+async function scenario(label, { inFlight, setPin, sendPin }) {
   const mf = new Miniflare({
     modules: true, scriptPath: bundlePath, modulesRoot: outDir,
     compatibilityDate: '2024-09-01', compatibilityFlags: ['nodejs_compat'],
@@ -113,44 +112,28 @@ async function scenario(label, { inFlight, setPin }) {
     const bal = (id) => Number((d.players || []).find((x) => x.shortId === id)?.balance);
     return { a: bal(A.shortId), b: bal(B.shortId), status: d.activeRound?.status, parked: (d.inFlightRounds || []).length };
   };
-  const untouched = (s) => s.a === 1000 - STAKE && s.b === 1000 - STAKE
-    && (inFlight ? s.parked === 1 : s.status === 'ACTIVE');
 
-  if (!setPin) {
-    const r = await doVoid(PIN);
-    check('no PIN configured: refused with 409', r.status === 409, `status=${r.status} ${JSON.stringify(r.body)}`);
-    const s = await snapshot();
-    check('no PIN configured: nothing refunded, round untouched', untouched(s), JSON.stringify(s));
-    await mf.dispose();
-    return;
-  }
-
-  for (const [why, pin] of [['missing PIN', undefined], ['wrong PIN', '1029']]) {
-    const r = await doVoid(pin);
-    check(`${why}: refused with 403`, r.status === 403, `status=${r.status} ${JSON.stringify(r.body)}`);
-    const s = await snapshot();
-    check(`${why}: nothing refunded, round untouched`, untouched(s), JSON.stringify(s));
-  }
-
-  const r = await doVoid(PIN);
-  check('correct PIN: accepted', r.status === 200 && r.body?.data?.success !== false, `status=${r.status} ${JSON.stringify(r.body)}`);
+  const r = await doVoid(sendPin);
+  check(`${label}: void accepted`, r.status === 200 && r.body?.data?.success !== false, `status=${r.status} ${JSON.stringify(r.body)}`);
   await new Promise((res) => setTimeout(res, 300));
   const s = await snapshot();
-  check('correct PIN: both stakes refunded exactly once', s.a === 1000 && s.b === 1000, JSON.stringify(s));
-  check(inFlight ? 'correct PIN: parked round removed' : 'correct PIN: round is VOID',
+  check(`${label}: both stakes refunded exactly once`, s.a === 1000 && s.b === 1000, JSON.stringify(s));
+  check(inFlight ? `${label}: parked round removed` : `${label}: round is VOID`,
     inFlight ? s.parked === 0 : s.status === 'VOID', JSON.stringify(s));
 
   await mf.dispose();
 }
 
-console.log('VOID PIN HARNESS\n');
-console.log('[1] Active round');
-await scenario('active', { inFlight: false, setPin: true });
-console.log('\n[2] Parked in-flight round');
-await scenario('inflight', { inFlight: true, setPin: true });
-console.log('\n[3] Fails closed when no PIN is configured');
-await scenario('nopin-active', { inFlight: false, setPin: false });
-await scenario('nopin-inflight', { inFlight: true, setPin: false });
+console.log('VOID WITHOUT PIN HARNESS\n');
+console.log('[1] No PIN configured, none sent');
+await scenario('active', { inFlight: false, setPin: false });
+await scenario('inflight', { inFlight: true, setPin: false });
+console.log('\n[2] PIN configured, none sent');
+await scenario('pin-active', { inFlight: false, setPin: true });
+await scenario('pin-inflight', { inFlight: true, setPin: true });
+console.log('\n[3] Old console sends a wrong PIN: still not refused');
+await scenario('old-active', { inFlight: false, setPin: true, sendPin: '1029' });
+await scenario('old-inflight', { inFlight: true, setPin: true, sendPin: '1029' });
 
 rmSync(outDir, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);

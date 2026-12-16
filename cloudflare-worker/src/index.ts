@@ -1915,13 +1915,9 @@ if (
         } else if (functionName === 'adminVoidInFlightRound') {
           const roundId = String(args[0] || '').trim();
           const target = args[1] || 'ALL';
-          // Voiding refunds every duel of the rocket and cannot be undone, so it
-          // takes the danger PIN, checked here rather than in the dialog.
-          const pinVerdict = await verifyDangerPin(state(env), args[2]);
-          if (!pinVerdict.ok) {
-            console.warn('[Worker] in-flight void refused:', pinVerdict.code);
-            return pinRefusal(pinVerdict, corsHeaders);
-          }
+          // No danger PIN since 16 Dec 2026 (client asked for a faster void at
+          // the launch site). The console's confirm dialog is the only step;
+          // args[2] is ignored so older consoles still work.
           const voidRes = await voidInFlightRound(roundId, env, ctx);
           if (!voidRes.found) {
             result = { success: false, error: 'ไม่พบรอบบั้งไฟที่กำลังลอยอยู่' };
@@ -2067,12 +2063,8 @@ if (
           // between a session and a wiped database. Fails closed when unset.
           const pinVerdict = await verifyDangerPin(state(env), args[0]);
           if (!pinVerdict.ok) {
-            const status = pinVerdict.code === 'not_configured' ? 409 : 403;
             console.warn('[Worker] Factory Reset refused:', pinVerdict.code);
-            return new Response(
-              JSON.stringify({ error: pinVerdict.error, code: pinVerdict.code }),
-              { status, headers: { 'Content-Type': 'application/json', ...corsHeaders } }
-            );
+            return pinRefusal(pinVerdict, corsHeaders);
           }
           // 1. Clear atomic order state in KV
           await clearAllPendingOrders(env);
@@ -2591,12 +2583,7 @@ if (
           }
         } else if (functionName === 'adminBroadcastVoidRound') {
           const target = args[0];
-          // Same lock as an in-flight void: every duel of the round is refunded.
-          const pinVerdict = await verifyDangerPin(state(env), args[1]);
-          if (!pinVerdict.ok) {
-            console.warn('[Worker] round void refused:', pinVerdict.code);
-            return pinRefusal(pinVerdict, corsHeaders);
-          }
+          // No danger PIN since 16 Dec 2026, same as the in-flight void; args[1] ignored.
           const roundStr = await state(env).get('ACTIVE_ROUND');
           const round = roundStr ? JSON.parse(roundStr) : { name: 'บั้งไฟสด', targetMin: 330, targetMax: 380 };
           round.status = 'VOID';
@@ -2802,13 +2789,11 @@ if (
             rounds: rounds.map(({ orders, ...r }) => ({ ...r, corrected: orders.some((o: any) => Array.isArray(o.corrections) && o.corrections.length > 0) })),
           };
         } else if (functionName === 'adminCorrectFlightTime') {
-          // args: [roundKey, newFinalSeconds, dangerPin]
+          // args: [roundKey, newFinalSeconds] (a third PIN arg from older consoles is ignored)
           // A wrong flight time is corrected by re-settling every pair of the
           // round on the right one: the old payout is taken back and the new
           // result paid, per order, in ONE atomic ledger step. A balance may go
           // negative when a wrongly paid winner already spent the money.
-          const pinVerdict = await verifyDangerPin(state(env), args[2]);
-          if (!pinVerdict.ok) return pinRefusal(pinVerdict, corsHeaders);
           const roundKey = String(args[0] || '');
           const newTime = parseFlightSeconds(args[1]);
           const target = (await correctableRounds(env)).find((r) => r.key === roundKey);
