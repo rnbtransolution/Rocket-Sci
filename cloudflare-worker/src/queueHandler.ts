@@ -83,6 +83,14 @@ async function firstGroupNotice(env: Env, groupId: string | null, key: string): 
   }
 }
 
+/** Largest ± shift (seconds) a player may put on the ช่าง price, e.g. +50ชล. Client request 16 Dec 2026 (was ±5/±10 only). */
+export const MAX_QUOTE_OFFSET = 50;
+
+/** Any whole second from ±1 to ±MAX_QUOTE_OFFSET. 0 is not an offset (type the bare word). */
+export function isValidQuoteOffset(n: number): boolean {
+  return Number.isInteger(n) && n !== 0 && Math.abs(n) <= MAX_QUOTE_OFFSET;
+}
+
 /** Order keywords that bet on the high side (ช่างไล่). Every other keyword is the low side. */
 const HIGH_SIDE_WORDS = ['ช่างไล่', 'ชล', 'ล', 'ลง', 'สูง', 'ไล่'];
 
@@ -94,7 +102,7 @@ export const RULE_GUIDE_TEXT = `[กติกาการเล่น]
 
 ทายว่าชนะ (สูง / ช่างไล่): ช่างไล่ · ชล · ไล่ · ลง
 ทายว่าแพ้ (ต่ำ / ช่างถอย): ช่างยัง · ช่างถอย · ชย · ชถ · ยัง · ย · ถอย · ถ
-ปรับราคาใส่ไว้หน้าคำย่อ ได้แค่ +5 · +10 · -5 · -10
+ปรับราคาใส่ไว้หน้าคำย่อ ได้ตั้งแต่ ±1 ถึง ±50 วินาที
 
 2. เปิดราคาเอง (ใช้ได้เมื่อช่างไม่ต่อยราคา · ต้องมีเครดิตพอ)
 รูปแบบ: [ช่วงราคา][คำย่อ][แต้ม] พิมพ์ติดกันได้เลย
@@ -841,10 +849,10 @@ async function handleCreateOrder(
     if (match && match[1]) {
       const rawOffset = match[1].replace('+', '').trim();
       offsetDelta = parseInt(rawOffset, 10) || 0;
-      if (![5, -5, 10, -10].includes(offsetDelta)) {
+      if (!isValidQuoteOffset(offsetDelta)) {
         const offsetFlex = generateNoticeFlex(
           'ปรับราคาช่างไม่ถูกต้อง',
-          'ปรับได้เฉพาะ ±5 และ ±10 วินาที\nเช่น +5ชล · -5ชถ · +10ชล · -10ชถ',
+          `ปรับได้ตั้งแต่ ±1 ถึง ±${MAX_QUOTE_OFFSET} วินาที\nเช่น +3ชล · -7ชถ · +25ชล · -50ชถ`,
           'error'
         );
         await deliverPrivateNotice(userId, replyToken, groupId, offsetFlex, env, profile.displayName, ctx);
@@ -2363,7 +2371,7 @@ export async function reRangeBandOrdersOnRequote(
         if (!Number.isFinite(dMin) || dMin !== dMax) break;
         offset = dMin;
       }
-      if (![0, 5, -5, 10, -10].includes(offset)) break;
+      if (offset !== 0 && !isValidQuoteOffset(offset)) break;
 
       const rangeMin = newBand.min + offset;
       const rangeMax = newBand.max + offset;

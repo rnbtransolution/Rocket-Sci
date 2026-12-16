@@ -111,8 +111,8 @@ check('seeded orders are visible before the reset', before?.count === 3, `count=
 const refused = await rpc('resetGoogleSheetsDatabase', ['000000']);
 check('reset without the right PIN is refused', !refused?.success, JSON.stringify(refused));
 
-await rpc('adminSetDangerPin', ['583920']);
-const res = await rpc('resetGoogleSheetsDatabase', ['583920']);
+await rpc('adminSetDangerPin', ['5839']);
+const res = await rpc('resetGoogleSheetsDatabase', ['5839']);
 check('reset with the PIN succeeds', res?.success === true, JSON.stringify(res));
 check('reset reports the orders it cleared', Number(res?.ordersCleared) >= 3, `ordersCleared=${res?.ordersCleared}`);
 
@@ -149,7 +149,7 @@ check('racers are seeded with credit', (seeded?.players || []).filter((p) => p.b
 let polling = true;
 const poller = (async () => { while (polling) await rpc('getDashboardData', []); })();
 const pollers = [poller, ...Array.from({ length: 5 }, () => (async () => { while (polling) await rpc("getDashboardData", []); })())];
-const raced = await rpc('resetGoogleSheetsDatabase', ['583920']);
+const raced = await rpc('resetGoogleSheetsDatabase', ['5839']);
 polling = false;
 await Promise.all(pollers);
 check('reset under polling succeeds', raced?.success === true, JSON.stringify(raced)?.slice(0, 120));

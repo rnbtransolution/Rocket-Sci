@@ -10,7 +10,7 @@
  *  * every balance after a correction equals settling once on the new time;
  *  * the platform keeps exactly Σ round(stake × 10%) of the decided duels;
  *  * a clawback may leave a balance negative (owner decision 2026-11-01);
- *  * the correction needs the danger PIN, and refuses the same time;
+ *  * the correction needs no PIN (16 Dec 2026; an old console's PIN arg is ignored), and refuses the same time;
  *  * a round past its 20:00 payout cutoff is not offered for correction;
  *  * adminRecordPayout deducts once per request id, refuses more than the
  *    balance, and the payout sheet lists it;
@@ -148,14 +148,10 @@ const list = await rpc('adminListCorrectableRounds', []);
 const round = (list?.rounds || []).find((r) => r.key === 'R_FIX');
 check('round is offered for correction', !!round && round.finalTime === 345 && round.pairs === 6, JSON.stringify(list));
 
-const noPin = await call('adminCorrectFlightTime', ['R_FIX', 395, '0000']);
-check('wrong PIN is refused', noPin.status === 403, `status ${noPin.status}`);
-check('nothing moved after the refused PIN', sameAs(await balances(), b345));
-
-const same = await rpc('adminCorrectFlightTime', ['R_FIX', 345, PIN]);
+const same = await rpc('adminCorrectFlightTime', ['R_FIX', 345]);
 check('same time is refused', same?.success === false, JSON.stringify(same));
 
-const fix1 = await rpc('adminCorrectFlightTime', ['R_FIX', 395, PIN]);
+const fix1 = await rpc('adminCorrectFlightTime', ['R_FIX', 395, '0000']);
 check('correction 345 → 395 succeeds', fix1?.success === true && fix1?.correctedCount === 6, JSON.stringify(fix1));
 const b395 = await balances();
 const e395 = expectedOn(395);
@@ -172,7 +168,7 @@ check('orders record the corrected time and history', stored.every((o) => o.fina
 const sum = await rpc('adminGetDailySummary', []);
 check('daily summary shows the corrected result', sum?.count === 6 && (sum.orders || []).every((o) => Number(o.finalTime ?? o.flightTime ?? 395) === 395), JSON.stringify((sum?.orders || []).map((o) => o.finalTime)));
 
-const fix2 = await rpc('adminCorrectFlightTime', ['R_FIX', 320, PIN]);
+const fix2 = await rpc('adminCorrectFlightTime', ['R_FIX', 320]);
 const b320 = await balances();
 check('second correction 395 → 320 equals settling once on 320', fix2?.success === true && sameAs(b320, expectedOn(320).bal), `${show(b320)} vs ${show(expectedOn(320).bal)}`);
 

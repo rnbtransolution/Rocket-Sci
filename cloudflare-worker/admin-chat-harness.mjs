@@ -120,8 +120,8 @@ check('image loads as data URL', String(imgRes.dataUrl || '').startsWith('data:i
 check('bad user id refused', (await rpc('adminSendDirectMessage', ['PL000001', 'hi'])).success === false);
 check('empty text refused', (await rpc('adminSendDirectMessage', [U1, '   '])).success === false);
 
-await rpc('adminSetDangerPin', ['583920']);
-const reset = await rpc('resetGoogleSheetsDatabase', ['583920']);
+await rpc('adminSetDangerPin', ['5839']);
+const reset = await rpc('resetGoogleSheetsDatabase', ['5839']);
 inbox = await rpc('getDmInbox');
 th = await rpc('getDmThread', [U1]);
 check('factory reset clears chat history', (inbox.threads || []).length === 0 && th.messages.length === 0, JSON.stringify(reset).slice(0, 200));

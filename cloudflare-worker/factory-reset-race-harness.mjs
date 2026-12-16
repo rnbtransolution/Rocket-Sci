@@ -26,7 +26,7 @@ import { join } from 'node:path';
 
 const ADMIN_KEY = 'test_admin_key';
 const GID = 'C0123456789abcdef0123456789abcdef';
-const PIN = '583920';
+const PIN = '5839';
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => {
   if (ok) { pass++; console.log(`  PASS  ${name}`); }

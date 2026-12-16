@@ -34,7 +34,7 @@ const when = (ts) => (Number(ts) > 0
 const clock = (ts) => new Date(ts).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Bangkok' });
 const dayLabel = (ts) => new Date(ts).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' });
 
-export function CorrectionPanel({ run, ask, addToast, ui, pinField, onDone, refreshKey }) {
+export function CorrectionPanel({ run, ask, addToast, ui, onDone, refreshKey }) {
   const [rounds, setRounds] = useState([]);
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState(null);
@@ -74,14 +74,13 @@ export function CorrectionPanel({ run, ask, addToast, ui, pinField, onDone, refr
           placeholder: String(r.finalTime),
           validate: (v) => (Number(v) > 0 ? (Number(v) === r.finalTime ? 'เป็นเวลาเดิม' : null) : 'กรอกเวลาบิน'),
         },
-        pinField,
       ],
       confirmLabel: 'แก้ผลและคำนวณใหม่',
     });
     if (!ok) return;
     setBusyKey(r.key);
     try {
-      const res = await run('adminCorrectFlightTime', [r.key, Number(ok.values.time), ok.values.pin]);
+      const res = await run('adminCorrectFlightTime', [r.key, Number(ok.values.time)]);
       if (!res || res.success === false) {
         addToast(`แก้ผลไม่สำเร็จ: ${res?.error || 'เกิดข้อผิดพลาด'}`, 'danger');
         return;

@@ -704,7 +704,7 @@ export function generateRuleGuideFlex(): any {
         heading('ทายว่าแพ้ (ต่ำ / ช่างถอย)', 'md'),
         lines('ช่างยัง · ช่างถอย · ชย · ชถ\nยัง · ย · ถอย · ถ'),
         heading('ปรับราคา', 'md'),
-        lines('ใส่ไว้หน้าคำย่อ ได้แค่ +5 · +10 · -5 · -10'),
+        lines('ใส่ไว้หน้าคำย่อ ได้ตั้งแต่ ±1 ถึง ±50 วินาที'),
         divider('lg'),
         text('2. เปิดราคาเอง', { color: TONES.info.accent, weight: 'bold', margin: 'lg' }),
         text('ใช้ได้เมื่อช่างไม่ต่อยราคา · ต้องมีเครดิตพอ', { size: 'xs', color: MUTED }),

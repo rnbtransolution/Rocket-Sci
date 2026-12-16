@@ -134,17 +134,6 @@ const SLIP_PRESETS = [
 const SUPER_ADMIN_USERNAME = import.meta.env.VITE_SUPER_ADMIN_USERNAME || import.meta.env.VITE_ADMIN_USERNAME || '';
 const LIMITED_ADMIN_USERNAME = import.meta.env.VITE_LIMITED_ADMIN_USERNAME || import.meta.env.VITE_ADMIN1_USERNAME || '';
 
-// Voiding refunds a whole round and cannot be undone, so it takes the same PIN
-// as Factory Reset (checked by the Worker). It replaced typing the round's Thai
-// name, which is slow and error-prone on a phone at the launch site.
-const VOID_PIN_FIELD = {
-  name: 'pin',
-  label: 'PIN ยืนยัน (ตั้งไว้ในหัวข้อ “ความปลอดภัย” ไม่ใช่รหัสผ่าน)',
-  type: 'password',
-  inputMode: 'numeric',
-  validate: (v) => (v.trim() ? null : 'กรุณากรอก PIN'),
-};
-
 export default function App() {
   const isGASHost = typeof window !== 'undefined' && (
     window.location.hostname.includes('googleusercontent.com') ||
@@ -1107,13 +1096,12 @@ export default function App() {
         `คืนเงิน ${flt.matchedCount || (flt.matchedOrders || []).length} คู่ดวลของบั้งไฟนี้ 100% และย้อนกลับไม่ได้`,
         'ออเดอร์ของบั้งไฟรอบใหม่ที่กำลังเปิดรับอยู่ไม่ได้รับผลกระทบ',
       ],
-      fields: [VOID_PIN_FIELD],
       confirmLabel: 'โมฆะและคืนเงิน',
     });
     if (!ok) return;
     setSettlingInFlightId(flt.roundId);
     try {
-      const res = await runBackendFunction('adminVoidInFlightRound', [flt.roundId, broadcastTargetGroup || 'ALL', ok.values.pin]);
+      const res = await runBackendFunction('adminVoidInFlightRound', [flt.roundId, broadcastTargetGroup || 'ALL']);
       if (res && res.success === false) {
         addToast(`โมฆะรอบไม่สำเร็จ: ${res.message || res.error || 'เกิดข้อผิดพลาด'}`, 'danger');
         return;
@@ -2714,7 +2702,6 @@ export default function App() {
                   ask={ask}
                   addToast={addToast}
                   ui={ui}
-                  pinField={VOID_PIN_FIELD}
                   onDone={forceSyncFreshData}
                   refreshKey={flights.length}
                 />
@@ -3422,19 +3409,20 @@ export default function App() {
 
               <div className="bg-[#FBEAE8] border border-[#E7B4AE] rounded-lg p-3 text-xs text-[#B42318] space-y-1">
                 <p className="font-bold">การล้างระเบียนข้อมูล (Factory Reset) ไม่มีการสำรองข้อมูลและย้อนกลับไม่ได้</p>
-                <p>ใช้ยืนยันการโมฆะรอบ (คืนเงินทั้งรอบ) และการล้างข้อมูลทั้งระบบ ระบบจะไม่อนุญาตทั้งสองคำสั่งจนกว่าจะตั้งค่า PIN นี้</p>
+                <p>ใช้ยืนยันการล้างข้อมูลทั้งระบบ ระบบจะไม่อนุญาตคำสั่งนี้จนกว่าจะตั้งค่า PIN (การโมฆะรอบและการแก้ผลเวลาไม่ต้องใช้ PIN แล้ว)</p>
                 <p>PIN นี้ไม่เกี่ยวข้องกับรหัสผ่านของคุณ และจะถูกตรวจสอบบนเซิร์ฟเวอร์อีกครั้งก่อนดำเนินการ</p>
               </div>
 
               <label className="block">
-                <span className="text-xs font-bold text-[#3B424C]">ตั้งค่า PIN (ตัวเลข 4–12 หลัก)</span>
+                <span className="text-xs font-bold text-[#3B424C]">ตั้งค่า PIN (ตัวเลข 4 หลัก)</span>
                 <input
                   type="password"
                   inputMode="numeric"
                   autoComplete="new-password"
                   value={dangerPin}
-                  onChange={(e) => setDangerPin(e.target.value.replace(/[^\d]/g, ''))}
-                  placeholder="เช่น 583920"
+                  maxLength={4}
+                  onChange={(e) => setDangerPin(e.target.value.replace(/[^\d]/g, '').slice(0, 4))}
+                  placeholder="เช่น 5839"
                   className="mt-1 w-full px-3 py-2 text-sm border border-[#C3C9D1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
                 />
               </label>
@@ -3561,12 +3549,11 @@ export default function App() {
                           title: `โมฆะรอบ “${roundLabel}”`,
                           tone: 'danger',
                           body: 'ยกเลิกทุกแผลในรอบนี้และคืนเงินผู้เล่น 100% ย้อนกลับไม่ได้ และจะแจ้งเข้ากลุ่ม LINE',
-                          fields: [VOID_PIN_FIELD],
                           confirmLabel: 'โมฆะและคืนเงิน',
                         });
                         if (!ok) return;
                         try {
-                          const res = await runBackendFunction('adminBroadcastVoidRound', [broadcastTargetGroup || 'ALL', ok.values.pin]);
+                          const res = await runBackendFunction('adminBroadcastVoidRound', [broadcastTargetGroup || 'ALL']);
                           if (res && res.success === false) addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
                           else addToast('โมฆะรอบและคืนเงินแล้ว', 'success');
                         } catch (err) {

@@ -37,20 +37,24 @@ const check = (name, ok, detail = '') => {
 
 console.log('\nFORMAT VALIDATION');
 {
-  // '1234' is deliberately absent: it is on the weak-PIN blocklist, so a PIN
-  // that is long enough can still be rejected for being guessable.
-  const good = ['583920', '0001', '123456789012'];
+  // A new PIN is exactly 4 digits (owner, 16 Dec 2026). '1234' is deliberately
+  // absent: it is on the weak-PIN blocklist.
+  const good = ['5839', '0001', '7418'];
   for (const p of good) check(`accepts ${p}`, validatePinFormat(p).ok);
 
   const bad = [
     ['', 'empty'],
     ['abc', 'letters'],
     ['12', 'too short'],
+    ['583', 'three digits'],
+    ['58392', 'five digits'],
+    ['583920', 'six digits'],
     ['1234567890123', 'too long'],
     ['0000', 'trivial'],
     ['1111', 'trivial'],
     ['1234', 'sequential, on blocklist'],
-    ['123456', 'sequential, on blocklist'],
+    ['4321', 'sequential, on blocklist'],
+    ['7777', 'repeated, on blocklist'],
   ];
   for (const [p, why] of bad) check(`rejects ${JSON.stringify(p)} (${why})`, !validatePinFormat(p).ok);
 }
@@ -85,17 +89,17 @@ console.log('\nCORRUPT / UNREADABLE STATE MUST ALSO REFUSE');
 console.log('\nCORRECT PIN IS ACCEPTED');
 {
   const s = new MemState();
-  await setDangerPin(s, '583920');
+  await setDangerPin(s, '5839');
   check('isPinConfigured true after set', (await isPinConfigured(s)) === true);
-  const r = await verifyDangerPin(s, '583920');
+  const r = await verifyDangerPin(s, '5839');
   check('correct PIN accepted', r.ok === true, JSON.stringify(r));
 }
 
 console.log('\nWRONG PIN IS REFUSED');
 {
   const s = new MemState();
-  await setDangerPin(s, '583920');
-  for (const wrong of ['583921', '58392', '5839200', '000000', '5839']) {
+  await setDangerPin(s, '5839');
+  for (const wrong of ['5838', '583', '58390', '0000', '583920']) {
     const r = await verifyDangerPin(s, wrong);
     check(`refuses ${wrong}`, r.ok === false, JSON.stringify(r));
   }
@@ -108,36 +112,38 @@ console.log('\nWRONG PIN IS REFUSED');
 console.log('\nSPACES AND DASHES ARE NORMALISED');
 {
   const s = new MemState();
-  await setDangerPin(s, '583920');
-  check('"583 920" accepted', (await verifyDangerPin(s, '583 920')).ok === true);
-  check('"583-920" accepted', (await verifyDangerPin(s, '583-920')).ok === true);
+  await setDangerPin(s, '5839');
+  check('"58 39" accepted', (await verifyDangerPin(s, '58 39')).ok === true);
+  check('"58-39" accepted', (await verifyDangerPin(s, '58-39')).ok === true);
 }
 
 console.log('\nBRUTE-FORCE THROTTLE');
 {
   const s = new MemState();
-  await setDangerPin(s, '583920');
+  await setDangerPin(s, '5839');
   let sawLockout = false;
   for (let i = 0; i < 5; i++) {
-    const r = await verifyDangerPin(s, '000111');
+    const r = await verifyDangerPin(s, '0001');
     if (r.code === 'locked_out') sawLockout = true;
   }
   check('locks out after repeated failures', sawLockout);
-  const during = await verifyDangerPin(s, '583920');
+  const during = await verifyDangerPin(s, '5839');
   check('correct PIN still refused while locked out', during.ok === false && during.code === 'locked_out', JSON.stringify(during));
 
   // Re-setting the PIN clears the throttle so a lockout cannot be permanent.
-  await setDangerPin(s, '741852');
-  const after = await verifyDangerPin(s, '741852');
+  await setDangerPin(s, '7418');
+  const after = await verifyDangerPin(s, '7418');
   check('re-setting PIN clears the lockout', after.ok === true, JSON.stringify(after));
 }
 
 console.log('\nSTORAGE NEVER CONTAINS THE PLAINTEXT');
 {
   const s = new MemState();
-  await setDangerPin(s, '583920');
+  await setDangerPin(s, '5839');
   const raw = JSON.stringify([...s.map.entries()]);
-  check('raw state does not contain the PIN digits', !raw.includes('583920'), raw.slice(0, 200));
+  // Compare whole fields: a 4-digit run can turn up by chance inside the hex hash or timestamp.
+  const rec = JSON.parse(s.map.get('DANGER_PIN'));
+  check('stored record holds no plaintext PIN field', !Object.values(rec).some((v) => String(v) === '5839'), raw.slice(0, 200));
   // Match on the hex runs themselves rather than on the surrounding JSON keys:
   // the value is a nested JSON string, so its quotes are escaped in this dump
   // and a key-anchored pattern would be asserting on the escaping.
@@ -148,9 +154,9 @@ console.log('\nSTORAGE NEVER CONTAINS THE PLAINTEXT');
 console.log('\nSUCCESSFUL RESET CLEARED ITS OWN THROTTLE');
 {
   const s = new MemState();
-  await setDangerPin(s, '583920');
-  await verifyDangerPin(s, '111111');
-  await verifyDangerPin(s, '583920');
+  await setDangerPin(s, '5839');
+  await verifyDangerPin(s, '1112');
+  await verifyDangerPin(s, '5839');
   const raw = JSON.stringify([...s.map.entries()]);
   check('failure counter cleared after success', !raw.includes('failures'), raw.slice(0, 200));
 }
