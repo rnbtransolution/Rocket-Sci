@@ -32,7 +32,9 @@ const TOKEN_TTL_SECONDS = 8 * 60 * 60; // 8 hours — one working shift.
  *   superadmin — everything, including the Factory Reset PIN and Factory Reset.
  *   manager    — shown as "Admin" in the console. Everything EXCEPT the PIN and
  *                Factory Reset: bank accounts, LINE group approval, audits.
- *   admin      — the limited operator (Admin1): rounds, prices, results, slips.
+ *   admin      — a limited operator: rounds, prices, results, slips. No login
+ *                uses it since Admin1 was retired (16 Dec 2026); kept so one
+ *                can be created again with adminSetAccount.
  */
 export type AdminRole = 'superadmin' | 'manager' | 'admin';
 

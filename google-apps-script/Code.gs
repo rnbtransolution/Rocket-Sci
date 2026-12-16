@@ -523,13 +523,12 @@ function executeAdminAction(functionName, args, adminKey) {
   if (!publicFns[functionName]) {
     // Strict: keys must be configured in Script Properties — no literal fallbacks.
     var superAdminKey = getAdminApiKey_();
-    var admin1Key = getScriptSecret_('ADMIN1_API_KEY');
     if (!superAdminKey) {
       return { success: false, error: 'Server misconfiguration: ADMIN_API_KEY Script Property is not set' };
     }
     var provided = adminKey || (args && args.length > 0 && typeof args[args.length - 1] === 'object' && args[args.length - 1] && args[args.length - 1].adminKey ? args[args.length - 1].adminKey : null);
     var superKeys = [superAdminKey];
-    var validKeys = admin1Key ? superKeys.concat([admin1Key]) : superKeys;
+    var validKeys = superKeys; // ADMIN1_API_KEY retired 16 Dec 2026
     if (!provided || validKeys.indexOf(provided) === -1) {
       return { success: false, error: 'Unauthorized: Admin authorization required' };
     }
@@ -6818,18 +6817,13 @@ function adminLogin(username, password) {
   var p = String(password || '').trim();
   // Keys must be set in Script Properties — no literal fallbacks.
   var superAdminKey = getAdminApiKey_();
-  var admin1Key = getScriptSecret_('ADMIN1_API_KEY');
   if (!superAdminKey) {
     return { success: false, error: 'Server misconfiguration: ADMIN_API_KEY Script Property is not set' };
   }
   var superUsername = (getScriptSecret_('ADMIN_USERNAME') || 'admin').toLowerCase();
-  var admin1Username = (getScriptSecret_('ADMIN1_USERNAME') || 'admin1').toLowerCase();
 
   if (u === superUsername && p === superAdminKey) {
     return { success: true, message: 'Super Admin authenticated', username: 'Admin', role: 'superadmin', adminKey: superAdminKey };
-  }
-  if (admin1Key && u === admin1Username && p === admin1Key) {
-    return { success: true, message: 'Admin authenticated', username: 'Admin1', role: 'admin', adminKey: admin1Key };
   }
   return { success: false, error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' };
 }

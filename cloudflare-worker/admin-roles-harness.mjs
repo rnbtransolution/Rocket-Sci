@@ -54,6 +54,8 @@ const mf = new Miniflare({
     ADMIN_API_KEY: ADMIN_KEY, SESSION_SECRET: 'test_session_secret_0123456789',
     LINE_CHANNEL_SECRET: 'test_secret', LINE_CHANNEL_ACCESS_TOKEN: 't',
     ADMIN_USERNAME: 'admin', ENVIRONMENT: 'test',
+    // Retired 16 Dec 2026: still set here to prove they no longer get anyone in.
+    ADMIN1_API_KEY: 'retired_admin1_key', ADMIN_PASSWORD_1: 'Retired#Admin1Pw', ADMIN1_USERNAME: 'admin1',
   },
 });
 
@@ -175,7 +177,32 @@ check('superadmin logs in with full scope', sup?.role === 'superadmin' && Boolea
   check('Super Admin: Factory Reset with PIN succeeds', reset.body?.data?.success === true, JSON.stringify(reset.body).slice(0, 200));
 }
 
-console.log('\n[8] Logins survive the Factory Reset');
+console.log('\n[8] Admin1 is retired');
+{
+  const keyCall = await mf.dispatchFetch('http://localhost/api/run', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-key': 'retired_admin1_key' },
+    body: JSON.stringify({ functionName: 'adminStateStats', args: [] }),
+  });
+  const keyBody = JSON.stringify(await keyCall.json());
+  check('old ADMIN1_API_KEY no longer authenticates', keyCall.status === 401 || keyCall.status === 403 || /Unauthorized|Forbidden/.test(keyBody), `${keyCall.status} ${keyBody.slice(0, 120)}`);
+  const del = await sessionRpc(mgr?.session, 'adminDeleteAccount', ['Admin1']);
+  check('Admin cannot delete a login', refused(del), JSON.stringify(del.body).slice(0, 160));
+  const s = (await login('superadmin', PW_SUPER))?.session;
+  const self = await sessionRpc(s, 'adminDeleteAccount', ['superadmin']);
+  check('Super Admin cannot delete own login', self.body?.data?.success === false, JSON.stringify(self.body).slice(0, 160));
+  const ok = await sessionRpc(s, 'adminDeleteAccount', ['Admin1']);
+  check('Super Admin deletes Admin1', ok.body?.data?.success === true, JSON.stringify(ok.body).slice(0, 160));
+  const again = await sessionRpc(s, 'adminDeleteAccount', ['Admin1']);
+  check('deleting a missing login is refused', again.body?.data?.success === false, JSON.stringify(again.body).slice(0, 160));
+  const gone = await login('Admin1', PW_ADMIN1);
+  check('Admin1 can no longer log in', !gone?.session, JSON.stringify(gone)?.slice(0, 160));
+  const envPw = await login('admin1', 'Retired#Admin1Pw');
+  check('old ADMIN_PASSWORD_1 does not recreate Admin1', !envPw?.session, JSON.stringify(envPw)?.slice(0, 160));
+  const envKey = await login('admin1', 'retired_admin1_key');
+  check('old ADMIN1_API_KEY does not log in', !envKey?.session, JSON.stringify(envKey)?.slice(0, 160));
+}
+
+console.log('\n[9] Logins survive the Factory Reset');
 {
   const again = await login('superadmin', PW_SUPER);
   check('superadmin still logs in', again?.role === 'superadmin', JSON.stringify(again)?.slice(0, 160));

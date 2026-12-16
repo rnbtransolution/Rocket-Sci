@@ -458,6 +458,14 @@ export async function setAdminRole(state: StateStore, username: string, role: Ad
   await writeCredential(state, { ...credential, role });
 }
 
+/** Delete a login. Returns false if there was none. */
+export async function deleteAdminCredential(state: StateStore, username: string): Promise<boolean> {
+  const credential = await readCredential(state, username);
+  if (!credential) return false;
+  await state.delete(credentialKey(username));
+  return true;
+}
+
 /** Status for the "change your password" screen. Never exposes the hash. */
 export async function getCredentialStatus(
   state: StateStore,

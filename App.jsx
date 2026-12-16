@@ -132,11 +132,11 @@ const SLIP_PRESETS = [
 // in the page source. Usernames remain as harmless UI hints; all passwords and
 // role decisions are resolved server-side during login.
 const SUPER_ADMIN_USERNAME = import.meta.env.VITE_SUPER_ADMIN_USERNAME || import.meta.env.VITE_ADMIN_USERNAME || '';
-const LIMITED_ADMIN_USERNAME = import.meta.env.VITE_LIMITED_ADMIN_USERNAME || import.meta.env.VITE_ADMIN1_USERNAME || '';
 
 // Roles (16 Dec 2026): 'superadmin' = everything incl. the Factory Reset PIN and
 // Factory Reset; 'manager' = shown as "Admin", everything except those two;
-// 'admin' = the limited operator (Admin1). The Worker enforces the same split.
+// 'admin' = a limited operator (no login uses it since Admin1 was retired).
+// The Worker enforces the same split.
 const isFullAdminRole = (role) => role === 'superadmin' || role === 'manager';
 const adminRoleLabel = (role, username = '') => {
   if (role === 'superadmin') return 'Super Admin';
@@ -269,7 +269,6 @@ export default function App() {
       const storedRole = sessionStorage.getItem('rocket_admin_role');
       if (storedRole) return storedRole;
       const storedUser = sessionStorage.getItem('rocket_admin_user');
-      if (storedUser && storedUser.toLowerCase() === 'admin1') return 'admin';
       if (storedUser && storedUser.toLowerCase() === 'admin') return 'manager';
       if (storedUser && storedUser.toLowerCase() === 'superadmin') return 'superadmin';
     }
@@ -1539,7 +1538,6 @@ export default function App() {
             setAdminAuthenticated={setAdminAuthenticated}
             setAdminRole={setAdminRole}
             adminUsername={SUPER_ADMIN_USERNAME}
-            admin1Username={LIMITED_ADMIN_USERNAME}
             runBackendFunction={runBackendFunction}
             onForgotPassword={() => { setResetMode(true); setLoginError(''); }}
             onLoginResult={(res) => {

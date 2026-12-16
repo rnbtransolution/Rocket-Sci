@@ -16,6 +16,7 @@ import {
   isValidAdminUsername,
   readCredentialRole,
   setAdminRole,
+  deleteAdminCredential,
 } from './credentials.js';
 import {
   setDangerPin,
@@ -669,8 +670,9 @@ export default {
         // issued to the frontend — previously it was embedded in the bundle by
         // Vite, which published the admin credential to every visitor.
         const superAdminKeys = [env.ADMIN_API_KEY].filter(Boolean);
-        const admin1Keys = [env.ADMIN1_API_KEY].filter(Boolean);
-        const validAdminKeys = [...superAdminKeys, ...admin1Keys];
+        // The Admin1 login and its ADMIN1_API_KEY were retired on 16 Dec 2026
+        // (owner: nobody uses it). Only the server key authenticates by key.
+        const validAdminKeys = [...superAdminKeys];
 
         const sessionHeader = request.headers.get('x-admin-session') || body?.adminSession;
         let sessionClaims: SessionClaims | null = null;
@@ -982,8 +984,6 @@ if (
           // server-to-server secret.
           const superPass = env.ADMIN_PASSWORD || env.ADMIN_API_KEY;
           const superUsername = (env.ADMIN_USERNAME || 'admin').toLowerCase();
-          const admin1Pass = env.ADMIN_PASSWORD_1 || env.ADMIN1_API_KEY;
-          const admin1Username = (env.ADMIN1_USERNAME || 'admin1').toLowerCase();
 
           // The credential store is authoritative once a credential exists.
           // Expiry and "must change" are enforced HERE, so a stale password
@@ -1052,24 +1052,6 @@ if (
                 status: await getCredentialStatus(state(env), 'Admin'),
                 session: env.SESSION_SECRET
                   ? await issueSessionToken('Admin', 'manager', env.SESSION_SECRET, 60 * 60, 'reset')
-                  : undefined,
-                message: 'ครั้งแรก: กรุณาตั้งรหัสผ่านใหม่และบันทึก Recovery Codes',
-              };
-              alreadyResponded = true;
-            } else if (admin1Pass && username === admin1Username && timingSafeEqual(password, admin1Pass)) {
-              const bootstrap = await setAdminPassword(state(env), 'Admin1', 'admin', password, {
-                mustChange: true,
-                mustChangeReason: 'initial',
-              });
-              authenticated = { username: 'Admin1', role: 'admin' };
-              result = {
-                success: true,
-                bootstrapRecoveryCodes: bootstrap.recoveryCodes,
-                requiresPasswordChange: true,
-                scope: 'reset',
-                status: await getCredentialStatus(state(env), 'Admin1'),
-                session: env.SESSION_SECRET
-                  ? await issueSessionToken('Admin1', 'admin', env.SESSION_SECRET, 60 * 60, 'reset')
                   : undefined,
                 message: 'ครั้งแรก: กรุณาตั้งรหัสผ่านใหม่และบันทึก Recovery Codes',
               };
@@ -1509,7 +1491,7 @@ if (
           }
         } else if (functionName === 'adminSetBankDetails') {
           // Super Admin or Admin: this is where player money is instructed to go,
-          // so a compromised limited-admin (Admin1) session must not be able to
+          // so a limited-admin session must not be able to
           // redirect deposits. With a stale account number, players transfer into the void.
           if (!isFullAdmin) {
             result = { success: false, error: 'Forbidden: เฉพาะ Super Admin และ Admin เท่านั้นที่แก้ไขบัญชีรับเงินได้' };
@@ -2035,6 +2017,23 @@ if (
         ) {
           const res = await clearAllPendingOrders(env);
           result = { success: true, message: 'Cleared pending orders and board cache', cleared: res.cleared };
+        } else if (functionName === 'adminDeleteAccount') {
+          // Remove a login for good, Super Admin only (or the server key). It can
+          // no longer log in; a session it already holds runs out within 8 hours.
+          // A Super Admin cannot delete their own login.
+          const targetUser = args[0];
+          if (!(await isLiveSuperAdmin())) {
+            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่จัดการบัญชีผู้ดูแลได้' };
+          } else if (!isValidAdminUsername(targetUser)) {
+            result = { success: false, error: 'ชื่อผู้ใช้ไม่ถูกต้อง' };
+          } else if (sessionClaims && targetUser.toLowerCase() === sessionClaims.sub.toLowerCase()) {
+            result = { success: false, error: 'ลบบัญชีของตัวเองไม่ได้' };
+          } else {
+            const removed = await deleteAdminCredential(state(env), targetUser);
+            result = removed
+              ? { success: true, deleted: targetUser }
+              : { success: false, error: 'ไม่พบบัญชีผู้ดูแลระบบนี้' };
+          }
         } else if (functionName === 'adminSetAccount' || functionName === 'adminSetAccountRole') {
           // Account set-up, Super Admin only (or the server ADMIN_API_KEY, which is
           // how the first Super Admin account is created).

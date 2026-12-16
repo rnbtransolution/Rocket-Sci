@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 const { outputFiles } = await build({
   stdin: { contents: `export {default, RocketStateDO} from './src/index.ts';
     export {processLineEvent, pushToLine} from './src/queueHandler.ts';
+    export {issueSessionToken} from './src/auth.ts';
     export {FinanceReport} from '../FinanceReport.jsx';
     export {thaiDay,dateRange,txStamp} from '../useFinanceReport.js';`, resolveDir: process.cwd() },
   jsx: 'automatic', platform: 'node', format: 'cjs', bundle: true, write: false, external: ['cloudflare:workers', 'react'],
@@ -17,7 +18,7 @@ const mod = {};
 const require = createRequire(import.meta.url);
 new Function('module', 'require', outputFiles[0].text)(mod, id => id === 'cloudflare:workers'
   ? { DurableObject: class { constructor(ctx, env) { Object.assign(this, { ctx, env }); } } } : require(id));
-const { FinanceReport, default: worker, RocketStateDO, processLineEvent, pushToLine, thaiDay, dateRange, txStamp } = mod.exports;
+const { FinanceReport, default: worker, RocketStateDO, processLineEvent, pushToLine, thaiDay, dateRange, txStamp, issueSessionToken } = mod.exports;
 const db = new DatabaseSync(':memory:');
 const sql = { exec(query, ...args) {
   if (query.includes('CREATE TABLE')) return db.exec(query);
@@ -26,7 +27,7 @@ const sql = { exec(query, ...args) {
 } };
 const ctx = { waitUntil() {}, storage: { sql, setAlarm() {}, transactionSync: fn => fn() } };
 const kv = { list: async () => ({ keys: [], list_complete: true }), put: async () => {}, get: async () => null };
-const env = { KV_CACHE: kv, KV_ORDERS: kv, ADMIN_API_KEY: 'super', ADMIN1_API_KEY: 'limited',
+const env = { KV_CACHE: kv, KV_ORDERS: kv, ADMIN_API_KEY: 'super', SESSION_SECRET: 'test_session_secret_0123456789',
   ROCKET_STATE: { getByName: () => state }, LINE_CHANNEL_ACCESS_TOKEN: 'token' };
 const state = new RocketStateDO(ctx, env);
 let status = 200;
@@ -38,9 +39,13 @@ globalThis.fetch = async (url, init) => {
   if (String(url).endsWith('/summary')) return new Response(JSON.stringify({ groupName: 'Test Group' }), { status: 200 });
   return new Response('{}', { status });
 };
+// 'limited' = a signed session with the limited 'admin' role (the Admin1 key it
+// used to stand for was retired 16 Dec 2026).
+const limitedSession = await issueSessionToken('Operator', 'admin', 'test_session_secret_0123456789');
 async function rpc(functionName, args = [], key = 'super') {
+  const auth = key === 'limited' ? { 'x-admin-session': limitedSession } : { 'x-admin-key': key };
   const response = await worker.fetch(new Request('https://test.invalid/api/run', {
-    method: 'POST', headers: { 'x-admin-key': key, 'Content-Type': 'application/json' },
+    method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
     body: JSON.stringify({ functionName, args }),
   }), env, ctx);
   const json = await response.json();

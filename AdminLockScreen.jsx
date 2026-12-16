@@ -500,12 +500,11 @@ export default function AdminLockScreen({
                     </h3>
                   </div>
                   <p className="text-sm text-slate-600 leading-relaxed font-thai">
-                    ผู้ดูแลระบบลงชื่อเข้าใช้งานด้วย Username และ Password ผ่านปุ่ม <strong className="text-sky-600">"เข้าสู่ระบบ (Sign In)"</strong> ที่แถบเมนูด้านบน โดยระบบจะแยกสิทธิ์ออกเป็น 3 ระดับตามความรับผิดชอบ:
+                    ผู้ดูแลระบบลงชื่อเข้าใช้งานด้วย Username และ Password ผ่านปุ่ม <strong className="text-sky-600">"เข้าสู่ระบบ (Sign In)"</strong> ที่แถบเมนูด้านบน โดยระบบจะแยกสิทธิ์ออกเป็น 2 ระดับตามความรับผิดชอบ:
                   </p>
                   <ul className="text-xs text-slate-500 space-y-1.5 list-disc pl-5">
                     <li><strong className="text-slate-800">Super Admin:</strong> ควบคุมทุกฟังก์ชัน ตั้ง PIN ยืนยันคำสั่งฉุกเฉิน และสั่งล้างระเบียนข้อมูล (Factory Reset)</li>
                     <li><strong className="text-slate-800">Admin:</strong> ใช้งานได้ทุกฟังก์ชัน รวมถึงบัญชีรับเงินและการอนุญาตกลุ่ม LINE ยกเว้นตั้ง PIN และ Factory Reset</li>
-                    <li><strong className="text-slate-800">Admin1:</strong> จัดการรอบ ป้อนราคาช่าง บันทึกเวลา ออกผลการแข่งขัน และตรวจสลิป (จำกัดสิทธิ์ห้ามทำ Factory Reset)</li>
                   </ul>
                 </div>
 
