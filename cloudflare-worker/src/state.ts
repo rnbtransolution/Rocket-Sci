@@ -542,7 +542,7 @@ export class StateStore {
     for (const [key, value] of writes || []) {
       if (key.startsWith('ORDER_')) {
         orderPuts.push(this.env.KV_ORDERS.put(key, value).catch(() => {}));
-      } else if (!isEphemeral(key) && !key.startsWith('TXREC_') && !key.startsWith('TXDAY_')) {
+      } else if (!isEphemeral(key) && !key.startsWith('TXREC_') && !key.startsWith('TXDAY_') && key !== 'LEDGER_REV') {
         // The permanent ledger records stay in the Durable Object only: one
         // KV write per entry would spend the KV write quota for no reader.
         this.env.KV_CACHE.put(key, value).catch(() => {});

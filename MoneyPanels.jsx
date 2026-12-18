@@ -32,17 +32,27 @@ function useLatest(value) {
 
 const fmt = (n) => Number(n || 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
 
-/** This console tab, so a payout taken here is not sent from another screen too. */
+/**
+ * This console tab, so a payout taken here is not sent from another screen
+ * too. Random per tab; kept in sessionStorage so a refresh keeps it. Where
+ * storage is blocked, a random id for this page load (never a shared fixed
+ * value: two such screens would look like one sender).
+ */
+const randomId = () => (typeof crypto !== 'undefined' && crypto.randomUUID
+  ? crypto.randomUUID().replace(/-/g, '')
+  : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`);
+let pageDeviceId = '';
 function consoleDeviceId() {
   try {
     let id = sessionStorage.getItem('rocket_console_device');
-    if (!id) {
-      id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    if (!id || id.length < 16) {
+      id = randomId();
       sessionStorage.setItem('rocket_console_device', id);
     }
     return id;
   } catch {
-    return 'nostorage';
+    if (!pageDeviceId) pageDeviceId = randomId();
+    return pageDeviceId;
   }
 }
 
@@ -206,15 +216,6 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
   const totalPaid = sheet.paidToday.reduce((a, t) => a + t.amount, 0);
   const totalReserved = sheet.reserved.reduce((a, t) => a + t.amount, 0);
 
-  const copy = async (text) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      addToast('คัดลอกเลขบัญชีแล้ว', 'success');
-    } catch {
-      addToast(text, 'info');
-    }
-  };
-
   // Money leaves to this account tonight. One set or changed in the last
   // 24 hours (perhaps from a LINE account someone else has taken over) is
   // shown with what it replaced, and the admin checks with the player first.
@@ -240,7 +241,7 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
   };
 
   // The transfer itself. Only the console that took the payout gets here.
-  const transferDialog = async (t, dest) => {
+  const transferDialog = async (t, dest, attemptId) => {
     const ok = await ask({
       title: `โอน ${fmt(t.amount)} บาท ให้ ${t.name}`,
       body: `${dest.bankName || ''} ${dest.accountNumber || ''}\n${dest.accountName || ''}`,
@@ -264,9 +265,9 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
     setBusyId(t.id);
     try {
       if (ok.action === 'release') {
-        await call('adminReleasePayout', [t.id, device], 'ปล่อยรายการแล้ว ยังจองยอดไว้');
+        await call('adminReleasePayout', [t.id, device, attemptId], 'ปล่อยรายการแล้ว ยังจองยอดไว้');
       } else {
-        await call('adminCompletePayout', [t.id, device, ok.values.ref], `ยืนยันโอน ${fmt(t.amount)} บาท ให้ ${t.name} แล้ว`);
+        await call('adminCompletePayout', [t.id, device, attemptId, ok.values.ref], `ยืนยันโอน ${fmt(t.amount)} บาท ให้ ${t.name} แล้ว`);
         await onDone?.();
       }
     } finally {
@@ -285,7 +286,7 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
       setBusyId(null);
     }
     await load();
-    if (res?.destination) await transferDialog(t, res.destination);
+    if (res?.destination && res.attemptId) await transferDialog(t, res.destination, res.attemptId);
   };
 
   const cancelPayout = async (t) => {
@@ -306,22 +307,49 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
     }
   };
 
-  // Super Admin only: free a payout another console took, after checking the bank.
-  const forceRelease = async (t) => {
-    const sure = await ask({
-      title: `ปลดล็อกรายการที่ ${t.sendingBy} กำลังโอน?`,
+  // Super Admin only, for a transfer another screen took (e.g. that screen was
+  // closed). Check the bank statement first; what it showed is recorded. Both
+  // actions name the attempt shown here, so they do nothing if the payout has
+  // been started again since.
+  const noteField = {
+    name: 'note',
+    label: 'สิ่งที่เห็นในรายการเดินบัญชี',
+    type: 'text',
+    placeholder: 'เช่น ไม่มีรายการเงินออก 18/12 ถึง 21:30',
+    validate: (v) => (String(v).trim().length >= 10 ? null : 'เขียนอย่างน้อย 10 ตัวอักษร'),
+  };
+  const superResolve = async (t) => {
+    const ok = await ask({
+      title: `รายการที่ ${t.sendingBy} กำลังโอน ${fmt(t.amount)} บาท ให้ ${t.name}`,
       tone: 'danger',
       items: [
-        'ตรวจรายการเงินออกในบัญชีธนาคารก่อน ว่ายังไม่ได้โอนจริง',
-        'ถ้าโอนไปแล้ว ห้ามปลดล็อก ให้ผู้โอนกรอกเลขอ้างอิงแทน',
+        'เปิดรายการเดินบัญชีธนาคารก่อน',
+        'มีรายการเงินออกยอดนี้แล้ว: กรอกเลขอ้างอิงแล้วกด "โอนแล้ว"',
+        'ไม่มีรายการเงินออก: กด "ยังไม่ได้โอน" รายการจะกลับไปรอโอน',
       ],
-      typeToConfirm: 'ตรวจบัญชีแล้ว ยังไม่ได้โอน',
-      confirmLabel: 'ปลดล็อก',
+      fields: [
+        { name: 'ref', label: 'เลขอ้างอิงการโอน (ถ้าโอนแล้ว)', type: 'text', placeholder: 'จากรายการเดินบัญชี' },
+        noteField,
+      ],
+      confirmLabel: 'โอนแล้ว บันทึก',
+      extraAction: { label: 'ยังไม่ได้โอน', value: 'release' },
+      cancelLabel: 'ปิด',
     });
-    if (!sure) return;
+    if (!ok) return;
+    if (String(ok.values.note || '').trim().length < 10) {
+      addToast('เขียนสิ่งที่เห็นในรายการเดินบัญชีอย่างน้อย 10 ตัวอักษร', 'danger');
+      return;
+    }
     setBusyId(t.id);
     try {
-      await call('adminReleasePayout', [t.id, device, '', true], 'ปลดล็อกแล้ว');
+      if (ok.action === 'release') {
+        await call('adminReleasePayout', [t.id, device, t.attemptId, null, ok.values.note], 'ปล่อยรายการแล้ว ยังจองยอดไว้');
+      } else if (String(ok.values.ref || '').replace(/[^0-9A-Za-z]/g, '').length < 6) {
+        addToast('กรอกเลขอ้างอิงการโอนอย่างน้อย 6 ตัว ก่อนบันทึกว่าโอนแล้ว', 'danger');
+      } else {
+        await call('adminCompletePayout', [t.id, device, t.attemptId, ok.values.ref, ok.values.note], `บันทึกการโอน ${fmt(t.amount)} บาท ให้ ${t.name} แล้ว`);
+        await onDone?.();
+      }
     } finally {
       setBusyId(null);
       await load();
@@ -457,10 +485,11 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
                   <td className={ui.td}>
                     {p.hasAccount ? (
                       <div className="flex flex-col gap-1">
-                        <button type="button" onClick={() => copy(p.accountNumber)} className="text-left cursor-pointer" title="คัดลอกเลขบัญชี">
+                        {/* Masked here; the full number is shown after "เริ่มโอน". */}
+                        <div>
                           <div>{p.bankName} <span className="font-mono">{p.accountNumber}</span></div>
                           <div className="text-[12px] text-[#5B636E]">{p.accountName}</div>
-                        </button>
+                        </div>
                         {p.bankFlag === 'changed' && (
                           <div className="text-[12px] text-[#B42318]">
                             <span className={`${ui.chip} bg-[#F6D7D3] text-[#B42318]`}>เปลี่ยนบัญชี {when(p.bankUpdatedAt)}</span>
@@ -527,7 +556,7 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
                     </button>
                   )}
                   {t.status === 'sending' && !t.mine && isSuper && (
-                    <button type="button" onClick={() => forceRelease(t)} disabled={busyId === t.id} className={ui.secondary}>ปลดล็อก</button>
+                    <button type="button" onClick={() => superResolve(t)} disabled={busyId === t.id} className={ui.secondary}>ตรวจกับบัญชีธนาคาร</button>
                   )}
                 </div>
               );

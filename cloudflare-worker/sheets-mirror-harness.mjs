@@ -43,44 +43,56 @@ const src = readFileSync('../google-apps-script/Code.gs', 'utf8');
 const grab = (name) => { const m = src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}\\n`)); if (!m) throw new Error('no ' + name); return m[0]; };
 vm.runInContext(
   "var SHEET_ID='x';\nvar MIRROR_FINAL_STATUSES = ['success', 'rejected', 'cancelled', 'refunded'];\n" +
-  grab('mirrorTransaction') + grab('adminSetPlayerBalance') +
-  "function cleanUserId(u){return String(u||'').trim();}\nfunction getDashboardData(){return {players:[]};}\nfunction pushToLine(){}\n",
+  grab('mirrorTransaction') + grab('adminSetPlayerBalance') + grab('reconciliationSnapshot') + grab('executeAdminAction') +
+  "function cleanUserId(u){return String(u||'').trim();}\nfunction getDashboardData(){return {players:[]};}\nfunction pushToLine(){}\n" +
+  "function invalidateDashboardCache(){}\nfunction getAdminApiKey_(){return 'K';}\nfunction getScriptSecret_(){return '';}\n",
   ctx);
+
+// Every call goes through executeAdminAction, the way doPost runs it, so an
+// argument the dispatcher drops is caught here.
+const viaPost = (fn, ...args) => ctx.executeAdminAction(fn, args, 'K');
 
 console.log('\nTRANSACTIONS');
 const paidAt = Date.UTC(2026, 11, 17, 16, 30); // 23:30 Bangkok, 17 Dec
-ctx.mirrorTransaction('WD1', 'PL0001', 'Somchai', 500, 500, 'ADMIN_PAYOUT', 'success', 'paid', 300, paidAt);
-const late = ctx.mirrorTransaction('WD1', 'PL0001', 'Somchai', 500, 500, 'ADMIN_PAYOUT', 'reserved', 'reserved', 100, paidAt - 3600e3);
+viaPost('mirrorTransaction', 'WD1', 'PL0001', 'Somchai', 500, 500, 'ADMIN_PAYOUT', 'success', 'paid', 300, paidAt);
+const late = viaPost('mirrorTransaction', 'WD1', 'PL0001', 'Somchai', 500, 500, 'ADMIN_PAYOUT', 'reserved', 'reserved', 100, paidAt - 3600e3);
 let row = tx.rows.find((r) => r[0] === 'WD1');
 check('an older update arriving late is ignored', late.skipped === 'older' && row[6] === 'success', JSON.stringify(row));
-const again = ctx.mirrorTransaction('WD1', 'PL0001', 'Somchai', 500, 500, 'ADMIN_PAYOUT', 'success', 'paid', 300, paidAt);
+const again = viaPost('mirrorTransaction', 'WD1', 'PL0001', 'Somchai', 500, 500, 'ADMIN_PAYOUT', 'success', 'paid', 300, paidAt);
 check('the same update twice changes nothing', again.skipped === 'older' && tx.rows.filter((r) => r[0] === 'WD1').length === 1);
-ctx.mirrorTransaction('WD1', 'PL0001', 'Somchai', 500, 500, 'ADMIN_PAYOUT', 'sending', 'x', 999, paidAt);
+viaPost('mirrorTransaction', 'WD1', 'PL0001', 'Somchai', 500, 500, 'ADMIN_PAYOUT', 'sending', 'x', 999, paidAt);
 row = tx.rows.find((r) => r[0] === 'WD1');
 check('a finished entry is never put back to an open status', row[6] === 'success', row[6]);
 check('the row keeps the entry\'s own time, not the arrival time', row[8].getTime() === paidAt, String(row[8]));
-ctx.mirrorTransaction('DP1', 'PL0001', 'Somchai', 200, 0, '', 'escalated', 'review', 10, paidAt);
-ctx.mirrorTransaction('DP1', 'PL0001', 'Somchai', 200, 200, 'REF1', 'success', 'ok', 20, paidAt);
+viaPost('mirrorTransaction', 'DP1', 'PL0001', 'Somchai', 200, 0, '', 'escalated', 'review', 10, paidAt);
+viaPost('mirrorTransaction', 'DP1', 'PL0001', 'Somchai', 200, 200, 'REF1', 'success', 'ok', 20, paidAt);
 check('a newer update still applies', tx.rows.find((r) => r[0] === 'DP1')[6] === 'success');
 
 console.log('\nBALANCES');
-ctx.adminSetPlayerBalance('Uaaa', 900, 'Somchai', true, 2000);
-const old = ctx.adminSetPlayerBalance('Uaaa', 400, 'Somchai', true, 1000);
+viaPost('adminSetPlayerBalance', 'Uaaa', 900, 'Somchai', true, 2000);
+const old = viaPost('adminSetPlayerBalance', 'Uaaa', 400, 'Somchai', true, 1000);
 check('a late older balance does not overwrite the newer one', old.skipped === 'older' && players.rows[1][2] === 900, String(players.rows[1][2]));
-ctx.adminSetPlayerBalance('Uaaa', 950, 'Somchai', true, 3000);
+viaPost('adminSetPlayerBalance', 'Uaaa', 950, 'Somchai', true, 3000);
 check('a newer balance applies', players.rows[1][2] === 950);
-ctx.adminSetPlayerBalance('Uaaa', 10, 'Somchai', true);
+viaPost('adminSetPlayerBalance', 'Uaaa', 10, 'Somchai', true);
 check('an unversioned call (old Worker) still writes', players.rows[1][2] === 10);
+
+console.log('\nSHEET CHECK READ');
+const snap = viaPost('reconciliationSnapshot');
+check('the snapshot is a verified read of every player row', snap?.verified === true && snap.players.length === 1 && snap.players[0].balance === 10, JSON.stringify(snap));
+check('  and needs the admin key', ctx.executeAdminAction('reconciliationSnapshot', [], 'wrong')?.success === false);
 
 console.log('\nWORKER SIDE');
 const q = readFileSync('src/queueHandler.ts', 'utf8');
 const idx = readFileSync('src/index.ts', 'utf8');
 check('balance copies carry a version', /args: \[lineUserId, bal, name, true, version\]/.test(q));
-check('transaction copies carry a version and the entry time', /sheetVersion\(\),\n\s+Number\(\(tx as any\)\.paidAt\) \|\| Number\(tx\.createdAt\)/.test(q));
+check('transaction copies carry the ledger revision and the entry time', /sheetVersionOf\(tx as any\),\n\s+Number\(\(tx as any\)\.paidAt\) \|\| Number\(tx\.createdAt\)/.test(q));
+check('versions come from the ledger revision, not the send time', /return Number\(v\?\._rev\) \|\| Number\(v\?\.rev\) \|\| 1;/.test(q) && !/sheetVersion\(\)/.test(q));
 check('a write counts only on the script\'s success answer, with retries and a failure log',
   /data\?\.success === false \|\| data\?\.ok === false/.test(q) && /const delays = \[0, 2000, 6000\]/.test(q) && /SHEET_SYNC_FAILURES/.test(q));
 const sync = idx.slice(idx.indexOf("functionName === 'syncWithSheets'"), idx.indexOf("functionName === 'sendAdminMessageToLine'"));
-check('the sheet check never feeds sheet data into the view', /players: kvPlayers,\n\s+transactions: kvTx,/.test(sync) && !/rawMerged|sheetsData\.transactions/.test(sync));
+check('the sheet check never feeds sheet data into the view', /players: kvPlayers,\n\s+transactions: \(kvTx as any\[\]\)\.map\(maskPayoutTx\),/.test(sync) && !/rawMerged|sheetsData\.transactions/.test(sync));
+check('  and reads the sheet by authenticated POST, not the public GET', /functionName: 'reconciliationSnapshot'/.test(sync) && !/action=getDashboardData/.test(sync));
 
 console.log('\nLIVE WORKER: a refused write is retried and logged; the check reports differences');
 {
@@ -95,6 +107,8 @@ console.log('\nLIVE WORKER: a refused write is retried and logged; the check rep
     logLevel: 'error',
   });
   const gasCalls = [];
+  let snapMode = 'ok';
+  let sheetRows = [];
   const mf = new Miniflare({
     modules: true, scriptPath: bundlePath, modulesRoot: outDir,
     compatibilityDate: '2024-09-01', compatibilityFlags: ['nodejs_compat'],
@@ -108,9 +122,14 @@ console.log('\nLIVE WORKER: a refused write is retried and logged; the check rep
     outboundService: async (req) => {
       const url = new URL(req.url);
       if (url.hostname === 'script.google.com') {
-        if (req.method === 'GET') return Response.json({ success: true, data: { players: [{ id: 'PLSTALE', balance: 99999 }] } });
+        // The public GET is redacted, as the real script does without a key.
+        if (req.method === 'GET') return Response.json({ success: true, data: { players: [] } });
         const body = JSON.parse(await req.text());
         gasCalls.push(body);
+        if (body.functionName === 'reconciliationSnapshot') {
+          if (snapMode === 'old') return Response.json({ success: true, data: { success: false, error: 'Unknown function' } });
+          return Response.json({ success: true, data: { success: true, verified: true, players: sheetRows } });
+        }
         // The script answers, but refuses the write (e.g. sheet protected).
         return Response.json({ success: true, data: { success: false, error: 'sheet is protected' } });
       }
@@ -134,10 +153,20 @@ console.log('\nLIVE WORKER: a refused write is retried and logged; the check rep
     const txCalls = gasCalls.filter((b) => b.functionName === 'mirrorTransaction');
     check('a refused sheet write is tried 3 times', txCalls.length === 3, String(txCalls.length));
     check('  each with a version and the entry time', txCalls.every((b) => Number(b.args[8]) > 0 && Number(b.args[9]) > 0));
-    const chk = await rpc('syncWithSheets', []);
+    const pl = (await rpc('getDashboardData', []))?.players.find((x) => x.lineUserId === 'U0123456789abcdef0123456789abcd77');
+    sheetRows = [{ id: pl.shortId, lineUserId: pl.lineUserId, balance: 650 }, { id: 'PLSTALE', lineUserId: '', balance: 99999 }];
+    let chk = await rpc('syncWithSheets', []);
     check('the failure is in the sheet check', (chk?.sheetCheck?.failedWrites || []).some((f) => /sheet is protected/.test(f.error)), JSON.stringify(chk?.sheetCheck).slice(0, 300));
-    check('  the check lists the player whose sheet balance differs', (chk?.sheetCheck?.differences || []).some((d) => d.ledger === 700 && d.sheet === null));
-    check('  and the sheet\'s stale player never appears in the view', !(chk?.players || []).some((x) => x.balance === 99999 || x.shortId === 'PLSTALE'));
+    check('  a real difference is listed with both figures', chk?.sheetCheck?.verified === true && (chk.sheetCheck.differences || []).some((d) => d.ledger === 700 && d.sheet === 650), JSON.stringify(chk?.sheetCheck?.differences));
+    check('  a sheet-only row is listed', (chk?.sheetCheck?.sheetOnly || []).some((r) => r.id === 'PLSTALE'), JSON.stringify(chk?.sheetCheck?.sheetOnly));
+    check('  and the sheet\'s rows never appear in the view', !(chk?.players || []).some((x) => x.balance === 99999 || x.shortId === 'PLSTALE' || x.balance === 650));
+    sheetRows = [{ id: pl.shortId, lineUserId: pl.lineUserId, balance: 700 }];
+    chk = await rpc('syncWithSheets', []);
+    check('matching sheet → no differences', chk?.sheetCheck?.verified === true && chk.sheetCheck.differences.length === 0 && chk.sheetCheck.sheetOnly.length === 0, JSON.stringify(chk?.sheetCheck));
+    snapMode = 'old';
+    chk = await rpc('syncWithSheets', []);
+    check('an unverified answer (old script) is reported as such, not as "everything missing"',
+      chk?.sheetCheck?.verified === false && chk.sheetCheck.differences.length === 0 && /Unknown function|verified/.test(chk.sheetCheck.error || ''), JSON.stringify(chk?.sheetCheck));
   } catch (e) {
     fail++; console.error('harness error:', e);
   } finally {

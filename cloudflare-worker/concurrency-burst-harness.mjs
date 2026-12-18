@@ -27,7 +27,8 @@ import { createHmac } from 'node:crypto';
 
 const ADMIN_KEY = 'test_admin_key';
 const CHANNEL_SECRET = 'test_channel_secret';
-const CREATED_AT = 1750000000000;
+// A recent fixed-offset time: deposits older than a year can no longer be approved.
+const CREATED_AT = Date.now() - 2 * 86400000;
 const GROUP_ID = 'C' + '0123456789abcdef0123456789abcdef';
 
 let pass = 0, fail = 0;

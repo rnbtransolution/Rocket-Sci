@@ -127,7 +127,7 @@ check('a first account sent by DM is flagged "new"', row?.bankFlag === 'new' && 
 await dm(P2, 'ไทยพาณิชย์ 222-2-22222-2 คนอื่น');
 row = await payRow(P2);
 check('replacing an account is flagged "changed" with the old one shown',
-  row?.bankFlag === 'changed' && row?.previousBank?.accountNumber === '111-1-11111-1' && row?.accountNumber?.replace(/\D/g, '') === '2222222222',
+  row?.bankFlag === 'changed' && row?.previousBank?.accountNumber === 'xxx-1111' && row?.accountNumber === 'xxx-2222',
   JSON.stringify(row));
 
 // Bets rewrite the player directory inside the ledger: the flag must survive.
@@ -143,19 +143,19 @@ check('paying to a fresh account needs confirmation; nothing deducted',
 const second = await call('adminReservePayout', [P2.shortId, 1000, 'reqAAAAAA2', true]);
 row = await payRow(P2);
 check('confirmed payout is reserved once, points held', second.body?.success === true && second.body?.payout?.status === 'reserved' && row?.balance === 1500, JSON.stringify(second.body).slice(0, 160));
-check('  reservation keeps the account it was approved for',
-  second.body?.payout?.destination?.accountNumber?.replace(/\D/g, '') === '2222222222', JSON.stringify(second.body?.payout?.destination));
-await call('adminStartPayout', [second.body?.payout?.id, 'devBank1']);
-const done = await call('adminCompletePayout', [second.body?.payout?.id, 'devBank1', 'BANKREF1']);
+check('  the reservation answer shows the account masked', second.body?.payout?.destination?.accountNumber === 'xxx-2222', JSON.stringify(second.body?.payout?.destination));
+const st = await call('adminStartPayout', [second.body?.payout?.id, 'devBank1devBank1devB']);
+check('  the account it was approved for is given at "start"', st.body?.destination?.accountNumber?.replace(/\D/g, '') === '2222222222' && st.body?.attemptId, JSON.stringify(st.body?.destination));
+const done = await call('adminCompletePayout', [second.body?.payout?.id, 'devBank1devBank1devB', st.body?.attemptId, 'BANKREF1']);
 row = await payRow(P2);
 check('  completing it changes no balance', done.body?.success === true && row?.balance === 1500, JSON.stringify(done.body).slice(0, 160));
-const again = await call('adminCompletePayout', [second.body?.payout?.id, 'devBank1', 'BANKREF1']);
+const again = await call('adminCompletePayout', [second.body?.payout?.id, 'devBank1devBank1devB', st.body?.attemptId, 'BANKREF1']);
 check('  a second complete is refused', again.body?.success === false, JSON.stringify(again.body).slice(0, 160));
 
 await call('adminSetPlayerBank', [P2.shortId, 'ไทยพาณิชย์', '222-2-22222-2', 'คนอื่น']);
 row = await payRow(P2);
 check('saving the same account again does not move the timestamp or previous account',
-  row?.bankUpdatedBy === 'player' && row?.previousBank?.accountNumber === '111-1-11111-1', JSON.stringify(row));
+  row?.bankUpdatedBy === 'player' && row?.previousBank?.accountNumber === 'xxx-1111', JSON.stringify(row));
 await call('adminSetPlayerBank', [P2.shortId, 'กสิกรไทย', '111-1-11111-1', 'PLAYER 2']);
 row = await payRow(P2);
 check('an admin change is flagged too, by "admin"', row?.bankFlag === 'changed' && row?.bankUpdatedBy === 'admin', JSON.stringify(row));

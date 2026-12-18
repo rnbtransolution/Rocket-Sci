@@ -20,7 +20,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const ADMIN_KEY = 'test_admin_key';
-const CREATED_AT = 1750000000000;
+// A recent fixed-offset time: deposits older than a year can no longer be approved.
+const CREATED_AT = Date.now() - 2 * 86400000;
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => {

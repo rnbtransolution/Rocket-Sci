@@ -228,14 +228,14 @@ check('payout with more than 2 decimals is refused, not rounded', frac?.success 
 const conflict = await rpc('adminReservePayout', [pp.shortId, 999, 'req_abc123', true]);
 check('reusing a request id for another amount is refused', conflict?.success === false && conflict?.conflict === true && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(conflict));
 
-const A = 'devAAAA1', B = 'devBBBB2';
+const A = 'devAAAA1devAAAA1devA', B = 'devBBBB2devBBBB2devB';
 const sheetA = await rpc('adminListPayouts', [A]);
 const rowA = (sheetA?.reserved || []).find((t) => t.id === pay?.payout?.id);
 check('reserved payout is listed as reserved, not paid', rowA?.status === 'reserved' && !(sheetA?.paidToday || []).some((t) => t.id === pay?.payout?.id), JSON.stringify(sheetA?.reserved));
 check('  account is masked until someone takes it', rowA && !/56789/.test(rowA.destination?.accountNumber || ''), JSON.stringify(rowA?.destination));
 const viaReject = await rpc('adminRejectTransaction', [pay?.payout?.id, 'x']);
 check('generic reject cannot close a reservation', viaReject?.success === false && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(viaReject));
-const early = await rpc('adminCompletePayout', [pay?.payout?.id, A, 'KB123456']);
+const early = await rpc('adminCompletePayout', [pay?.payout?.id, A, 'noattempt', 'KB123456']);
 check('cannot confirm a transfer nobody started', early?.success === false, JSON.stringify(early));
 
 const [startA, startB] = await Promise.all([
@@ -250,25 +250,26 @@ check('  only the winner is given the full account', /56789/.test(win?.destinati
 const sheetL = await rpc('adminListPayouts', [loser]);
 const rowL = (sheetL?.reserved || []).find((t) => t.id === pay?.payout?.id);
 check('  the other console sees "sending" with the account masked', rowL?.status === 'sending' && !rowL.mine && !/56789/.test(rowL.destination?.accountNumber || ''), JSON.stringify(rowL));
+const att = win?.attemptId;
 const cancelWhileSending = await rpc('adminCancelPayout', [pay?.payout?.id, loser, 'x']);
 check('a payout being sent cannot be cancelled', cancelWhileSending?.success === false && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(cancelWhileSending));
-const otherDone = await rpc('adminCompletePayout', [pay?.payout?.id, loser, 'KB123456']);
+const otherDone = await rpc('adminCompletePayout', [pay?.payout?.id, loser, att, 'KB123456']);
 check('the other console cannot confirm it', otherDone?.success === false, JSON.stringify(otherDone));
-const noRef = await rpc('adminCompletePayout', [pay?.payout?.id, winner, '']);
+const noRef = await rpc('adminCompletePayout', [pay?.payout?.id, winner, att, '']);
 check('confirming needs the bank transfer reference', noRef?.success === false, JSON.stringify(noRef));
-const fin = await rpc('adminCompletePayout', [pay?.payout?.id, winner, 'KB-123456']);
+const fin = await rpc('adminCompletePayout', [pay?.payout?.id, winner, att, 'KB-123456']);
 check('the sender confirms with the reference; balance unchanged', fin?.success === true && fin?.payout?.receiptRef === 'KB-123456' && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(fin));
-const again = await rpc('adminCompletePayout', [pay?.payout?.id, winner, 'KB-123456']);
+const again = await rpc('adminCompletePayout', [pay?.payout?.id, winner, att, 'KB-123456']);
 check('  confirming twice is refused', again?.success === false, JSON.stringify(again));
 const retryDone = await rpc('adminReservePayout', [pp.shortId, 1000, 'req_abc123', true]);
 check('a late retry of the reservation returns the finished payout, nothing new',
   retryDone?.success === true && retryDone?.duplicate === true && retryDone?.payout?.status === 'success' && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(retryDone?.payout?.status));
 
 const res2 = await rpc('adminReservePayout', [pp.shortId, 200, 'req_cancel1', true]);
-await rpc('adminStartPayout', [res2?.payout?.id, A]);
-const reuse = await rpc('adminCompletePayout', [res2?.payout?.id, A, 'kb123456']);
+const st2 = await rpc('adminStartPayout', [res2?.payout?.id, A]);
+const reuse = await rpc('adminCompletePayout', [res2?.payout?.id, A, st2?.attemptId, 'kb123456']);
 check('a bank reference already used (any case/dashes) is refused', reuse?.success === false, JSON.stringify(reuse));
-const rel = await rpc('adminReleasePayout', [res2?.payout?.id, A]);
+const rel = await rpc('adminReleasePayout', [res2?.payout?.id, A, st2?.attemptId]);
 check('the sender can hand it back ("not sent")', rel?.success === true, JSON.stringify(rel));
 const can = await rpc('adminCancelPayout', [res2?.payout?.id, A, 'ยังไม่โอน']);
 check('cancelling a reservation returns the points once', can?.success === true && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(can));
@@ -286,8 +287,8 @@ check('a satang amount can be paid out (clears a balance below one baht)', quart
   const list = JSON.parse((await stub.multi(['TRANSACTIONS_LIST']))[0] || '[]');
   const filler = Array.from({ length: 520 }, (_, n) => ({ id: `FILL${n}`, playerId: 'PLX', status: 'success', type: 'deposit', requestedAmount: 1, actualAmount: 1, createdAt: Date.now() }));
   await stub.writeMany([['TRANSACTIONS_LIST', JSON.stringify([...filler, ...list])]]);
-  await rpc('adminStartPayout', [res3?.payout?.id, A]);
-  const done3 = await rpc('adminCompletePayout', [res3?.payout?.id, A, 'KB-ROLL-500']);
+  const st3 = await rpc('adminStartPayout', [res3?.payout?.id, A]);
+  const done3 = await rpc('adminCompletePayout', [res3?.payout?.id, A, st3?.attemptId, 'KB-ROLL-500']);
   const dash3 = await rpc('getDashboardData', []);
   check('a payout completed behind 500 newer entries stays in the list', done3?.success === true && (dash3?.transactions || []).some((t) => t.id === res3?.payout?.id), JSON.stringify(done3));
   const sheet3 = await rpc('adminListPayouts', [A]);
@@ -299,6 +300,79 @@ check('a satang amount can be paid out (clears a balance below one baht)', quart
   check('  and the finance range read finds it', range?.success === true && (range.transactions || []).some((t) => t.id === res3?.payout?.id), JSON.stringify(range?.error));
   check('  balance edits and corrections are in the permanent records too',
     (range.transactions || []).some((t) => t.slipRef === 'ADMIN_ADJUST') && (range.transactions || []).some((t) => t.slipRef === 'RESULT_CORRECTION'));
+}
+
+// ── R4-1: actions are bound to one attempt ──
+{
+  const r = await rpc('adminReservePayout', [pp.shortId, 50, 'req_attempt1', true]);
+  const id = r?.payout?.id;
+  const a1 = await rpc('adminStartPayout', [id, A]);
+  await rpc('adminReleasePayout', [id, A, a1?.attemptId]);
+  const b1 = await rpc('adminStartPayout', [id, B]);
+  check('each start gets its own attempt id', a1?.attemptId && b1?.attemptId && a1.attemptId !== b1.attemptId);
+  const lateSuper = await rpc('adminReleasePayout', [id, A, a1?.attemptId, null, 'no debit on statement at 21:30']);
+  check('a delayed Super Admin release for the old attempt does nothing to the new one', lateSuper?.success === false && lateSuper?.stale === true, JSON.stringify(lateSuper));
+  const lateDone = await rpc('adminCompletePayout', [id, A, a1?.attemptId, 'LATE00001']);
+  check('a delayed completion for the old attempt is refused', lateDone?.success === false, JSON.stringify(lateDone));
+  const shortNote = await rpc('adminReleasePayout', [id, A, b1?.attemptId, null, 'short']);
+  check('a Super Admin release without a bank-statement note is refused', shortNote?.success === false, JSON.stringify(shortNote));
+  const sup = await rpc('adminReleasePayout', [id, A, b1?.attemptId, null, 'statement 18 Dec: no debit of 50']);
+  check('Super Admin release naming the current attempt, with a note, works', sup?.success === true, JSON.stringify(sup));
+  const recA = JSON.parse((await (await mf.getDurableObjectNamespace('ROCKET_STATE')).get((await mf.getDurableObjectNamespace('ROCKET_STATE')).idFromName('rocket-global-state')).multi([`TXREC_${id}`]))[0] || 'null');
+  check('  who reconciled it, when and why is recorded', recA?.reconcileNote === 'statement 18 Dec: no debit of 50' && recA?.reconciledAttempt === b1?.attemptId && recA?.reconciledAt > 0, String(JSON.stringify(recA)).slice(0, 200));
+  check('  and the permanent record keeps the status history', Array.isArray(recA?._history) && recA._history.map((h) => h.status).join('>') === 'reserved>sending>reserved>sending>reserved', JSON.stringify(recA?._history));
+  // Back to the same person: their old attempt still cannot finish the new one.
+  const a2 = await rpc('adminStartPayout', [id, A]);
+  const oldAgain = await rpc('adminCompletePayout', [id, A, a1?.attemptId, 'OLD000001']);
+  check('same sender, new attempt: the old attempt\'s completion is refused', oldAgain?.success === false && a2?.attemptId !== a1?.attemptId, JSON.stringify(oldAgain));
+  // Lost screen: the Super Admin records the transfer seen on the statement.
+  const sd = await rpc('adminCompletePayout', [id, B, a2?.attemptId, 'KB-LOST-01', 'statement shows 50 to xxx-6789 at 21:40']);
+  check('recovery: Super Admin records a transfer the sender\'s closed screen never confirmed', sd?.success === true && sd?.payout?.status === 'success', JSON.stringify(sd));
+  const shortDev = await rpc('adminStartPayout', [id, 'nostorage']);
+  check('a short or fixed console id is refused', shortDev?.success === false, JSON.stringify(shortDev));
+}
+
+// ── R4-4: the account number only on the started transfer ──
+{
+  const r = await rpc('adminReservePayout', [pp.shortId, 20, 'req_mask001', true]);
+  check('reserve answer masks the account', r?.payout?.destination?.accountNumber === 'xxx-7890' && !/56789/.test(r?.payout?.reviewReason || ''), String(JSON.stringify(r?.payout)).slice(0, 300));
+  const dash = await rpc('getDashboardData', []);
+  const leaked = (dash?.transactions || []).filter((t) => t.slipRef === 'ADMIN_PAYOUT' && /56789/.test(JSON.stringify(t)));
+  check('dashboard payout rows never carry the full account (destination or reason)', leaked.length === 0, String(JSON.stringify(leaked[0])).slice(0, 300));
+  const list = await rpc('adminListPayouts', [A]);
+  check('payout player list masks the account', !(list?.players || []).some((x) => /56789/.test(x.accountNumber || '')), JSON.stringify(list?.players?.[0]));
+  const day = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+  const range = await rpc('adminTransactionsForRange', [day, day]);
+  check('finance range rows mask it too', !(range?.transactions || []).some((t) => t.slipRef === 'ADMIN_PAYOUT' && /56789/.test(JSON.stringify(t))));
+  check('range says whether it is complete', range?.complete === true && range?.missing === 0 && /^\d{4}-\d{2}-\d{2}$/.test(range?.coverageFrom || ''), JSON.stringify({ c: range?.complete, m: range?.missing, f: range?.coverageFrom }));
+  const st = await rpc('adminStartPayout', [r?.payout?.id, A]);
+  check('the started transfer gets the full account', /56789/.test(st?.destination?.accountNumber || ''), JSON.stringify(st?.destination));
+  await rpc('adminReleasePayout', [r?.payout?.id, A, st?.attemptId]);
+  await rpc('adminCancelPayout', [r?.payout?.id, A, 'test']);
+}
+
+// ── R4-2: a permanent record is never created twice or reopened ──
+{
+  const ns = await mf.getDurableObjectNamespace('ROCKET_STATE');
+  const stub = ns.get(ns.idFromName('rocket-global-state'));
+  const old = JSON.parse((await stub.multi([`TXREC_${pay?.payout?.id}`]))[0]);
+  // Push it out of the recent list, then try to create the same id again.
+  const list = JSON.parse((await stub.multi(['TRANSACTIONS_LIST']))[0] || '[]').filter((t) => t.id !== old.id);
+  await stub.writeMany([['TRANSACTIONS_LIST', JSON.stringify(list)]]);
+  const before = (await balances()).get(pp.shortId);
+  const dup = JSON.parse(await stub.txn(JSON.stringify({
+    balances: [{ shortId: pp.shortId, delta: 333 }],
+    transactions: [{ id: old.id, insert: { id: old.id, playerId: pp.shortId, status: 'success', requestedAmount: 333, actualAmount: 333, createdAt: Date.now() } }],
+  })));
+  const after = JSON.parse((await stub.multi([`TXREC_${old.id}`]))[0]);
+  check('creating an id that already has a permanent record is refused, nothing moves',
+    dup.ok === false && dup.reason === 'tx_exists' && (await balances()).get(pp.shortId) === before && after.actualAmount === old.actualAmount, JSON.stringify({ r: dup.reason, amt: after.actualAmount }));
+  await stub.upsertTransaction(JSON.stringify({ ...old, status: 'escalated', actualAmount: 1 }));
+  const after2 = JSON.parse((await stub.multi([`TXREC_${old.id}`]))[0]);
+  check('an upsert cannot turn a finished entry back into an open one', after2.status === 'success' && after2.actualAmount === old.actualAmount, JSON.stringify({ s: after2.status, a: after2.actualAmount }));
+  await stub.patchTransactionStatus(fin?.payout?.id || old.id, 'rejected', 'x', 0);
+  const after3 = JSON.parse((await stub.multi([`TXREC_${old.id}`]))[0]);
+  check('a status patch cannot re-close a finished entry', after3.status === 'success', after3.status);
 }
 
 const sheet = await rpc('adminListPayouts', [A]);

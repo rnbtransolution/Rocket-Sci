@@ -11,7 +11,10 @@
  * and a near-match is held for an admin instead of being treated as the same
  * or a different transfer.
  */
-export const SLIP_CLAIM_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+// 400 days. A manual approval is refused for an entry more than 365 days old
+// (index.ts), so any reference that could still be approved is still claimed.
+export const SLIP_CLAIM_TTL_MS = 400 * 24 * 60 * 60 * 1000;
+export const SLIP_APPROVAL_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
 
 export function slipRefExact(raw: unknown): string {
   return String(raw ?? '').trim();

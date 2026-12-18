@@ -3,7 +3,7 @@ import { Env, LineWebhookPayload, QueueMessage, LineEvent, PlayerProfile, Order,
 import { verifyLineSignature } from './signature.js';
 import { state, type TxnSpec } from './state.js';
 import { getBankSettings, getPaymentBank, setActivePaymentBank, setPaymentBank } from './paymentBank.js';
-import { slipClaims, slipRefAlias, slipRefExact } from './slipRef.js';
+import { slipClaims, slipRefAlias, slipRefExact, SLIP_APPROVAL_MAX_AGE_MS } from './slipRef.js';
 import { scanSlipImage } from './slipScanner.js';
 import {
   setAdminPassword,
@@ -54,6 +54,7 @@ import {
   getTransactionsListStrict,
   getTxRecord,
   getTxRecordsForDays,
+  getTxRecordsForDaysChecked,
   addTransaction,
   pushToLine,
   logUserMessage,
@@ -439,6 +440,37 @@ function recentBankChange(p: any, now = Date.now()): { bankFlag: '' | 'changed' 
     bankUpdatedAt: at,
     bankUpdatedBy: String(p?.bankUpdatedBy || ''),
     previousBank: recent ? prev : null,
+  };
+}
+
+/** Largest finance range answered in one response. */
+const RANGE_MAX_ROWS = 50_000;
+
+/** An account number shown as xxx-1234. */
+function maskAccountNumber(n: unknown): string {
+  const d = String(n || '').replace(/\D/g, '');
+  return d.length > 4 ? `xxx-${d.slice(-4)}` : d;
+}
+
+/** Long digit runs (account numbers) inside free text, masked the same way. */
+function maskAccountsInText(text: unknown): string {
+  return String(text || '').replace(/\d[\d\s-]{6,}\d/g, (m) => maskAccountNumber(m));
+}
+
+/**
+ * A payout entry as every screen sees it: the destination account masked,
+ * including in its free-text reason. The full account goes only to the
+ * operator who started the transfer, in the start response and their own
+ * in-progress row (R4-4).
+ */
+function maskPayoutTx<T = any>(t: T): T {
+  const x: any = t;
+  if (!x || x.slipRef !== 'ADMIN_PAYOUT') return t;
+  const d = x.destination || {};
+  return {
+    ...x,
+    destination: { bankName: d.bankName || '', accountNumber: maskAccountNumber(d.accountNumber), accountName: d.accountName || '' },
+    reviewReason: maskAccountsInText(x.reviewReason),
   };
 }
 
@@ -854,7 +886,7 @@ if (
           if (isAdmin) {
             result = {
               players,
-              transactions,
+              transactions: (transactions as any[]).map(maskPayoutTx),
               bets: formattedBets,
               inFlightRounds: formattedInFlightRounds,
               chatLogs,
@@ -1264,7 +1296,9 @@ if (
             // Two decimal places at most; 1.15 * 100 is 114.99999999999999 in
             // floating point, so compare with a tolerance, not exactly.
             const twoDp = (n: number) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6;
-            if (!isWithdrawal && (targetTx as any).slipInvalid === true) {
+            if (!isWithdrawal && Number(targetTx.createdAt) > 0 && Date.now() - Number(targetTx.createdAt) > SLIP_APPROVAL_MAX_AGE_MS) {
+              amountError = 'รายการนี้เก่ากว่า 1 ปี อนุมัติจากหน้านี้ไม่ได้ ให้ Super Admin ตรวจกับรายการเดินบัญชีแล้วปรับยอดเอง';
+            } else if (!isWithdrawal && (targetTx as any).slipInvalid === true) {
               amountError = 'สลิปนี้โอนเข้าบัญชีที่ไม่ใช่ของเรา อนุมัติไม่ได้';
             } else if (!isWithdrawal && (targetTx as any).slipDuplicate === true) {
               amountError = `สลิปนี้ (เลขอ้างอิง ${targetTx.slipRef}) ถูกเติมเครดิตไปแล้ว อนุมัติซ้ำไม่ได้ กรุณากดปฏิเสธรายการนี้`;
@@ -1548,9 +1582,17 @@ if (
             const days: string[] = [];
             for (let t = Date.parse(from); t <= Date.parse(to); t += 86400000) days.push(new Date(t).toISOString().slice(0, 10));
             try {
-              const records = await getTxRecordsForDays(days, env);
+              const { records, missing } = await getTxRecordsForDaysChecked(days, env);
+              const sinceRaw = await state(env).getStrict('LEDGER_RECORDS_SINCE');
+              const coverageFrom = sinceRaw ? bangkokDay(Number(sinceRaw)) : '';
               const effective = (t: any) => bangkokDay(Number(t.paidAt) || Number(t.createdAt) || 0);
-              result = { success: true, from, to, transactions: records.filter((t: any) => effective(t) >= from && effective(t) <= to) };
+              const rows = records.filter((t: any) => effective(t) >= from && effective(t) <= to);
+              // Complete only when every indexed record was found and the
+              // period starts on or after the day permanent records began.
+              const complete = missing === 0 && Boolean(coverageFrom) && from >= coverageFrom;
+              result = rows.length > RANGE_MAX_ROWS
+                ? { success: false, tooLarge: true, error: `ช่วงนี้มีรายการมากเกินไป (${rows.length.toLocaleString()}) เลือกช่วงที่สั้นลง` }
+                : { success: true, from, to, coverageFrom, missing, complete, transactions: rows.map(maskPayoutTx) };
             } catch (err) {
               result = { success: false, error: 'อ่านประวัติไม่สำเร็จ ลองใหม่' };
             }
@@ -2355,15 +2397,23 @@ if (
           const kvPlayers = await getPlayersList(env);
           const kvTx = await getTransactionsList(env);
           const kvBets = await getPendingOrdersList(env);
+          // Authenticated POST read made for this check (key in the body, not
+          // the URL). The public GET answers an empty, redacted player list,
+          // which used to be taken for an empty sheet. Only an answer marked
+          // verified counts as a real read.
           let sheetPlayers: any[] | null = null;
           let sheetError = '';
           if (env.GAS_FALLBACK_URL) {
             try {
-              const res = await fetch(`${env.GAS_FALLBACK_URL}?action=getDashboardData&_t=${Date.now()}`);
-              const json: any = await res.json();
-              const data = json?.data || json;
-              if (Array.isArray(data?.players)) sheetPlayers = data.players;
-              else sheetError = 'sheet answered without a player list';
+              const res = await fetch(env.GAS_FALLBACK_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ functionName: 'reconciliationSnapshot', args: [], apiKey: env.ADMIN_API_KEY }),
+              });
+              const json: any = await res.json().catch(() => null);
+              const data = json?.data;
+              if (json?.success === true && data?.verified === true && Array.isArray(data.players)) sheetPlayers = data.players;
+              else sheetError = String(json?.error || data?.error || 'the sheet did not return a verified player list (old Apps Script version?)');
             } catch (e) {
               sheetError = String((e as Error)?.message || e);
             }
@@ -2385,17 +2435,28 @@ if (
               }
             }
           }
+          // Rows the sheet has that the ledger does not.
+          const sheetOnly: Array<{ id: string; balance: number }> = [];
+          if (sheetPlayers) {
+            const known = new Set<string>();
+            for (const p of kvPlayers as any[]) for (const k of [p.shortId, p.id, p.lineUserId]) if (k) known.add(String(k));
+            for (const sp of sheetPlayers) {
+              if (![sp.id, sp.lineUserId].some((k: any) => k && known.has(String(k)))) sheetOnly.push({ id: String(sp.id || sp.lineUserId), balance: Number(sp.balance) || 0 });
+            }
+          }
           const failRaw = await state(env).get('SHEET_SYNC_FAILURES');
           result = {
             players: kvPlayers,
-            transactions: kvTx,
+            transactions: (kvTx as any[]).map(maskPayoutTx),
             bets: kvBets.map(formatOrderForDashboard),
             activeGroupId: (await state(env).get('ACTIVE_GROUP_ID')) || '',
             sheetCheck: {
               reachable: sheetPlayers !== null,
               ...(sheetError ? { error: sheetError } : {}),
-              playersCompared: kvPlayers.length,
+              verified: sheetPlayers !== null,
+              playersCompared: sheetPlayers ? kvPlayers.length : 0,
               differences,
+              sheetOnly,
               failedWrites: failRaw ? JSON.parse(failRaw) : [],
             },
           };
@@ -3032,16 +3093,18 @@ if (
           // An uncertain transfer stays 'sending' until someone reconciles it with
           // the bank; nothing refunds it automatically.
           const login = String((sessionClaims as any)?.sub || adminRole);
-          const deviceArg = (n: number) => String(args[n] || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
-          const operatorOf = (device: string) => `${login}:${device}`;
-          const maskAcc = (n: any) => {
-            const d = String(n || '').replace(/\D/g, '');
-            return d.length > 4 ? `xxx-${d.slice(-4)}` : d;
+          // Console-tab id: random, made by the console per tab. A short or
+          // fixed value could be shared by two screens, so it is refused.
+          const deviceArg = (n: number) => {
+            const d = String(args[n] || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+            return d.length >= 16 ? d : '';
           };
+          const operatorOf = (device: string) => `${login}:${device}`;
+          const maskAcc = maskAccountNumber;
           const isPayout = (t: any) => t && t.slipRef === 'ADMIN_PAYOUT';
           const payoutError = (reason: string | undefined, fallback: string) =>
             reason === 'tx_status' ? 'สถานะรายการเปลี่ยนไปแล้ว รีเฟรชหน้าแล้วตรวจอีกครั้ง'
-              : reason === 'tx_field' ? 'รายการนี้มีคนอื่นกำลังโอนอยู่'
+              : reason === 'tx_field' ? 'หน้าจอนี้ไม่ใช่ผู้โอนรายการนี้แล้ว (มีการเริ่มโอนใหม่) รีเฟรชหน้าแล้วตรวจอีกครั้ง'
               : reason === 'claimed' ? 'เลขอ้างอิงการโอนนี้ถูกใช้กับรายการอื่นแล้ว'
               : `${fallback} (${reason})`;
           const findPayout = async (txId: string) => {
@@ -3066,10 +3129,14 @@ if (
                 name: p.displayName || p.name || 'ผู้เล่น',
                 balance: Number(p.balance) || 0,
                 bankName: p.bankName || '',
-                accountNumber: p.accountNumber || p.bankAccount || '',
+                // Masked: the full number is given only after "start transfer".
+                accountNumber: maskAcc(p.accountNumber || p.bankAccount || ''),
                 accountName: p.accountName || '',
                 hasAccount: hasPayoutAccount({ ...p, accountNumber: p.accountNumber || p.bankAccount || '' } as PlayerProfile),
-                ...recentBankChange(p),
+                ...(() => {
+                  const f = recentBankChange(p);
+                  return { ...f, previousBank: f.previousBank ? { ...f.previousBank, accountNumber: maskAcc(f.previousBank.accountNumber) } : null };
+                })(),
               }))
               .sort((a, b) => b.balance - a.balance);
             const today = bangkokDay();
@@ -3095,6 +3162,7 @@ if (
                   status: t.status, createdAt: t.createdAt, paidAt: t.paidAt || null, timestamp: t.timestamp,
                   receiptRef: t.receiptRef || '',
                   sendingBy: t.sendingBy ? String(t.sendingBy).split(':')[0] : '', sendingAt: t.sendingAt || null, mine,
+                  attemptId: t.status === 'sending' ? t.attemptId || '' : '',
                   // Transfer instructions only for the operator who has taken it.
                   destination: mine
                     ? { bankName: d.bankName || '', accountNumber: d.accountNumber || '', accountName: d.accountName || '' }
@@ -3137,7 +3205,7 @@ if (
             } else {
               const txId = `PO${requestId}`;
               const pid = String(p.shortId || p.id);
-              const bankLine = `${destination!.bankName || '-'} ${destination!.accountNumber || '-'}`;
+              const bankLine = `${destination!.bankName || '-'} ${maskAcc(destination!.accountNumber) || '-'}`;
               const res = await ledger(env, {
                 claims: [{ key: `PAYOUT:${requestId}`, payload: { txId, playerId: pid, amount, destination, at: Date.now() }, ttlMs: 400 * 24 * 60 * 60 * 1000 }],
                 balances: [{ shortId: pid, lineUserId: p.lineUserId, delta: -amount, requireSufficient: true }],
@@ -3176,7 +3244,7 @@ if (
                   ? { success: false, error: 'ตรวจคำขอเดิมไม่ได้ รีเฟรชหน้าแล้วดูรายการรอโอน' }
                   : !same
                     ? { success: false, conflict: true, error: 'คำขอนี้เคยใช้กับยอดหรือบัญชีอื่นแล้ว รีเฟรชหน้าแล้วตรวจรายการรอโอน' }
-                    : { success: true, duplicate: true, payout: prev };
+                    : { success: true, duplicate: true, payout: maskPayoutTx(prev) };
               } else if (!res.ok) {
                 result = {
                   success: false,
@@ -3188,11 +3256,17 @@ if (
               } else {
                 const tx = res.transactions[txId];
                 if (tx) mirrorTransactionToSheets(tx, env, ctx);
-                result = { success: true, payout: tx, balance: res.balances[0]?.after ?? 0 };
+                result = { success: true, payout: maskPayoutTx(tx), balance: res.balances[0]?.after ?? 0 };
               }
             }
           } else {
-            // start / release / complete / cancel — args: [txId, deviceId, receiptRef|note, override]
+            // start    [txId, device]
+            // release  [txId, device, attemptId, _, superNote]
+            // complete [txId, device, attemptId, receiptRef, superNote]
+            // cancel   [txId, device, note]
+            // Each start mints a new attemptId. Release and complete must name
+            // the attempt they were made for, so a delayed action can never
+            // land on a later attempt by someone else (R4-1).
             const txId = String(args[0] || '');
             const device = deviceArg(1);
             const me = operatorOf(device);
@@ -3200,58 +3274,71 @@ if (
             if ('error' in found) {
               result = { success: false, error: found.error };
             } else if (!device) {
-              result = { success: false, error: 'ไม่พบรหัสหน้าจอ รีเฟรชหน้าแล้วลองใหม่' };
+              result = { success: false, error: 'ไม่พบรหัสหน้าจอ รีเฟรชหน้าแล้วลองใหม่ (เบราว์เซอร์ต้องเปิดให้เก็บข้อมูลแท็บ)' };
             } else {
               const t: any = found.row;
               const amount = Number(t.requestedAmount) || 0;
               const dest = t.destination || {};
-              const superOverride = args[3] === true && (await isLiveSuperAdmin());
+              const attemptArg = String(args[2] || '').slice(0, 64);
+              // Super Admin acting on someone else's transfer: must name the
+              // attempt and write down what the bank statement showed.
+              const superNote = String(args[4] || '').trim().slice(0, 200);
+              const superOverride = superNote.length >= 10 && (await isLiveSuperAdmin());
+              const attemptStale = (res: any) => res.reason === 'tx_field' && res.detail === 'attemptId';
               if (functionName === 'adminStartPayout') {
                 if (t.status === 'sending' && t.sendingBy === me) {
-                  result = { success: true, payout: t, destination: dest };
+                  result = { success: true, payout: t, destination: dest, attemptId: t.attemptId };
                 } else {
+                  const attemptId = crypto.randomUUID();
                   const res = await ledger(env, {
                     transactions: [{
                       id: txId, mustExist: true, expectStatus: ['reserved'],
-                      patch: { status: 'sending', sendingBy: me, sendingAt: Date.now() },
+                      patch: { status: 'sending', sendingBy: me, sendingAt: Date.now(), attemptId },
                     }],
                   }, ctx);
                   result = res.ok
-                    ? { success: true, payout: res.transactions[txId], destination: dest }
+                    ? { success: true, payout: res.transactions[txId], destination: dest, attemptId }
                     : { success: false, error: t.status === 'sending' ? `กำลังโอนโดย ${String(t.sendingBy).split(':')[0]} — ห้ามโอนซ้ำ` : payoutError(res.reason, 'เริ่มโอนไม่สำเร็จ') };
                 }
+              } else if (functionName !== 'adminCancelPayout' && !attemptArg) {
+                result = { success: false, error: 'หน้านี้เป็นรุ่นเก่า รีเฟรชหน้าแล้วลองใหม่' };
               } else if (functionName === 'adminReleasePayout') {
-                // "I did not send it": back to reserved. Another operator's
-                // transfer can be released only by the Super Admin, after
-                // checking the bank (args[3] = true).
+                // "Not sent": back to reserved. The sender, or the Super Admin
+                // after checking the bank statement (note recorded).
                 const res = await ledger(env, {
                   transactions: [{
                     id: txId, mustExist: true, expectStatus: ['sending'],
-                    ...(superOverride ? {} : { expectFields: { sendingBy: me } }),
-                    patch: { status: 'reserved', sendingBy: null, sendingAt: null, releasedBy: login, releasedAt: Date.now() },
+                    expectFields: superOverride ? { attemptId: attemptArg } : { attemptId: attemptArg, sendingBy: me },
+                    patch: {
+                      status: 'reserved', sendingBy: null, sendingAt: null, attemptId: null,
+                      releasedBy: login, releasedAt: Date.now(),
+                      ...(superOverride ? { reconciledBy: login, reconciledAt: Date.now(), reconcileNote: superNote, reconciledAttempt: attemptArg } : {}),
+                    },
                   }],
                 }, ctx);
-                result = res.ok ? { success: true } : { success: false, error: payoutError(res.reason, 'คืนสถานะไม่สำเร็จ') };
+                result = res.ok ? { success: true }
+                  : { success: false, stale: attemptStale(res), error: attemptStale(res) ? 'รายการนี้ถูกเริ่มโอนใหม่แล้ว คำสั่งนี้ไม่มีผล รีเฟรชหน้า' : payoutError(res.reason, 'คืนสถานะไม่สำเร็จ') };
               } else if (functionName === 'adminCompletePayout') {
                 // The bank's transfer reference is required and may be used once.
-                const receiptRaw = String(args[2] || '').trim().slice(0, 60);
+                const receiptRaw = String(args[3] || '').trim().slice(0, 60);
                 const receiptKey = receiptRaw.toUpperCase().replace(/[^A-Z0-9]/g, '');
                 if (receiptKey.length < 6) {
                   result = { success: false, error: 'กรอกเลขอ้างอิงการโอนจากแอปธนาคาร (อย่างน้อย 6 ตัว)' };
                 } else {
                   const res = await ledger(env, {
-                    claims: [{ key: `PAYOUT_RECEIPT:${receiptKey}`, payload: { txId, amount, at: Date.now(), by: me }, ttlMs: 400 * 24 * 60 * 60 * 1000 }],
+                    claims: [{ key: `PAYOUT_RECEIPT:${receiptKey}`, payload: { txId, amount, at: Date.now(), by: me, attemptId: attemptArg }, ttlMs: 400 * 24 * 60 * 60 * 1000 }],
                     transactions: [{
                       id: txId, mustExist: true, expectStatus: ['sending'],
-                      ...(superOverride ? {} : { expectFields: { sendingBy: me } }),
+                      expectFields: superOverride ? { attemptId: attemptArg } : { attemptId: attemptArg, sendingBy: me },
                       patch: {
                         status: 'success', paidAt: Date.now(), paidBy: login, receiptRef: receiptRaw,
-                        reviewReason: `แอดมินโอนจ่าย ${amount.toLocaleString()} บาท เข้า ${dest.bankName || '-'} ${dest.accountNumber || '-'} · อ้างอิง ${receiptRaw}`,
+                        ...(superOverride ? { reconciledBy: login, reconciledAt: Date.now(), reconcileNote: superNote, reconciledAttempt: attemptArg } : {}),
+                        reviewReason: `แอดมินโอนจ่าย ${amount.toLocaleString()} บาท เข้า ${dest.bankName || '-'} ${maskAcc(dest.accountNumber) || '-'} · อ้างอิง ${receiptRaw}${superOverride ? ' · บันทึกโดย Super Admin หลังตรวจรายการเดินบัญชี' : ''}`,
                       },
                     }],
                   }, ctx);
                   if (!res.ok) {
-                    result = { success: false, error: payoutError(res.reason, 'บันทึกไม่สำเร็จ') };
+                    result = { success: false, stale: attemptStale(res), error: attemptStale(res) ? 'รายการนี้ถูกเริ่มโอนใหม่แล้ว คำสั่งนี้ไม่มีผล รีเฟรชหน้า' : payoutError(res.reason, 'บันทึกไม่สำเร็จ') };
                   } else {
                     const tx = res.transactions[txId];
                     if (tx) mirrorTransactionToSheets(tx, env, ctx);
@@ -3261,7 +3348,7 @@ if (
                       const p: any = players.find((x: any) => x && x.lineUserId === line);
                       ctx.waitUntil(pushToLine(line, generatePayoutSentFlex(amount, dest.bankName, dest.accountNumber, Number(p?.balance) || 0), env).catch(() => null));
                     }
-                    result = { success: true, payout: tx };
+                    result = { success: true, payout: maskPayoutTx(tx) };
                   }
                 }
               } else {

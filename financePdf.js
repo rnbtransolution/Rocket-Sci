@@ -25,7 +25,19 @@ function typeLabel(t, isWithdrawal) {
 }
 const STATUS = { success: 'อนุมัติแล้ว', escalated: 'รออนุมัติ', rejected: 'ปฏิเสธ', reserved: 'จองยอด รอโอน' };
 
-export function financeReportHtml({ rows, from, to, fees, days, partial, historyOk, isWithdrawal, now = Date.now() }) {
+/** One line on how complete the transaction list is (screen and PDF). */
+export function coverageText(c) {
+  if (!c || c.source !== 'ledger') {
+    return c?.error ? `ไม่ครบ: ${c.error} · แสดงเฉพาะ 500 รายการล่าสุด` : 'ไม่ครบ: แสดงเฉพาะ 500 รายการล่าสุด (กำลังโหลดบันทึกถาวร)';
+  }
+  if (c.complete) return 'ครบทุกรายการในช่วงนี้ จากบันทึกถาวร (รายการจ่ายนับตามวันที่ยืนยันโอน)';
+  const why = [];
+  if (c.missing > 0) why.push(`หาบันทึกไม่พบ ${c.missing.toLocaleString('th-TH')} รายการ`);
+  if (c.coverageFrom) why.push(`บันทึกถาวรเริ่ม ${c.coverageFrom} รายการก่อนหน้านั้นอาจขาด`);
+  return `ไม่ครบ: ${why.join(' · ') || 'ยังยืนยันความครบไม่ได้'}`;
+}
+
+export function financeReportHtml({ rows, from, to, fees, days, partial, historyOk, isWithdrawal, coverage, now = Date.now() }) {
   const { deposits, payouts, depositCount, payoutCount } = financeTotals(rows, isWithdrawal);
   const range = !from && !to ? 'ทั้งหมด' : from === to ? dayLabel(from) : `${dayLabel(from)} – ${dayLabel(to)}`;
   const sorted = [...rows].sort((a, b) => txTime(a) - txTime(b));
@@ -60,7 +72,9 @@ th,td{padding:1.2mm 2mm;border-bottom:1px solid #E6E9ED;vertical-align:top}td sp
 .ref{max-width:38mm;word-break:break-all}tr{break-inside:avoid}thead{display:table-header-group}
 table.fees{width:95mm}.star{color:#5B636E;font-size:7.8pt;margin-top:1.4mm}
 .note{color:#5B636E;font-size:8pt;margin-top:4mm}
+.draft{border:1px solid #E7B4AE;background:#FBEAE8;color:#B42318;font-weight:600;font-size:9pt;padding:2mm 3mm;margin-bottom:3mm}
 </style>
+${coverage?.complete ? '' : `<div class="draft">ฉบับไม่สมบูรณ์ ใช้ปิดยอดไม่ได้ · ${esc(coverageText(coverage))}</div>`}
 <header><div><h1>รายงานการเงิน Bangfai Commander</h1><div class="sub">ช่วงวันที่ ${esc(range)} · เวลากรุงเทพฯ (GMT+7)</div></div>
 <div class="sub">พิมพ์เมื่อ ${esc(printed)}</div></header>
 <div class="cards">
@@ -71,7 +85,7 @@ table.fees{width:95mm}.star{color:#5B636E;font-size:7.8pt;margin-top:1.4mm}
 ${feeRows ? `<h2>ค่าธรรมเนียมรายวัน</h2><table class="fees"><thead><tr><th>วันที่</th><th class="r">ค่าธรรมเนียม (pt)</th></tr></thead><tbody>${feeRows}</tbody></table>${feeDays.some(([, d]) => d.partial) ? '<div class="star">* วันที่มีคู่เกิน 1,000 คู่ ยอดอาจต่ำกว่าจริง</div>' : ''}` : ''}
 <h2>รายการธุรกรรม (${sorted.length.toLocaleString('th-TH')} รายการ)</h2>
 ${sorted.length ? `<table><thead><tr><th>TX ID / เวลา</th><th>ผู้เล่น</th><th>ประเภท</th><th class="r">ยอดสั่ง</th><th class="r">ยอดจริง</th><th>สถานะ</th><th>เลขอ้างอิง</th></tr></thead><tbody>${txRows}</tbody></table>` : '<p class="sub">ไม่มีธุรกรรมในช่วงนี้</p>'}
-<p class="note">ยอดฝากและจ่ายนับเฉพาะรายการที่อนุมัติแล้ว ไม่รวมการปรับยอดและการแก้ผล · ธุรกรรมนับจาก 500 รายการล่าสุดในระบบ</p>`;
+<p class="note">ยอดฝากและจ่ายนับเฉพาะรายการที่อนุมัติแล้ว ไม่รวมการปรับยอดและการแก้ผล · ${esc(coverageText(coverage))}</p>`;
 }
 
 export function printFinanceReport(input) {

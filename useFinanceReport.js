@@ -62,7 +62,18 @@ export function useFinanceReport(enabled, backend, transactions) {
     const load = async () => {
       try {
         const res = await backend.current('adminTransactionsForRange', [from, to]);
-        if (live) setRanged(res?.success ? { key: `${from}|${to}`, rows: res.transactions || [] } : null);
+        if (!live) return;
+        if (res?.success) {
+          setRanged({
+            key: `${from}|${to}`,
+            rows: res.transactions || [],
+            complete: res.complete === true,
+            coverageFrom: res.coverageFrom || '',
+            missing: Number(res.missing) || 0,
+          });
+        } else {
+          setRanged({ key: `${from}|${to}`, rows: null, error: res?.error || 'อ่านบันทึกถาวรไม่สำเร็จ' });
+        }
       } catch {
         if (live) setRanged(null);
       }
@@ -71,12 +82,22 @@ export function useFinanceReport(enabled, backend, transactions) {
     const timer = setInterval(load, 30000);
     return () => { live = false; clearInterval(timer); };
   }, [enabled, backend, from, to, invalid, transactions.length]);
-  const fromLedger = ranged && ranged.key === `${from}|${to}` ? ranged.rows : null;
+  const current = ranged && ranged.key === `${from}|${to}` ? ranged : null;
+  const fromLedger = current?.rows || null;
   const rows = !enabled || period === 'all' ? transactions :
     fromLedger || transactions.filter(t => txTime(t) && includes(thaiDay(txTime(t))));
-  const complete = period !== 'all' && Boolean(fromLedger);
+  // Complete only when the server says every record in the period was found
+  // and the period starts on or after the day permanent records began.
+  const complete = period !== 'all' && Boolean(fromLedger) && current.complete === true;
+  const coverage = {
+    source: fromLedger ? 'ledger' : 'recent',
+    complete,
+    coverageFrom: current?.coverageFrom || '',
+    missing: current?.missing || 0,
+    error: current?.error || '',
+  };
   const days = Object.entries(history || {}).filter(([day]) => includes(day));
   const fees = days.reduce((sum, [, d]) => sum + d.fees, 0);
   const partial = days.some(([, d]) => d.partial);
-  return { rows, period, setPeriod, from, to, setCustom, fees, partial, invalid, history, days, complete };
+  return { rows, period, setPeriod, from, to, setCustom, fees, partial, invalid, history, days, complete, coverage };
 }

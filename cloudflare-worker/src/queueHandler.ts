@@ -1473,7 +1473,8 @@ async function handleSlipUpload(
   const replyToken = event.replyToken;
 
   const nowStr = new Date().toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok', hour12: false });
-  const txId = `TX${Date.now().toString(36).toUpperCase()}${Math.floor(100 + Math.random() * 900)}`;
+  // Random part from the platform CSPRNG: 900 suffixes per millisecond could repeat.
+  const txId = `TX${Date.now().toString(36).toUpperCase()}${crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
 
   // `verifiedAmount` is passed only for a slip the scanner verified but the
   // ledger could not credit: the entry then carries the amount the slip proves,
@@ -3095,11 +3096,14 @@ export async function savePlayerProfile(profile: PlayerProfile, env: Env, ctx?: 
  * Apps Script answers success; it is retried twice, then logged in
  * SHEET_SYNC_FAILURES for the comparison check (`syncWithSheets`).
  */
-let sheetVersionLast = 0;
-export function sheetVersion(): number {
-  // Strictly increasing within an isolate even for two calls in the same ms.
-  sheetVersionLast = Math.max(Date.now(), sheetVersionLast + 1);
-  return sheetVersionLast;
+/**
+ * Sheet version = the ledger revision the Durable Object stamped on the record
+ * or profile when it was committed (`_rev`), so a delayed old value always
+ * carries its old version. A value with no revision gets 1: it fills an empty
+ * sheet row but never replaces anything the ledger has versioned.
+ */
+export function sheetVersionOf(v: { _rev?: unknown; rev?: unknown } | null | undefined): number {
+  return Number(v?._rev) || Number(v?.rev) || 1;
 }
 
 export async function postToSheets(env: Env, body: Record<string, unknown>, label: string): Promise<boolean> {
@@ -3142,21 +3146,21 @@ export async function postToSheets(env: Env, body: Record<string, unknown>, labe
 /** Offload a balance to the Google Sheets mirror in the background — throttled per user. */
 function syncBalanceToSheets(
   env: Env,
-  p: { lineUserId?: string; balance?: number; after?: number; displayName?: string },
+  p: { lineUserId?: string; balance?: number; after?: number; displayName?: string; rev?: number; _rev?: number },
   ctx?: ExecutionContext
 ): void {
   if (!env.GAS_FALLBACK_URL || !p.lineUserId) return;
   const lineUserId = p.lineUserId;
   const balance = p.after ?? p.balance;
-  // Version taken when the balance is read, not when the request lands.
-  const send = (bal: number | undefined, name: string | undefined, version = sheetVersion()) =>
+  // The version is the revision the balance was committed under.
+  const send = (bal: number | undefined, name: string | undefined, version: number) =>
     postToSheets(env, {
       functionName: 'adminSetPlayerBalance',
       args: [lineUserId, bal, name, true, version],
     }, `balance ${lineUserId}`);
   const runGasSync = async () => {
     if (!(await isGasSyncThrottled('SAVE', lineUserId, env))) {
-      await send(balance, p.displayName);
+      await send(balance, p.displayName, sheetVersionOf(p));
       return;
     }
     // Throttled: this change is not sent now. Dropping it left the sheet on an
@@ -3169,7 +3173,7 @@ function syncBalanceToSheets(
     if (!raw) return;
     try {
       const latest = JSON.parse(raw) as PlayerProfile;
-      await send(Number(latest.balance) || 0, latest.displayName);
+      await send(Number(latest.balance) || 0, latest.displayName, sheetVersionOf(latest as any));
     } catch (_) {}
   };
   if (ctx) {
@@ -3251,6 +3255,22 @@ export async function getTxRecord(id: string, env: Env): Promise<Transaction | n
   return raw ? JSON.parse(raw) : null;
 }
 
+/** As getTxRecordsForDays, also counting index entries whose record is missing. */
+export async function getTxRecordsForDaysChecked(days: string[], env: Env): Promise<{ records: Transaction[]; missing: number }> {
+  const lists = await state(env).multiStrict(days.map((d) => `TXDAY_${d}`));
+  const ids = [...new Set(lists.flatMap((raw) => (raw ? (JSON.parse(raw) as string[]) : [])))];
+  const records: Transaction[] = [];
+  let missing = 0;
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = await state(env).multiStrict(ids.slice(i, i + 200).map((id) => `TXREC_${id}`));
+    for (const raw of chunk) {
+      if (raw) records.push(JSON.parse(raw));
+      else missing++;
+    }
+  }
+  return { records, missing };
+}
+
 /** Every ledger entry created or paid on these Bangkok days, from the permanent records. */
 export async function getTxRecordsForDays(days: string[], env: Env): Promise<Transaction[]> {
   const lists = await state(env).multiStrict(days.map((d) => `TXDAY_${d}`));
@@ -3320,6 +3340,8 @@ export async function addTransaction(tx: Transaction, env: Env, ctx?: ExecutionC
       const updated = [tx, ...list.filter(t => t.id !== tx.id)].slice(0, 100);
       await state(env).put('TRANSACTIONS_LIST', JSON.stringify(updated));
     }
+    // The mirror sends the stored record (see below): if this write was
+    // refused because the entry is finished, the sheet gets the finished state.
     mirrorTransactionToSheets(tx, env, ctx);
   } catch (err) {
     console.error('[Worker] addTransaction error:', err);
@@ -3333,7 +3355,7 @@ export function mirrorTransactionToSheets(tx: Transaction, env: Env, ctx?: Execu
       // `mirrorTransaction` writes one row per transaction id and updates it
       // when the status changes; an older version never replaces a newer one,
       // and the row's date is the entry's own time (paid time for payouts).
-      const syncPromise = postToSheets(env, {
+      const send = (tx: Transaction) => postToSheets(env, {
         functionName: 'mirrorTransaction',
         args: [
           tx.id,
@@ -3344,10 +3366,15 @@ export function mirrorTransactionToSheets(tx: Transaction, env: Env, ctx?: Execu
           tx.slipRef || '',
           tx.status,
           tx.reviewReason || '',
-          sheetVersion(),
+          sheetVersionOf(tx as any),
           Number((tx as any).paidAt) || Number(tx.createdAt) || Date.now(),
         ],
       }, `transaction ${tx.id}`);
+      // A copy without a revision came from the caller, not the ledger: send
+      // the stored record instead, so the version is the committed one.
+      const syncPromise = (tx as any)._rev
+        ? send(tx)
+        : getTxRecord(tx.id, env).catch(() => null).then((rec) => send((rec as Transaction) || tx));
       if (ctx) ctx.waitUntil(syncPromise);
     }
   } catch (err) {

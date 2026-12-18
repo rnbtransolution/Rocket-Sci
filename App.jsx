@@ -166,11 +166,14 @@ export default function App() {
       }
 
       const json = await res.json();
-      if (res.status === 401) {
+      if (res.status === 401 && getAdminSession() === session) {
         // Session missing, expired or revoked — drop it and bounce to login.
+        // Only if it is still the session that made this request: a late 401
+        // for an old session must not log out whoever has signed in since.
         clearAdminSession();
         setAdminAuthenticated(false);
       }
+      if (getAdminSession() !== session) throw new Error('เปลี่ยนผู้ใช้แล้ว คำขอเดิมไม่มีผล');
       if (!res.ok) throw new Error(json.error || 'เกิดข้อผิดพลาด');
       return json.data;
     } catch (fetchErr) {
@@ -666,6 +669,9 @@ export default function App() {
           body: JSON.stringify({ functionName: 'getDashboardData', adminSession: session || undefined }),
         });
 
+        // Every answer below belongs to the session that asked; a late one
+        // for an earlier session (logout, another login) is ignored.
+        if (cancelled || getAdminSession() !== session) return 'unchanged';
         if (res.status === 401) {
           clearAdminSession();
           setAdminAuthenticated(false);

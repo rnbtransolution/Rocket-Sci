@@ -568,13 +568,15 @@ function executeAdminAction(functionName, args, adminKey) {
       return adminUpdatePlayerName(args[0], args[1]);
     case 'adminSetPlayerBalance': 
       invalidateDashboardCache();
-      return adminSetPlayerBalance(args[0], args[1], args[2], args[3]);
+      return adminSetPlayerBalance(args[0], args[1], args[2], args[3], args[4]);
+    case 'reconciliationSnapshot':
+      return reconciliationSnapshot();
     case 'adminDeletePlayer': 
       invalidateDashboardCache();
       return adminDeletePlayer(args[0]);
     case 'mirrorTransaction':
       invalidateDashboardCache();
-      return mirrorTransaction(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]);
+      return mirrorTransaction(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9]);
     case 'saveOpenBet': 
       invalidateDashboardCache();
       return saveOpenBet(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9]);
@@ -2883,6 +2885,26 @@ function safeFormatDate(val, format) {
     }
   }
   return '';
+}
+
+/**
+ * For the Worker's sheet check only (POST with the admin key, never a URL
+ * parameter): every player row's ids and balance, read straight from the
+ * sheet with no cache and no redaction. `verified: true` tells the Worker this
+ * is a real read, so an empty list means an empty sheet.
+ */
+function reconciliationSnapshot() {
+  var sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName('Players');
+  if (!sheet) return { success: false, error: 'Players sheet not found' };
+  var data = sheet.getDataRange().getValues();
+  var players = [];
+  for (var i = 1; i < data.length; i++) {
+    var id = (data[i][0] || '').toString().trim();
+    var line = (data[i][7] || '').toString().trim();
+    if (!id && !line) continue;
+    players.push({ id: id, lineUserId: line, balance: Number(data[i][2]) || 0 });
+  }
+  return { success: true, verified: true, count: players.length, players: players };
 }
 
 /**

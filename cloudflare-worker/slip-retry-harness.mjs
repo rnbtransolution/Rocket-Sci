@@ -333,6 +333,27 @@ try {
     const t10 = await txOf(m10);
     const viaOld = await rpc('adminApproveTransaction', [t10.id, 100, 'SOLO-888-abc']);
     check('a typed variant of an old (pre-change) credited reference is refused', viaOld?.success === false && (await balanceOf(U10)) === 0, JSON.stringify(viaOld));
+
+    // R4-3: an alias already stored (expired, or shorter-lived) must not hide a live collision.
+    const day = 86400_000, nowMs = Date.now();
+    await stub.writeMany([['CLAIM_SLIP:ab-c999', '{}'], ['CLAIM_SLIP:ABC999', '{}']], nowMs + 50 * day);
+    await stub.writeMany([['CLAIM_SLIP_ALIAS:ABC999', JSON.stringify({ refCode: 'ab-c999' })]], nowMs - 1000); // expired
+    await stub.writeMany([['CLAIM_SLIP:LONG777XY', '{}']], nowMs + 300 * day);
+    await stub.writeMany([['CLAIM_SLIP_ALIAS:LONG777XY', JSON.stringify({ refCode: 'LONG777XY' })]], nowMs + 5 * day); // shorter
+    await stub.writeMany([['CLAIM_SLIP:FOREVER55', '{}']]); // never expires
+    await stub.writeMany([['CLAIM_SLIP_ALIAS:FOREVER55', JSON.stringify({ refCode: 'FOREVER55' })]], nowMs + 5 * day);
+    await stub.writeMany([['CLAIM_SLIP:LIVE-1234Q', '{}']], nowMs + 50 * day);
+    await stub.writeMany([['CLAIM_SLIP_ALIAS:LIVE1234Q', JSON.stringify({ refCode: 'live1234q' })]], nowMs + 50 * day); // live alias, other spelling
+    await stub.backfillLedgerIndexes(true);
+    const expOf = async (k) => stub.expiryOf(k);
+    const [a1, a2, a3, a4, rep2] = (await stub.multi(['CLAIM_SLIP_ALIAS:ABC999', 'CLAIM_SLIP_ALIAS:LONG777XY', 'CLAIM_SLIP_ALIAS:FOREVER55', 'CLAIM_SLIP_ALIAS:LIVE1234Q', 'SLIP_ALIAS_BACKFILL_REPORT'])).map((v) => (v ? JSON.parse(v) : null));
+    check('expired alias + two live spellings → replaced by a quarantine', a1?.quarantined === true && a1.refs.length === 2, JSON.stringify(a1));
+    check('  and reported', (rep2?.collisions || []).some((c) => c.alias === 'ABC999'), JSON.stringify(rep2?.collisions));
+    check('shorter existing alias is extended to the source\'s expiry', a2 && (await expOf('CLAIM_SLIP_ALIAS:LONG777XY')) >= nowMs + 299 * day, String(await expOf('CLAIM_SLIP_ALIAS:LONG777XY')));
+    check('never-expiring source keeps a never-expiring alias', a3 && (await expOf('CLAIM_SLIP_ALIAS:FOREVER55')) === 0, String(await expOf('CLAIM_SLIP_ALIAS:FOREVER55')));
+    check('a live alias naming another spelling is merged into a quarantine', a4?.quarantined === true && a4.refs.includes('live1234q') && a4.refs.includes('LIVE-1234Q'), JSON.stringify(a4));
+    const again = await stub.backfillLedgerIndexes(true);
+    check('a second run changes nothing', again.aliases === 0, JSON.stringify(again));
   }
 } catch (err) {
   fail++;
