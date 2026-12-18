@@ -123,5 +123,16 @@ console.log('\nJOINED TAKE — "5937100" = #5937 for 100');
   check('spaced "5937 100" rule is untouched', /const orderAndAmountRegex = \/\^\(\?:\(ต\|ติด\|รับ\|เค\|ดีล\)\\s\*\)\?#\?\(\\d\{4,6\}\)\\s\+\(\\d\+\)/.test(qh));
 }
 
+// ── Void card ───────────────────────────────────────────────────────────────
+console.log('\nVOID CARD — names the rocket');
+{
+  const card = fx.generateVoidRoundFlex('บั้งไฟเพชรมงคล');
+  check('the void card title is the rocket name', JSON.stringify(card.contents).includes('"text":"บั้งไฟเพชรมงคล"'));
+  check('  and so is the chat preview', card.altText.includes('บั้งไฟเพชรมงคล'), card.altText);
+  const voidAt = idx.indexOf("functionName === 'adminBroadcastVoidRound'");
+  const handler = idx.slice(voidAt, idx.indexOf('voidAllRoundOrders(', voidAt));
+  check('voiding the current rocket passes its name to the card', /generateVoidRoundFlex\(round\.name/.test(handler));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
