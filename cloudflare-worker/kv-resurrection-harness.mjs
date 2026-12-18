@@ -93,7 +93,7 @@ console.log('[1] Adjust a balance, Factory Reset, KV still stale');
   await kvC.put(`RAW_LINE_${ITT.shortId}`, ITT.lineUserId);
   await kvC.put('PLAYERS_LIST', JSON.stringify([prof(ITT, 0)]));
   await rpc('adminSetDangerPin', [PIN]);
-  await rpc('adminSetPlayerBalance', [ITT.shortId, 1000, ITT.name]);
+  await rpc('adminSetPlayerBalance', [ITT.shortId, 1000, ITT.name, Number(((await rpc('getDashboardData', [])).players || []).find((p) => p.shortId === ITT.shortId)?.balance) || 0]);
   let dash = await rpc('getDashboardData', ['full']);
   check('before reset: ITT holds 1,000 with its ADMIN_ADJUST entry',
     dash?.players?.[0]?.balance === 1000 && dash?.transactions?.some((t) => t.slipRef === 'ADMIN_ADJUST'));

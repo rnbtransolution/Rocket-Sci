@@ -140,7 +140,8 @@ async function scenario(label, { inFlight }) {
   // The DO never reads KV back after its first boot, so the missing player is
   // created the way an admin would: through the console.
   await kvC.put(`RAW_LINE_${GHOST.shortId}`, GHOST.lineUserId);
-  const fix = await rpc('adminSetPlayerBalance', [GHOST.lineUserId, 1000 - STAKE, GHOST.name]);
+  const ghostNow = Number(((await rpc('getDashboardData', [])).players || []).find((p) => p.lineUserId === GHOST.lineUserId)?.balance) || 0;
+  const fix = await rpc('adminSetPlayerBalance', [GHOST.lineUserId, 1000 - STAKE, GHOST.name, ghostNow]);
   check('missing player created via the console', fix?.success === true, JSON.stringify(fix));
   // ── a retry on a different flight time (or range) is refused ──
   const p1Before = Number(((await rpc('getDashboardData', [])).players || []).find((x) => x.shortId === P1.shortId)?.balance);

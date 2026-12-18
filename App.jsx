@@ -37,12 +37,17 @@ import {
 import { CorrectionPanel, PayoutPanel } from './MoneyPanels.jsx';
 import ChatPanel from './ChatPanel.jsx';
 import SlipReviewModal from './SlipReviewModal.jsx';
+import { storedBankRef } from './slipRefs.js';
 
 // Money leaving a player: the daily payout (PO… ids, slipRef ADMIN_PAYOUT,
 // type 'withdraw') and the old WD… withdrawal requests.
+// A row's own type decides. The old guesses (an id, reference or note that
+// happens to contain "WD"/"withdraw") only apply to legacy rows with no type,
+// because a deposit whose slip reference contained "WD" was shown as money out.
 const isWithdrawalTx = (tx) => {
   if (!tx) return false;
-  if (tx.type === 'withdraw' || tx.slipRef === 'ADMIN_PAYOUT') return true;
+  if (tx.slipRef === 'ADMIN_PAYOUT' || tx.type === 'withdraw') return true;
+  if (tx.type) return false;
   const id = String(tx.id || '');
   if (id.startsWith('WD')) return true;
   if (tx.slipRef && tx.slipRef.toString().toUpperCase().includes('WD')) return true;
@@ -51,79 +56,15 @@ const isWithdrawalTx = (tx) => {
 
 const INITIAL_PLAYERS = [];
 
-// Presets for the Slip Upload Simulator
-const SLIP_PRESETS = [
-  {
-    id: 'preset_valid_100',
-    name: 'KBANK 100 THB (Match)',
-    bankLogo: '',
-    bankName: 'ธนาคารกสิกรไทย (KBANK)',
-    gradient: 'from-emerald-50 to-emerald-100 border-emerald-200 text-emerald-950',
-    amount: 100,
-    actualAmount: 100,
-    refCode: 'KBNK202606048827',
-    senderName: 'คุณ (You)',
-    isValidQR: true,
-    isDuplicate: false,
-    description: 'ยอดโอนตรงตามสั่ง 100 บาท ระบบอนุมัติออโต้ทันที 1:1'
-  },
-  {
-    id: 'preset_valid_500',
-    name: 'SCB 500 THB (Match)',
-    bankLogo: '',
-    bankName: 'ธนาคารไทยพาณิชย์ (SCB)',
-    gradient: 'from-purple-50 to-purple-100 border-purple-200 text-purple-950',
-    amount: 500,
-    actualAmount: 500,
-    refCode: 'SCB202606045491',
-    senderName: 'คุณ (You)',
-    isValidQR: true,
-    isDuplicate: false,
-    description: 'ยอดโอนตรงตามสั่ง 500 บาท ระบบอนุมัติออโต้ทันที 1:1'
-  },
-  {
-    id: 'preset_mismatch',
-    name: 'BBL 100 THB (Mismatch)',
-    bankLogo: '',
-    bankName: 'ธนาคารกรุงเทพ (BBL)',
-    gradient: 'from-blue-50 to-blue-100 border-blue-200 text-blue-950',
-    amount: 500,
-    actualAmount: 100,
-    refCode: 'BBL202606044820',
-    senderName: 'คุณ (You)',
-    isValidQR: true,
-    isDuplicate: false,
-    description: 'สั่งเติม 500 บาท แต่โอนจริง 100 บาท ระบบจะส่งแอดมินตรวจ'
-  },
-  {
-    id: 'preset_duplicate',
-    name: 'KBANK 100 THB (Duplicate)',
-    bankLogo: '',
-    bankName: 'ธนาคารกสิกรไทย (KBANK)',
-    gradient: 'from-emerald-50 to-emerald-100 border-emerald-200 text-emerald-950',
-    amount: 100,
-    actualAmount: 100,
-    refCode: 'KBNK202606048827',
-    senderName: 'คุณ (You)',
-    isValidQR: true,
-    isDuplicate: true,
-    description: 'สลิปนี้เคยส่งอนุมัติไปแล้ว ระบบเช็ค Ref ซ้ำจะส่งให้แอดมินทันที'
-  },
-  {
-    id: 'preset_no_qr',
-    name: 'KTB 200 THB (No QR)',
-    bankLogo: '',
-    bankName: 'ธนาคารกรุงไทย (KTB)',
-    gradient: 'from-sky-50 to-sky-100 border-sky-200 text-sky-950',
-    amount: 200,
-    actualAmount: 200,
-    refCode: 'KTB202606040000',
-    senderName: 'คุณ (You)',
-    isValidQR: false,
-    isDuplicate: false,
-    description: 'รูปพัง / ไม่มี QR Code สแกนล้มเหลว ส่งเรื่องให้แอดมินมือ'
-  }
-];
+// Clears the private lists from memory on logout or session expiry. Set by the
+// console component once its state exists.
+let wipeHandler = null;
+const setWipePrivateState = (fn) => { wipeHandler = fn; };
+const wipePrivateState = () => { if (wipeHandler) wipeHandler(); };
+
+// Toast ids: a plain counter outside the component.
+let toastCounter = 0;
+const nextToastId = () => { toastCounter += 1; return toastCounter; };
 
 // Admin credentials are NEVER read from the frontend environment.
 //
@@ -195,6 +136,12 @@ export default function App() {
     sessionStorage.removeItem('rocket_admin_auth');
     sessionStorage.removeItem('rocket_admin_role');
     sessionStorage.removeItem('rocket_admin_user');
+    // Private dashboard data (players, money, chats) is no longer cached on
+    // disk; remove the copy older versions left behind.
+    try { localStorage.removeItem('rocket_sci_dashboard_cache'); } catch { /* ignore */ }
+    // Logout, expiry or a revoked session all end here: drop the private
+    // lists from memory too (registered once the state exists below).
+    wipePrivateState();
   };
 
   const runBackendFunction = async (functionName, args = []) => {
@@ -219,11 +166,14 @@ export default function App() {
       }
 
       const json = await res.json();
-      if (res.status === 401) {
+      if (res.status === 401 && getAdminSession() === session) {
         // Session missing, expired or revoked — drop it and bounce to login.
+        // Only if it is still the session that made this request: a late 401
+        // for an old session must not log out whoever has signed in since.
         clearAdminSession();
         setAdminAuthenticated(false);
       }
+      if (getAdminSession() !== session) throw new Error('เปลี่ยนผู้ใช้แล้ว คำขอเดิมไม่มีผล');
       if (!res.ok) throw new Error(json.error || 'เกิดข้อผิดพลาด');
       return json.data;
     } catch (fetchErr) {
@@ -318,14 +268,14 @@ export default function App() {
     addToast('ออกจากระบบแล้ว', 'info');
   };
 
+  // The dashboard used to be cached in localStorage, which left players,
+  // balances and chats on a shared computer after logout. It now lives in
+  // memory only; any old copy is deleted on load.
   const getInitialCache = () => {
     try {
-      if (typeof window !== 'undefined') {
-        const cached = localStorage.getItem('rocket_sci_dashboard_cache');
-        if (cached) return JSON.parse(cached);
-      }
+      if (typeof window !== 'undefined') localStorage.removeItem('rocket_sci_dashboard_cache');
     } catch {
-      // ignore invalid cache
+      // ignore
     }
     return null;
   };
@@ -389,11 +339,18 @@ export default function App() {
   };
 
   const initialCache = getInitialCache();
-  const lastDashboardCacheRef = useRef('');
 
   const [players, setPlayers] = useState(() => deduplicatePlayersList(initialCache?.players || INITIAL_PLAYERS));
   const [transactions, setTransactions] = useState(initialCache?.transactions || []);
   const [bets, setBets] = useState(initialCache?.bets || []);
+  const [storageWarning, setStorageWarning] = useState(null);
+  useEffect(() => {
+    setWipePrivateState(() => {
+      setPlayers(INITIAL_PLAYERS);
+      setTransactions([]);
+      setBets([]);
+    });
+  });
   
   const [flights, setFlights] = useState([]);
   
@@ -536,7 +493,8 @@ export default function App() {
 
   // Player full-edit modal (rename + balance + delete)
   const [playerEditModal, setPlayerEditModal] = useState(null); // { player }
-  const [playerEditForm, setPlayerEditForm] = useState({ name: '', balance: 0 });
+  // balance is kept as the typed text: an empty field must not become 0.
+  const [playerEditForm, setPlayerEditForm] = useState({ name: '', balance: '' });
   const [playerEditSaving, setPlayerEditSaving] = useState(false);
 
   // Create player modal
@@ -645,11 +603,15 @@ export default function App() {
 
     const applyData = (data) => {
       if (!data) return;
+      // A poll that was in flight when the admin logged out must not refill
+      // the screen with private data.
+      if (!playerUserId && !getAdminSession()) return;
       if (Array.isArray(data.players)) setPlayers(deduplicatePlayersList(data.players));
       if (Array.isArray(data.transactions)) setTransactions(data.transactions);
       if (Array.isArray(data.bets)) setBets(data.bets);
       if (Array.isArray(data.flights)) setFlights(data.flights);
       if (Array.isArray(data.inFlightRounds)) setInFlightRounds(data.inFlightRounds);
+      if (data.storageWarning !== undefined) setStorageWarning(data.storageWarning || null);
       if (data.roundStatus) setRoundStatus(data.roundStatus);
       if (data.activeGroupId !== undefined) setActiveGroupId(data.activeGroupId);
       setPendingGroups(data.pendingGroups || []);
@@ -685,17 +647,6 @@ export default function App() {
         }
         if (data.activeRound.isChotoy !== undefined) setQuoteIsChotoy(Boolean(data.activeRound.isChotoy));
       }
-      try {
-        if (typeof window !== 'undefined') {
-          const serialized = JSON.stringify(data);
-          if (serialized !== lastDashboardCacheRef.current) {
-            lastDashboardCacheRef.current = serialized;
-            localStorage.setItem('rocket_sci_dashboard_cache', serialized);
-          }
-        }
-      } catch {
-        // ignore cache write errors
-      }
     };
 
     // ── Live Cloudflare Worker: sub-second adaptive polling (< 600ms) with zero-stacking ──
@@ -720,6 +671,9 @@ export default function App() {
           body: JSON.stringify({ functionName: 'getDashboardData', adminSession: session || undefined }),
         });
 
+        // Every answer below belongs to the session that asked; a late one
+        // for an earlier session (logout, another login) is ignored.
+        if (cancelled || getAdminSession() !== session) return 'unchanged';
         if (res.status === 401) {
           clearAdminSession();
           setAdminAuthenticated(false);
@@ -755,6 +709,9 @@ export default function App() {
           if (etag) lastEtagRef = etag;
           const json = await res.json();
           const payload = json?.data || json?.result || json;
+          // Asked under one session, answered after logout or another login:
+          // drop it rather than show one account's data to the next.
+          if (cancelled || getAdminSession() !== session) return 'unchanged';
           if (payload && (payload.players || payload.activeRound || payload.bets)) {
             applyData(payload);
             return 'changed';
@@ -827,7 +784,7 @@ export default function App() {
   // errors stay until clicked so they can be read. At most 3 are shown.
   const TOAST_DURATION = { success: 4000, info: 4000, warning: 6000 };
   const addToast = (msg, type = 'info', duration = TOAST_DURATION[type] ?? 0) => {
-    const id = Date.now() + Math.random();
+    const id = nextToastId();
     setToasts(prev => [...prev, { id, msg, type }].slice(-3));
     if (duration > 0) {
       setTimeout(() => {
@@ -927,20 +884,34 @@ export default function App() {
 
     setSettlementResult(null);
 
-    let resetLoadingToastId = null;
+    let resetLoadingToastId;
     try {
       resetLoadingToastId = addToast('กำลังล้างระเบียนข้อมูลระบบ (Factory Reset)...', 'info');
       const data = await runBackendFunction('resetGoogleSheetsDatabase', [pin]);
       removeToast(resetLoadingToastId);
-      if (data) {
-        if (data.players) setPlayers(deduplicatePlayersList(data.players));
-        if (data.transactions) setTransactions(data.transactions);
-        if (data.bets) setBets(data.bets);
-      } else {
-        setPlayers(INITIAL_PLAYERS);
-        setTransactions([]);
-        setBets([]);
+      // Only an explicit success counts. A refusal (open entries, a reset
+      // already running) or a partial reset is shown as such, and the screen
+      // is reloaded from the server instead of being cleared.
+      if (!data || data.success !== true) {
+        const open = Array.isArray(data?.openEntries) ? data.openEntries : [];
+        await ask({
+          title: data?.incomplete ? 'ล้างระบบไม่ครบ' : 'ยังล้างระบบไม่ได้',
+          tone: 'danger',
+          body: data?.error || 'ระบบไม่ได้ยืนยันว่าล้างสำเร็จ',
+          items: [
+            ...open.slice(0, 10).map((t) => `${t.playerName || t.id} · ${t.status === 'escalated' || t.status === 'pending' ? 'ฝากรอตรวจ' : t.status === 'sending' ? 'กำลังโอน' : 'รอโอน'} · ${Number(t.amount || 0).toLocaleString()}`),
+            ...(open.length > 10 ? [`และอีก ${open.length - 10} รายการ`] : []),
+            ...(data?.remaining ? Object.entries(data.remaining).map(([k, n]) => `เหลือ ${k} ${n}`) : []),
+            ...(data?.incomplete ? ['เงินยังถูกพักไว้ทั้งระบบ กดล้างระบบอีกครั้งเพื่อทำต่อจนครบ'] : []),
+          ],
+          confirmLabel: 'รับทราบ',
+        });
+        await forceSyncFreshData();
+        return;
       }
+      if (data.players) setPlayers(deduplicatePlayersList(data.players));
+      if (data.transactions) setTransactions(data.transactions);
+      if (data.bets) setBets(data.bets);
       setInFlightRounds([]);
       try {
         if (typeof window !== 'undefined') {
@@ -949,7 +920,9 @@ export default function App() {
       } catch {
         // ignore cache removal error
       }
-      addToast('ล้างระเบียนข้อมูลระบบ (Factory Reset) สำเร็จแล้ว', 'success');
+      addToast(data.message || 'ล้างระเบียนข้อมูลระบบ (Factory Reset) สำเร็จแล้ว', 'success');
+      // Entries parked during the reset are in the new period: load them.
+      if (data.restoredDuringReset) await forceSyncFreshData();
     } catch (err) {
       console.error("Failed to reset database:", err);
       addToast('เกิดข้อผิดพลาดในการล้างระเบียนระบบ: ' + (err.message || err), 'error');
@@ -958,12 +931,14 @@ export default function App() {
 
   const forceSyncFreshData = async () => {
     const loadingToastId = addToast('กำลังดึงข้อมูลล่าสุดจากฐานข้อมูล...', 'info');
+    const sessionAtStart = getAdminSession();
     try {
       if (typeof window !== 'undefined') {
         localStorage.removeItem('rocket_sci_dashboard_cache');
       }
       const d = await runBackendFunction('getDashboardData', []);
       removeToast(loadingToastId);
+      if (d && getAdminSession() !== sessionAtStart) return;
       if (d) {
         if (Array.isArray(d.players)) setPlayers(deduplicatePlayersList(d.players));
         if (Array.isArray(d.transactions)) setTransactions(d.transactions);
@@ -973,9 +948,6 @@ export default function App() {
         if (d.activeRound) setActiveRoundObj(d.activeRound);
         if (d.activeGroupId !== undefined) setActiveGroupId(d.activeGroupId);
         if (d.lineGroups) setLineGroups(d.lineGroups);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('rocket_sci_dashboard_cache', JSON.stringify(d));
-        }
         addToast('ดึงข้อมูลสดสำเร็จ', 'success');
       }
     } catch (e) {
@@ -1166,7 +1138,7 @@ export default function App() {
   };
 
   // Admin Manual Slip Reviews
-  const handleAdminApproveReview = (txId, typedAmount) => {
+  const handleAdminApproveReview = (txId, typedAmount, typedRef) => {
     const targetTx = transactions.find(t => t.id === txId);
     if (!targetTx || targetTx.status !== 'escalated') {
       addToast('รายการนี้ถูกดำเนินการไปแล้วหรือไม่อยู่ในสถานะรอตรวจสอบ', 'warning');
@@ -1177,7 +1149,9 @@ export default function App() {
     const approvedAmount = hasTyped ? typedAmount : (Number(targetTx.requestedAmount) || 0);
     // A deposit with no amount on record cannot be approved blind: open the
     // slip so the admin can rescan it or type the amount they checked.
-    if (!isWd && !(approvedAmount > 0)) {
+    // A deposit with no bank reference on record (unreadable slip) or one
+    // flagged as an already-credited slip also opens the slip first.
+    if (!isWd && (!(approvedAmount > 0) || targetTx.slipDuplicate === true || (!storedBankRef(targetTx) && !typedRef))) {
       setTxDetailModal(targetTx);
       return;
     }
@@ -1190,7 +1164,7 @@ export default function App() {
     addToast(txId.startsWith('WD') ? `แอดมินอนุมัติคำขอถอนเงินยอด ${targetTx.requestedAmount} THB โอนเงินแล้วเรียบร้อย (ส่งข้อความ LINE บอกผู้เล่นแล้ว)` : `แอดมินอนุมัติเครดิตเติมเงินยอด ${approvedAmount} THB แมนนวลเรียบร้อย (ส่งข้อความ LINE บอกผู้เล่นแล้ว)`, 'success');
 
     // Run backend via Cloudflare Worker Edge API
-    runBackendFunction('adminApproveTransaction', hasTyped ? [txId, typedAmount] : [txId])
+    runBackendFunction('adminApproveTransaction', [txId, hasTyped ? typedAmount : null, typedRef || null])
       .then((res) => {
         if (res && res.success === false) throw new Error(res.error || 'อนุมัติไม่สำเร็จ');
         if (typeof window !== 'undefined' && typeof window.forceSyncFreshData === 'function') {
@@ -1982,6 +1956,9 @@ export default function App() {
 
         {/* Main Sandbox Grid (Standardized to corporate light 100% width column) */}
         <main className="w-full space-y-5">
+          {storageWarning && (
+            <p role="alert" className="rounded-lg border border-[#E7B4AE] bg-[#FBEAE8] px-4 py-2.5 text-sm font-medium text-[#B42318]">{storageWarning}</p>
+          )}
           {/* What to do next for the current rocket */}
           {activeNav?.section === 'รอบแข่ง' && (
             <section aria-label="ขั้นตอนของรอบนี้" className="bg-white border border-[#D9DDE2] rounded-lg overflow-hidden">
@@ -3093,6 +3070,7 @@ export default function App() {
                                 {tx.status === 'success' && <span className="badge-success px-2 py-0.5 rounded-lg text-[12px] font-bold">อนุมัติแล้ว</span>}
                                 {tx.status === 'escalated' && <span className="badge-warning px-2 py-0.5 rounded-lg text-[12px] font-bold">รออนุมัติ</span>}
                                 {tx.status === 'rejected' && <span className="badge-high px-2 py-0.5 rounded-lg text-[12px] font-bold">✕ ปฏิเสธ</span>}
+                                {tx.status === 'reserved' && <span className="badge-warning px-2 py-0.5 rounded-lg text-[12px] font-bold">จองยอด รอโอน</span>}
                               </td>
 
                               <td className="py-2.5 px-3 max-w-[220px]">
@@ -3142,7 +3120,7 @@ export default function App() {
 
           {/* TAB 5: PLAYERS CREDIT */}
           {adminTab === 'payout' && (
-            <PayoutPanel run={runBackendFunction} ask={ask} addToast={addToast} ui={ui} onDone={forceSyncFreshData} />
+            <PayoutPanel run={runBackendFunction} ask={ask} addToast={addToast} ui={ui} onDone={forceSyncFreshData} isSuper={adminRole === 'superadmin'} />
           )}
 
           {adminTab === 'chat' && (
@@ -3252,7 +3230,7 @@ export default function App() {
                                 title="แก้ไขชื่อ / เครดิต"
                                 onClick={() => {
                                   setPlayerEditModal({ player: p });
-                                  setPlayerEditForm({ name: p.name, balance: p.balance });
+                                  setPlayerEditForm({ name: p.name, balance: String(p.balance) });
                                 }}
                                 className="px-2.5 py-1.5 bg-[#EEF2FB] border border-[#C7D3F1] text-[#1E4DB7] text-[12px] font-bold rounded-lg hover:bg-[#E3EAFB] transition-all"
                               >
@@ -3987,45 +3965,69 @@ export default function App() {
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-[#3B424C] block">ยอดเครดิต</label>
                     <div className="flex items-center gap-2">
-                      <button onClick={() => setPlayerEditForm(f => ({ ...f, balance: Math.max(0, f.balance - 100) }))} className="w-9 h-9 rounded-lg border border-[#D9DDE2] bg-[#F7F8F9] hover:bg-[#EEF0F2] font-bold text-[#3B424C] text-lg flex items-center justify-center transition-all">−</button>
+                      <button onClick={() => setPlayerEditForm(f => ({ ...f, balance: String(Math.max(0, (Number(f.balance) || 0) - 100)) }))} className="w-9 h-9 rounded-lg border border-[#D9DDE2] bg-[#F7F8F9] hover:bg-[#EEF0F2] font-bold text-[#3B424C] text-lg flex items-center justify-center transition-all">−</button>
                       <input
                         type="number"
                         min="0"
                         value={playerEditForm.balance}
-                        onChange={e => setPlayerEditForm(f => ({ ...f, balance: Math.max(0, Number(e.target.value)) }))}
+                        onChange={e => setPlayerEditForm(f => ({ ...f, balance: e.target.value }))}
                         className="flex-1 px-3 py-2 border border-[#D9DDE2] rounded-lg text-sm font-mono text-center focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
                       />
-                      <button onClick={() => setPlayerEditForm(f => ({ ...f, balance: f.balance + 100 }))} className="w-9 h-9 rounded-lg border border-[#D9DDE2] bg-[#F7F8F9] hover:bg-[#EEF0F2] font-bold text-[#3B424C] text-lg flex items-center justify-center transition-all">＋</button>
+                      <button onClick={() => setPlayerEditForm(f => ({ ...f, balance: String((Number(f.balance) || 0) + 100) }))} className="w-9 h-9 rounded-lg border border-[#D9DDE2] bg-[#F7F8F9] hover:bg-[#EEF0F2] font-bold text-[#3B424C] text-lg flex items-center justify-center transition-all">＋</button>
                     </div>
-                    <p className="text-[12px] text-[#8A929D]">ยอดปัจจุบัน: <strong>{playerEditModal.player.balance.toLocaleString()} pt</strong> → ยอดใหม่: <strong className="text-[#1E4DB7]">{playerEditForm.balance.toLocaleString()} pt</strong></p>
+                    <p className="text-[12px] text-[#8A929D]">ยอดปัจจุบัน: <strong>{playerEditModal.player.balance.toLocaleString()} pt</strong> → ยอดใหม่: <strong className="text-[#1E4DB7]">{playerEditForm.balance.trim() === '' ? '—' : `${Number(playerEditForm.balance).toLocaleString()} pt`}</strong></p>
                   </div>
                 </div>
                 <div className="px-6 pb-5 flex gap-3">
                   <button onClick={() => setPlayerEditModal(null)} className="flex-1 px-4 py-2.5 border border-[#D9DDE2] text-[#3B424C] text-sm font-bold rounded-lg hover:bg-[#F7F8F9] transition-all">ยกเลิก</button>
                   <button
-                    disabled={playerEditSaving || !playerEditForm.name.trim()}
+                    disabled={playerEditSaving || !playerEditForm.name.trim() || playerEditForm.balance.trim() === '' || !(Number(playerEditForm.balance) >= 0)}
                     onClick={async () => {
-                      setPlayerEditSaving(true);
                       const p = playerEditModal.player;
+                      const newBalance = Number(playerEditForm.balance);
                       const nameChanged = playerEditForm.name.trim() !== p.name;
-                      const balChanged = playerEditForm.balance !== p.balance;
+                      const balChanged = newBalance !== p.balance;
+                      // Setting a positive balance to 0 wipes the player's credit: say so first.
+                      if (balChanged && newBalance === 0 && p.balance > 0) {
+                        const sure = await ask({
+                          title: `ล้างเครดิตของ ${p.name} เป็น 0?`,
+                          tone: 'danger',
+                          items: [`ยอดปัจจุบัน ${p.balance.toLocaleString()} pt จะหายทั้งหมด`, 'ระบบบันทึกการปรับยอดไว้ในประวัติ'],
+                          typeToConfirm: 'ล้างเครดิต',
+                          confirmLabel: 'ตั้งยอดเป็น 0',
+                        });
+                        if (!sure) return;
+                      }
+                      setPlayerEditSaving(true);
+                      let nameSaved = false;
                       try {
                         let lastData = null;
-                        if (nameChanged) lastData = await runBackendFunction('adminUpdatePlayerName', [p.id, playerEditForm.name.trim()]);
+                        if (nameChanged) {
+                          lastData = await runBackendFunction('adminUpdatePlayerName', [p.id, playerEditForm.name.trim()]);
+                          if (lastData && lastData.success === false) throw new Error(lastData.error || 'บันทึกชื่อไม่สำเร็จ');
+                          nameSaved = true;
+                        }
                         if (balChanged) {
-                          lastData = await runBackendFunction('adminSetPlayerBalance', [p.id, playerEditForm.balance, playerEditForm.name.trim()]);
+                          // p.balance = what the admin saw; the server refuses if it moved since.
+                          lastData = await runBackendFunction('adminSetPlayerBalance', [p.id, newBalance, playerEditForm.name.trim(), p.balance]);
+                          if (lastData && lastData.success === false) {
+                            throw new Error(nameSaved
+                              ? `บันทึกชื่อแล้ว แต่ยอดเครดิตยังไม่เปลี่ยน: ${lastData.error || 'ปรับยอดไม่สำเร็จ'}`
+                              : (lastData.error || 'ปรับยอดไม่สำเร็จ'));
+                          }
                         }
                         if (!nameChanged && !balChanged) lastData = await runBackendFunction('getDashboardData', []);
                         
-                        setPlayers(prev => deduplicatePlayersList(prev.map(pl => pl.id === p.id ? { ...pl, name: playerEditForm.name.trim(), balance: playerEditForm.balance } : pl)));
+                        setPlayers(prev => deduplicatePlayersList(prev.map(pl => pl.id === p.id ? { ...pl, name: playerEditForm.name.trim(), balance: newBalance } : pl)));
                         if (lastData && lastData.players) setPlayers(deduplicatePlayersList(lastData.players));
                         if (lastData && lastData.transactions) setTransactions(lastData.transactions);
                         setPlayerEditSaving(false);
                         setPlayerEditModal(null);
-                        addToast(balChanged ? `ปรับเครดิต ${playerEditForm.name} เป็น ${playerEditForm.balance.toLocaleString()} pt (ส่ง DM เรียบร้อย)` : `อัปเดตข้อมูล ${p.name} สำเร็จ`, 'success');
+                        addToast(balChanged ? `ปรับเครดิต ${playerEditForm.name} เป็น ${newBalance.toLocaleString()} pt (ส่ง DM เรียบร้อย)` : `อัปเดตข้อมูล ${p.name} สำเร็จ`, 'success');
                       } catch (err) {
                         setPlayerEditSaving(false);
                         addToast('' + (err.message || err), 'error');
+                        if (nameSaved && typeof window !== 'undefined' && typeof window.forceSyncFreshData === 'function') window.forceSyncFreshData();
                       }
                     }}
                     className="flex-1 px-4 py-2.5 bg-[#1E4DB7] hover:bg-[#1E4DB7] disabled:opacity-40 text-white text-sm font-bold rounded-lg transition-all"
@@ -4283,7 +4285,7 @@ export default function App() {
               tx={txDetailModal}
               run={runBackendFunction}
               onClose={() => setTxDetailModal(null)}
-              onApprove={(id, amount) => { handleAdminApproveReview(id, amount); setTxDetailModal(null); }}
+              onApprove={(id, amount, ref) => { handleAdminApproveReview(id, amount, ref); setTxDetailModal(null); }}
               onReject={(id, reason) => { handleAdminRejectReview(id, reason); setTxDetailModal(null); }}
               onRescanned={(res) => {
                 setTxDetailModal(null);
@@ -4496,7 +4498,8 @@ function PlayerDashboard({ player, transactions, bets, playerUserId, players }) 
                           }`}>
                             {t.status === 'success' ? 'สแกนผ่าน' :
                              t.status === 'escalated' ? 'รอรีวิวมือ' :
-                             t.status === 'rejected' ? 'ปฏิเสธ' : t.status}
+                             t.status === 'rejected' ? 'ปฏิเสธ' :
+                             t.status === 'reserved' ? 'จองยอด รอโอน' : t.status}
                           </span>
                         </div>
                       </div>

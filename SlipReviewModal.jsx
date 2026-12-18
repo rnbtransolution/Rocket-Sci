@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { slipMessageId, storedBankRef } from './slipRefs.js';
 
 /**
  * Pending deposit / withdrawal detail.
@@ -9,16 +10,17 @@ import { useState, useEffect } from 'react';
  * There is no drawn "sample slip" here on purpose: the admin must only ever
  * see what the player sent.
  *
- * Props: tx, run (runBackendFunction), onClose, onApprove(txId, amount|undefined),
- * onReject(txId, reason), onRescanned(result).
+ * Props: tx, run (runBackendFunction), onClose,
+ * onApprove(txId, amount|undefined, bankRef|undefined), onReject(txId, reason),
+ * onRescanned(result).
+ *
+ * Every deposit approval locks the slip's bank reference so one transfer is
+ * credited once. A slip the scanner could not read has no reference on
+ * record, so the admin types the one printed on the slip. A slip whose
+ * reference was already credited (slipDuplicate) can only be rejected.
  */
 
 const fmt = (n) => Number(n || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-function slipMessageId(tx) {
-  if (tx.messageId) return String(tx.messageId);
-  return /^\d{10,25}$/.test(String(tx.slipRef || '')) ? String(tx.slipRef) : '';
-}
 
 export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject, onRescanned }) {
   const isWithdrawal = tx.id.startsWith('WD') || tx.type === 'withdraw';
@@ -26,10 +28,13 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
   const stored = Number(tx.requestedAmount) || 0;
   const verified = tx.slipVerified === true && stored > 0;
   const pending = tx.status === 'escalated';
+  const duplicate = !isWithdrawal && tx.slipDuplicate === true;
+  const needsRef = !isWithdrawal && !storedBankRef(tx);
 
   const [img, setImg] = useState(null);
   const [imgErr, setImgErr] = useState('');
   const [amount, setAmount] = useState(stored > 0 ? String(stored) : '');
+  const [bankRef, setBankRef] = useState('');
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState(null);
 
@@ -47,7 +52,9 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
   }, [messageId]);
 
   const typed = Number(amount);
-  const amountOk = isWithdrawal || verified || (Number.isFinite(typed) && typed > 0);
+  const cleanRef = bankRef.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const refOk = !needsRef || cleanRef.length >= 8;
+  const amountOk = !duplicate && refOk && (isWithdrawal || verified || (Number.isFinite(typed) && typed > 0));
   const approveAmount = isWithdrawal ? stored : verified ? stored : typed;
 
   const rescan = async () => {
@@ -168,6 +175,36 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
                 </div>
               )}
 
+              {pending && needsRef && !duplicate && (
+                <div className="rounded-lg border border-[#D9DDE2] p-3.5 space-y-2">
+                  <label className="block text-[12px] font-bold text-[#3B424C]" htmlFor="slip-ref">
+                    เลขอ้างอิงจากสลิป (เลขที่รายการ)
+                  </label>
+                  <input
+                    id="slip-ref"
+                    type="text"
+                    autoComplete="off"
+                    value={bankRef}
+                    onChange={(e) => setBankRef(e.target.value)}
+                    placeholder="เช่น 015073144041ATF00999"
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-[#C3C9D1] font-mono text-[14px]"
+                  />
+                  <p className="text-[12px] text-[#5B636E]">พิมพ์ให้ตรงกับสลิป และตรวจว่ามีรายการเงินเข้าในบัญชีธนาคารจริงก่อนอนุมัติ สลิปเดียวกันอนุมัติได้ครั้งเดียว</p>
+                </div>
+              )}
+
+              {pending && duplicate && (
+                <div className="rounded-lg px-3 py-2 text-[12px] font-medium bg-[#FBEAE8] text-[#B42318] border border-[#E7B4AE]">
+                  สลิปนี้ (เลขอ้างอิง {tx.slipRef}) ถูกเติมเครดิตไปแล้ว อนุมัติซ้ำไม่ได้ กดปฏิเสธรายการ
+                </div>
+              )}
+
+              {tx.slipInvalid === true && (
+                <div className="rounded-lg px-3 py-2 text-[12px] font-medium bg-[#FBEAE8] text-[#B42318] border border-[#E7B4AE]">
+                  สลิปนี้โอนเข้าบัญชีที่ไม่ใช่บัญชีรับฝากของเรา ระบบปฏิเสธแล้ว ไม่เติมเครดิต
+                </div>
+              )}
+
               {msg && (
                 <div className={`rounded-lg px-3 py-2 text-[12px] font-medium ${msg.tone === 'error' ? 'bg-[#FBEAE8] text-[#B42318] border border-[#E7B4AE]' : 'bg-[#E6F2EC] text-[#1B6E43] border border-[#B7D9C6]'}`}>
                   {msg.text}
@@ -198,10 +235,10 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
               <button
                 type="button"
                 disabled={!!busy || !amountOk}
-                onClick={() => onApprove(tx.id, isWithdrawal || verified ? undefined : typed)}
+                onClick={() => onApprove(tx.id, isWithdrawal || verified ? undefined : typed, needsRef ? bankRef.trim() : undefined)}
                 className="px-5 py-2 bg-[#1B6E43] hover:bg-[#155a36] text-white rounded-lg text-xs font-semibold disabled:opacity-40"
               >
-                {amountOk ? `อนุมัติ ${fmt(approveAmount)} THB` : 'กรอกยอดก่อนอนุมัติ'}
+                {duplicate ? 'อนุมัติไม่ได้ (สลิปซ้ำ)' : !refOk ? 'กรอกเลขอ้างอิงก่อนอนุมัติ' : amountOk ? `อนุมัติ ${fmt(approveAmount)} THB` : 'กรอกยอดก่อนอนุมัติ'}
               </button>
             </div>
           )}

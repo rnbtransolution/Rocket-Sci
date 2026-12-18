@@ -121,6 +121,10 @@ check('bad user id refused', (await rpc('adminSendDirectMessage', ['PL000001', '
 check('empty text refused', (await rpc('adminSendDirectMessage', [U1, '   '])).success === false);
 
 await rpc('adminSetDangerPin', ['5839']);
+// A reset refuses while anything is open: close the image the player sent first.
+const blocked = await rpc('resetGoogleSheetsDatabase', ['5839']);
+check('reset refuses while a deposit waits for review', blocked.success === false && (blocked.openEntries || []).length > 0, JSON.stringify(blocked).slice(0, 200));
+for (const t of blocked.openEntries || []) await rpc('adminRejectTransaction', [t.id, 'ไม่ใช่สลิป']);
 const reset = await rpc('resetGoogleSheetsDatabase', ['5839']);
 inbox = await rpc('getDmInbox');
 th = await rpc('getDmThread', [U1]);

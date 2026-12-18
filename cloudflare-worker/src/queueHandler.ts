@@ -1,5 +1,6 @@
 import { Env, InFlightRound, LineEvent, Order, PlayerProfile, RocketRound, Transaction } from './types.js';
 import { state, TxnSpec, TxnResult } from './state.js';
+import { slipClaims } from './slipRef.js';
 import { scanSlipImage } from './slipScanner.js';
 import { isUsableGroupId } from './lineGroups.js';
 import { getPaymentBank } from './paymentBank.js';
@@ -1472,7 +1473,8 @@ async function handleSlipUpload(
   const replyToken = event.replyToken;
 
   const nowStr = new Date().toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok', hour12: false });
-  const txId = `TX${Date.now().toString(36).toUpperCase()}${Math.floor(100 + Math.random() * 900)}`;
+  // Random part from the platform CSPRNG: 900 suffixes per millisecond could repeat.
+  const txId = `TX${Date.now().toString(36).toUpperCase()}${crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
 
   // `verifiedAmount` is passed only for a slip the scanner verified but the
   // ledger could not credit: the entry then carries the amount the slip proves,
@@ -1483,7 +1485,8 @@ async function handleSlipUpload(
     slipRef = '',
     verifiedAmount = 0,
     slipRetry?: Transaction['slipRetry'],
-    title = 'ได้รับสลิปแล้ว · รอแอดมินตรวจ'
+    title = 'ได้รับสลิปแล้ว · รอแอดมินตรวจ',
+    extra: Partial<Transaction> = {}
   ) => {
     const tx: Transaction = {
       id: txId,
@@ -1498,6 +1501,7 @@ async function handleSlipUpload(
       ...(verifiedAmount > 0 && slipRef ? { slipVerified: true } : {}),
       ...(messageId ? { messageId } : {}),
       ...(slipRetry ? { slipRetry } : {}),
+      ...extra,
       timestamp: nowStr,
       type: 'deposit',
       createdAt: Date.now(),
@@ -1510,8 +1514,8 @@ async function handleSlipUpload(
       generateNoticeFlex(
         title,
         playerMessage,
-        'warning',
-        hasPayoutAccount(profile) ? undefined : 'ส่งเลขบัญชีรับเงินด้วย: ธนาคาร เลขบัญชี ชื่อบัญชี'
+        extra.status === 'rejected' ? 'error' : 'warning',
+        extra.status === 'rejected' || hasPayoutAccount(profile) ? undefined : 'ส่งเลขบัญชีรับเงินด้วย: ธนาคาร เลขบัญชี ชื่อบัญชี'
       ),
       env,
       profile.displayName,
@@ -1550,7 +1554,13 @@ async function handleSlipUpload(
       );
       return;
     }
-    await escalate(scan.detail, scan.message);
+    if (scan.invalid) {
+      // Paid to someone else's account: recorded as rejected, no credit.
+      await escalate(scan.detail, scan.message, scan.refCode || '', 0, undefined, 'สลิปไม่ถูกต้อง · ไม่เติมเครดิต',
+        { status: 'rejected', slipInvalid: true });
+      return;
+    }
+    await escalate(scan.detail, scan.message, scan.refCode || '');
     return;
   }
 
@@ -1576,18 +1586,14 @@ async function handleSlipUpload(
     createdAt: Date.now(),
   };
   const credit = await ledger(env, {
-    claims: [{
-      key: `SLIP:${scan.refCode}`,
-      payload: {
-        refCode: scan.refCode,
-        amount: scan.amount,
-        playerId: profile.shortId,
-        lineUserId: profile.lineUserId,
-        messageId,
-        at: Date.now(),
-      },
-      ttlMs: 90 * 24 * 60 * 60 * 1000, // 90 days — comfortably past any dispute window
-    }],
+    // Exact + alias claims, kept 400 days (see slipRef.ts).
+    claims: slipClaims(scan.refCode, {
+      amount: scan.amount,
+      playerId: profile.shortId,
+      lineUserId: profile.lineUserId,
+      messageId,
+      at: Date.now(),
+    }),
     balances: [{ shortId: profile.shortId, lineUserId: profile.lineUserId, delta: scan.amount }],
     transactions: [{ id: txId, insert: tx }],
   }, ctx);
@@ -1597,7 +1603,11 @@ async function handleSlipUpload(
       await escalate(
         `Duplicate slip reference ${scan.refCode} — already submitted before`,
         `สลิปนี้เคยใช้แล้ว จึงไม่เติมเครดิตซ้ำ\nเลขอ้างอิง ${scan.refCode}\nหากไม่ถูกต้อง แจ้งแอดมิน`,
-        scan.refCode
+        scan.refCode,
+        0,
+        undefined,
+        undefined,
+        { slipDuplicate: true }
       );
     } else {
       // Nothing was credited and the slip was not consumed; hand it to an admin.
@@ -1691,6 +1701,28 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
 
   const scan = await scanSlipImage(String(tx.messageId), env, Number(tx.createdAt) || now);
 
+  if (!scan.ok && scan.invalid) {
+    const closed = await ledger(env, {
+      transactions: [{
+        id: tx.id,
+        mustExist: true,
+        expectStatusNotIn: ['success', 'rejected'],
+        patch: {
+          status: 'rejected',
+          slipInvalid: true,
+          reviewReason: `${label}: ${scan.detail}`,
+          slipRetry: { attempts },
+          ...(scan.refCode ? { slipRef: scan.refCode } : {}),
+        },
+      }],
+    }, ctx);
+    const line = String(tx.lineUserId || '');
+    if (closed.ok && line.startsWith('U')) {
+      await pushToLine(line, generateNoticeFlex('สลิปไม่ถูกต้อง · ไม่เติมเครดิต', scan.message, 'error'), env).catch(() => null);
+    }
+    return false;
+  }
+
   if (!scan.ok) {
     const stop = !scan.retryable || nextAt === undefined;
     await ledger(env, {
@@ -1703,6 +1735,7 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
             ? `${label} failed, needs admin: ${scan.detail}`
             : `${label} failed, next at ${new Date(nextAt!).toLocaleTimeString('th-TH', { hour12: false, timeZone: 'Asia/Bangkok' })}: ${scan.detail}`,
           slipRetry: { attempts, ...(stop ? {} : { nextAt }) },
+          ...(scan.refCode ? { slipRef: scan.refCode } : {}),
         },
       }],
     }, ctx);
@@ -1710,11 +1743,7 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
   }
 
   const res = await ledger(env, {
-    claims: [{
-      key: `SLIP:${scan.refCode}`,
-      payload: { refCode: scan.refCode, amount: scan.amount, playerId: tx.playerId, lineUserId: tx.lineUserId, txId: tx.id, messageId: tx.messageId, at: now },
-      ttlMs: 90 * 24 * 60 * 60 * 1000,
-    }],
+    claims: slipClaims(scan.refCode, { amount: scan.amount, playerId: tx.playerId, lineUserId: tx.lineUserId, txId: tx.id, messageId: tx.messageId, at: now }),
     transactions: [{
       id: tx.id,
       mustExist: true,
@@ -1743,7 +1772,7 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
           expectStatusNotIn: ['success', 'rejected'],
           patch: {
             slipRetry: { attempts },
-            ...(res.reason === 'claimed' ? { slipRef: scan.refCode } : {}),
+            ...(res.reason === 'claimed' ? { slipRef: scan.refCode, slipDuplicate: true } : {}),
             reviewReason: res.reason === 'claimed'
               ? `${label}: duplicate slip reference ${scan.refCode} — already credited from another submission; check who before approving`
               : `${label}: slip ${scan.refCode} verified (${scan.amount}) but credit failed: ${res.reason} — approve manually`,
@@ -3058,29 +3087,80 @@ export async function savePlayerProfile(profile: PlayerProfile, env: Env, ctx?: 
   }
 }
 
+/**
+ * The Google Sheet is a reporting copy (owner decision, 18 Dec 2026): the
+ * ledger is the only source of truth and nothing reads balances back from the
+ * sheet. Every update carries a version (send time, ms) so the sheet keeps the
+ * newest one when updates arrive out of order, and the original event time so
+ * a late update does not move a row to another day. A write counts only when
+ * Apps Script answers success; it is retried twice, then logged in
+ * SHEET_SYNC_FAILURES for the comparison check (`syncWithSheets`).
+ */
+/**
+ * Sheet version = the ledger revision the Durable Object stamped on the record
+ * or profile when it was committed (`_rev`), so a delayed old value always
+ * carries its old version. A value with no revision gets 1: it fills an empty
+ * sheet row but never replaces anything the ledger has versioned.
+ */
+export function sheetVersionOf(v: { _rev?: unknown; rev?: unknown } | null | undefined): number {
+  return Number(v?._rev) || Number(v?.rev) || 1;
+}
+
+export async function postToSheets(env: Env, body: Record<string, unknown>, label: string): Promise<boolean> {
+  if (!env.GAS_FALLBACK_URL) return false;
+  const delays = [0, 2000, 6000];
+  let lastError = '';
+  for (const wait of delays) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      const res = await fetch(env.GAS_FALLBACK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ ...body, apiKey: env.ADMIN_API_KEY }),
+      });
+      const type = res.headers.get('content-type') || '';
+      if (!res.ok || !type.includes('json')) { lastError = `HTTP ${res.status}`; continue; }
+      const json: any = await res.json().catch(() => null);
+      const data = json?.data;
+      if (!json || json.success === false || data?.success === false || data?.ok === false) {
+        lastError = String(json?.error || data?.error || 'rejected');
+        // A refusal by the script (bad key, unknown function) will not pass on retry.
+        if (/key|unknown function|unauthor/i.test(lastError)) break;
+        continue;
+      }
+      return true;
+    } catch (e) {
+      lastError = String((e as Error)?.message || e);
+    }
+  }
+  console.warn(`[Worker] Sheets ${label} not written: ${lastError}`);
+  try {
+    const raw = await state(env).get('SHEET_SYNC_FAILURES');
+    const list = raw ? (JSON.parse(raw) as unknown[]) : [];
+    list.unshift({ at: Date.now(), label, error: lastError.slice(0, 200) });
+    await state(env).put('SHEET_SYNC_FAILURES', JSON.stringify(list.slice(0, 200)));
+  } catch (_) { /* the log is best effort */ }
+  return false;
+}
+
 /** Offload a balance to the Google Sheets mirror in the background — throttled per user. */
 function syncBalanceToSheets(
   env: Env,
-  p: { lineUserId?: string; balance?: number; after?: number; displayName?: string },
+  p: { lineUserId?: string; balance?: number; after?: number; displayName?: string; rev?: number; _rev?: number },
   ctx?: ExecutionContext
 ): void {
   if (!env.GAS_FALLBACK_URL || !p.lineUserId) return;
-  const gasUrl = env.GAS_FALLBACK_URL;
   const lineUserId = p.lineUserId;
   const balance = p.after ?? p.balance;
-  const send = (bal: number | undefined, name: string | undefined) =>
-    fetch(gasUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        functionName: 'adminSetPlayerBalance',
-        args: [lineUserId, bal, name, true],
-        apiKey: env.ADMIN_API_KEY,
-      }),
-    }).catch((e) => console.warn('[Worker] Sheets player balance sync error:', e));
+  // The version is the revision the balance was committed under.
+  const send = (bal: number | undefined, name: string | undefined, version: number) =>
+    postToSheets(env, {
+      functionName: 'adminSetPlayerBalance',
+      args: [lineUserId, bal, name, true, version],
+    }, `balance ${lineUserId}`);
   const runGasSync = async () => {
     if (!(await isGasSyncThrottled('SAVE', lineUserId, env))) {
-      await send(balance, p.displayName);
+      await send(balance, p.displayName, sheetVersionOf(p));
       return;
     }
     // Throttled: this change is not sent now. Dropping it left the sheet on an
@@ -3093,7 +3173,7 @@ function syncBalanceToSheets(
     if (!raw) return;
     try {
       const latest = JSON.parse(raw) as PlayerProfile;
-      await send(Number(latest.balance) || 0, latest.displayName);
+      await send(Number(latest.balance) || 0, latest.displayName, sheetVersionOf(latest as any));
     } catch (_) {}
   };
   if (ctx) {
@@ -3158,6 +3238,56 @@ async function isGasSyncThrottled(scope: string, userId: string, env: Env): Prom
   }
 }
 
+/** Like getTransactionsList, but from the Durable Object only, and null when it cannot be read. */
+export async function getTransactionsListStrict(env: Env): Promise<Transaction[] | null> {
+  try {
+    const cached = await state(env).getStrict('TRANSACTIONS_LIST');
+    return cached ? JSON.parse(cached) : [];
+  } catch (err) {
+    console.error('[Worker] getTransactionsListStrict error:', err);
+    return null;
+  }
+}
+
+/** The permanent record of one ledger entry (null = none). Throws if the ledger cannot be read. */
+export async function getTxRecord(id: string, env: Env): Promise<Transaction | null> {
+  const raw = await state(env).getStrict(`TXREC_${id}`);
+  return raw ? JSON.parse(raw) : null;
+}
+
+/**
+ * As getTxRecordsForDays, also counting index entries whose record is missing.
+ * Stops reading once more than `max` ids are indexed (truncated: true), so an
+ * oversized period is refused without loading it all.
+ */
+export async function getTxRecordsForDaysChecked(days: string[], env: Env, max = Infinity): Promise<{ records: Transaction[]; missing: number; truncated: boolean }> {
+  const lists = await state(env).multiStrict(days.map((d) => `TXDAY_${d}`));
+  const ids = [...new Set(lists.flatMap((raw) => (raw ? (JSON.parse(raw) as string[]) : [])))];
+  if (ids.length > max) return { records: [], missing: 0, truncated: true };
+  const records: Transaction[] = [];
+  let missing = 0;
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = await state(env).multiStrict(ids.slice(i, i + 200).map((id) => `TXREC_${id}`));
+    for (const raw of chunk) {
+      if (raw) records.push(JSON.parse(raw));
+      else missing++;
+    }
+  }
+  return { records, missing, truncated: false };
+}
+
+/** Every ledger entry created or paid on these Bangkok days, from the permanent records. */
+export async function getTxRecordsForDays(days: string[], env: Env): Promise<Transaction[]> {
+  const lists = await state(env).multiStrict(days.map((d) => `TXDAY_${d}`));
+  const ids = [...new Set(lists.flatMap((raw) => (raw ? (JSON.parse(raw) as string[]) : [])))];
+  const out: Transaction[] = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = await state(env).multiStrict(ids.slice(i, i + 200).map((id) => `TXREC_${id}`));
+    for (const raw of chunk) if (raw) out.push(JSON.parse(raw));
+  }
+  return out;
+}
+
 export async function getTransactionsList(env: Env): Promise<Transaction[]> {
   try {
     const cached = await state(env).get('TRANSACTIONS_LIST');
@@ -3215,6 +3345,8 @@ export async function addTransaction(tx: Transaction, env: Env, ctx?: ExecutionC
       const updated = [tx, ...list.filter(t => t.id !== tx.id)].slice(0, 100);
       await state(env).put('TRANSACTIONS_LIST', JSON.stringify(updated));
     }
+    // The mirror sends the stored record (see below): if this write was
+    // refused because the entry is finished, the sheet gets the finished state.
     mirrorTransactionToSheets(tx, env, ctx);
   } catch (err) {
     console.error('[Worker] addTransaction error:', err);
@@ -3225,28 +3357,29 @@ export async function addTransaction(tx: Transaction, env: Env, ctx?: ExecutionC
 export function mirrorTransactionToSheets(tx: Transaction, env: Env, ctx?: ExecutionContext): void {
   try {
     if (env.GAS_FALLBACK_URL) {
-      const syncPromise = fetch(env.GAS_FALLBACK_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        // `mirrorTransaction` writes one row per transaction id and updates
-        // it when the status changes. This used to call `logTransaction`,
-        // which the Apps Script dispatcher does not expose, so every call came
-        // back "Unknown function" and the Transactions sheet stayed empty.
-        body: JSON.stringify({
-          functionName: 'mirrorTransaction',
-          args: [
-            tx.id,
-            tx.playerId,
-            tx.playerName,
-            tx.requestedAmount,
-            tx.actualAmount,
-            tx.slipRef || '',
-            tx.status,
-            tx.reviewReason || '',
-          ],
-          apiKey: env.ADMIN_API_KEY,
-        }),
-      }).catch((e) => console.warn('[Worker] Sheets tx sync error:', e));
+      // `mirrorTransaction` writes one row per transaction id and updates it
+      // when the status changes; an older version never replaces a newer one,
+      // and the row's date is the entry's own time (paid time for payouts).
+      const send = (tx: Transaction) => postToSheets(env, {
+        functionName: 'mirrorTransaction',
+        args: [
+          tx.id,
+          tx.playerId,
+          tx.playerName,
+          tx.requestedAmount,
+          tx.actualAmount,
+          tx.slipRef || '',
+          tx.status,
+          tx.reviewReason || '',
+          sheetVersionOf(tx as any),
+          Number((tx as any).paidAt) || Number(tx.createdAt) || Date.now(),
+        ],
+      }, `transaction ${tx.id}`);
+      // A copy without a revision came from the caller, not the ledger: send
+      // the stored record instead, so the version is the committed one.
+      const syncPromise = (tx as any)._rev
+        ? send(tx)
+        : getTxRecord(tx.id, env).catch(() => null).then((rec) => send((rec as Transaction) || tx));
       if (ctx) ctx.waitUntil(syncPromise);
     }
   } catch (err) {

@@ -84,6 +84,8 @@ await kvO.put('ORDER_1000', JSON.stringify({
 }));
 
 const call = async (functionName, args = []) => {
+  // The console sends the balance it showed; absolute edits need it now.
+  if (functionName === 'adminSetPlayerBalance' && args.length < 4) { const __d = (await call('getDashboardData', [])).body; const __pl = (__d?.players || []).find((p) => p && [p.id, p.shortId, p.lineUserId].includes(args[0])); args = [...args.slice(0, 3), Number(__pl?.balance) || 0]; }
   const res = await mf.dispatchFetch('http://localhost/api/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },

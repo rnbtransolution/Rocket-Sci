@@ -7,23 +7,31 @@ project_dir = os.path.dirname(os.path.abspath(__file__))
 dist_dir = os.path.join(project_dir, "dist")
 assets_dir = os.path.join(dist_dir, "assets")
 
-# Find CSS and JS files
-css_files = glob.glob(os.path.join(assets_dir, "*.css"))
-js_files = glob.glob(os.path.join(assets_dir, "*.js"))
+# Take the CSS and JS files the built page actually loads, not "the first file
+# in the folder". If the build ever splits the app into more than one script
+# or stylesheet, stop: inlining just one of them would ship a broken console.
+input_html_path = os.path.join(dist_dir, "index.dev.html") if os.path.exists(os.path.join(dist_dir, "index.dev.html")) else os.path.join(dist_dir, "index.html")
+with open(input_html_path, "r", encoding="utf-8") as f:
+    entry_html = f.read()
+js_refs = re.findall(r'<script[^>]+src="[^"]*assets/([^"/]+\.js)"', entry_html)
+css_refs = re.findall(r'<link[^>]+href="[^"]*assets/([^"/]+\.css)"', entry_html)
+all_js = sorted(os.path.basename(p) for p in glob.glob(os.path.join(assets_dir, "*.js")))
+all_css = sorted(os.path.basename(p) for p in glob.glob(os.path.join(assets_dir, "*.css")))
 
-if not css_files or not js_files:
-    print("Error: Compiled files not found in dist/assets/")
+if len(js_refs) != 1 or len(css_refs) != 1:
+    print(f"Error: expected one script and one stylesheet in the built page, found JS {js_refs} CSS {css_refs}")
+    sys.exit(1)
+if all_js != js_refs or all_css != css_refs:
+    print(f"Error: dist/assets holds files the page does not load directly (JS {all_js}, CSS {all_css}); chunks cannot be inlined")
     sys.exit(1)
 
-css_path = css_files[0]
-js_path = js_files[0]
+css_path = os.path.join(assets_dir, css_refs[0])
+js_path = os.path.join(assets_dir, js_refs[0])
 css_name = os.path.basename(css_path)
 js_name = os.path.basename(js_path)
 
 # Read compiled contents
-input_html_path = os.path.join(dist_dir, "index.dev.html") if os.path.exists(os.path.join(dist_dir, "index.dev.html")) else os.path.join(dist_dir, "index.html")
-with open(input_html_path, "r", encoding="utf-8") as f:
-    html_content = f.read()
+html_content = entry_html
 
 with open(css_path, "r", encoding="utf-8") as f:
     css_content = f.read()

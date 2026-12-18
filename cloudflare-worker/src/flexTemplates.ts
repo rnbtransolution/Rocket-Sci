@@ -1292,7 +1292,7 @@ export function generateDailySummaryFlex(day: string, orders: Order[]): any {
         icon: 'calendar',
         compact: true,
         eyebrow: `สรุปผลวันที่ ${day}`,
-        title: first.rocketName || 'บั้งไฟสด',
+        title: (first as any).settledRoundName || first.rocketName || 'บั้งไฟสด',
         sub: `เวลาบิน ${first.finalTime ?? '-'} วิ · ${list.length} คู่`,
         body: [
           ...duelTable(list.slice(0, rowsPerRound)),

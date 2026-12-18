@@ -18,6 +18,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
  *   tone           'primary' (default) | 'danger' — danger is for irreversible actions
  *   typeToConfirm  text the admin must type before confirming (irreversible actions)
  *   fields         [{ name, label, type, inputMode, defaultValue, placeholder, validate(v) → error|null }]
+ *   extraAction    { label, value, tone } — a second way out; resolves { action: value, values }
+ *   cancelLabel    text of the cancel button (default "ยกเลิก")
  *
  * Esc, the backdrop and "ยกเลิก" all cancel.
  */
@@ -41,7 +43,7 @@ export function useAdminDialog() {
 
 // eslint-disable-next-line react-refresh/only-export-components -- the hook and its dialog belong together
 function AdminDialog({ request, onClose }) {
-  const { title, body, items, confirmLabel = 'ยืนยัน', tone = 'primary', typeToConfirm, fields = [] } = request;
+  const { title, body, items, confirmLabel = 'ยืนยัน', tone = 'primary', typeToConfirm, fields = [], extraAction, cancelLabel = 'ยกเลิก' } = request;
   const [values, setValues] = useState(() =>
     Object.fromEntries(fields.map((f) => [f.name, f.defaultValue ?? '']))
   );
@@ -148,8 +150,19 @@ function AdminDialog({ request, onClose }) {
             onClick={() => onClose(null)}
             className="min-h-[44px] px-4 rounded-md border border-[#C3C9D1] bg-white text-sm font-medium text-[#16191D] hover:bg-[#F3F4F6] cursor-pointer"
           >
-            ยกเลิก
+            {cancelLabel}
           </button>
+          {extraAction && (
+            <button
+              type="button"
+              onClick={() => onClose({ action: extraAction.value, values: Object.fromEntries(fields.map((f) => [f.name, String(values[f.name] ?? '').trim()])) })}
+              className={`min-h-[44px] px-4 rounded-md border text-sm font-medium cursor-pointer ${
+                extraAction.tone === 'danger' ? 'border-[#E7B4AE] bg-[#FBEAE8] text-[#B42318] hover:bg-[#F6D7D3]' : 'border-[#C3C9D1] bg-white text-[#16191D] hover:bg-[#F3F4F6]'
+              }`}
+            >
+              {extraAction.label}
+            </button>
+          )}
           <button
             type="submit"
             disabled={!canConfirm}
