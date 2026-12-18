@@ -90,6 +90,7 @@ import {
   generatePendingBoardFlex,
   generateOrderFlex,
   generateRocketLaunchedFlex,
+  launchQuoteLine,
   generateDailySummaryFlex,
   generateQuoteFlex,
   generateNoticeFlex,
@@ -2399,7 +2400,7 @@ if (
                   await cancelHeldPreQuoteOrders(env, ctx);
                 }
                 await clearAllPendingOrders(env, ctx);
-                payload = generateRocketLaunchedFlex(round.name);
+                payload = generateRocketLaunchedFlex(round.name, launchQuoteLine(round));
               } else if (clean === 'ฝากเงิน' || clean === 'เติมเงิน' || clean === 'deposit' || clean === 'ฝาก') {
                 payload = generateDepositFlex(await getPaymentBank(env));
               } else if (clean === 'กระดานดวล' || clean === 'กระดาน' || clean === 'board') {
@@ -2480,7 +2481,7 @@ if (
           }
           await clearAllPendingOrders(env, ctx);
 
-          const rocketLaunchFlex = generateRocketLaunchedFlex(round.name);
+          const rocketLaunchFlex = generateRocketLaunchedFlex(round.name, launchQuoteLine(round));
 
           const targets = await resolveTargetGroupIds(target, env);
           if (targets.length === 0) {
@@ -2495,7 +2496,7 @@ if (
               userId: targets[0],
               displayName: 'ระบบ',
               sender: 'admin',
-              text: `[🚀 บั้งไฟออกแล้ว · ปิดรับดวล (${round.name || 'บั้งไฟสด'})]`,
+              text: `[🚀 บั้งไฟออกแล้ว · ปิดรับดวล (${round.name || 'บั้งไฟสด'}) · ${launchQuoteLine(round)}]`,
               type: 'flex',
             });
 

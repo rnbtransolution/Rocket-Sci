@@ -62,6 +62,27 @@ export async function boardHasOrders(env: Env): Promise<boolean> {
  */
 const RECENT_FINISHED_ORDER_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Order number and stake typed with no space: "5937100" = take #5937 for 100.
+ * Order numbers are always 4 digits (1000–9999), so the first 4 are the order
+ * and the rest is the stake. The stake may not start with 0: "ต 15000" stays a 15,000 take
+ * even while #1500 is open, because round amounts always end in zeros.
+ * Shape only — the caller still checks that the order is live.
+ */
+export function splitJoinedOrderAmount(digits: string): { orderNo: string; amount: number } | null {
+  const m = /^([1-9]\d{3})([1-9]\d{0,5})$/.exec(digits);
+  return m ? { orderNo: m[1], amount: parseInt(m[2], 10) } : null;
+}
+
+/** "5937100", "ต5937100", "ต 5937100", "#5937100", "ต #5937100 แต้ม". */
+const JOINED_ORDER_AMOUNT_REGEX = /^(?:(?:ต|ติด|รับ|เค|ดีล)\s*)?#?(\d{5,10})(?:\s*(?:pt|แต้ม))?$/i;
+
+/** An order that is still on the board or in a live duel. */
+async function isLiveOrder(orderNo: string, env: Env): Promise<boolean> {
+  const rec = await getOrderRecord(orderNo, env);
+  return !!rec && !FINISHED_ORDER_STATUSES.includes(String(rec.status));
+}
+
 /** How long a "you were already told" marker for a group tap is kept. */
 const GROUP_NOTICE_ONCE_MS = 24 * 60 * 60 * 1000;
 
@@ -314,6 +335,23 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
       const depositFlex = generateDepositFlex(bank);
       await deliverPrivateNotice(userId, replyToken, groupId, depositFlex, env, profile.displayName, ctx);
       return;
+    }
+
+    // ── 1.25 Order number and stake joined ("5937100" = ต 5937 100) ──
+    // Runs before the typed-amount hint, which would otherwise answer a joined
+    // take in DM with deposit steps. Only taken when the first 4 digits are a
+    // live order, so a deposit amount or any other number keeps its old meaning.
+    // With ต/# in front and 7+ digits it can only be a take, so a closed or
+    // unknown order still goes to handleMatchOrder and the player hears why.
+    {
+      const joinedText = text.replace(/,/g, '');
+      const joined = joinedText.match(JOINED_ORDER_AMOUNT_REGEX);
+      const split = joined ? splitJoinedOrderAmount(joined[1]) : null;
+      const saysTake = /^(?:ต|ติด|รับ|เค|ดีล|#)/i.test(joinedText);
+      if (split && ((saysTake && joined![1].length >= 7) || (await isLiveOrder(split.orderNo, env)))) {
+        await handleMatchOrder(split.orderNo, split.amount, profile, userId, groupId, replyToken, env, ctx);
+        return;
+      }
     }
 
     // ── 1.3 Typed Amount ("1000", "ฝาก 1000") ──
