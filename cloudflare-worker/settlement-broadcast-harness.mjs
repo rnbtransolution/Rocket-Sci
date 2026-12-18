@@ -60,7 +60,7 @@ const STAKE = 200;
 const prof = (p, bal) => ({ shortId: p.shortId, lineUserId: p.lineUserId, displayName: p.name, balance: bal, registeredAt: CREATED_AT, updatedAt: CREATED_AT });
 
 const matched = (orderNumber, creator, matcher, roundId) => ({
-  orderNumber, id: `bet_${orderNumber}`, roundId,
+  orderNumber, id: `bet_${orderNumber}`, roundId, groupId: GROUP,
   creatorId: creator.shortId, creatorName: creator.name, creatorLineUserId: creator.lineUserId,
   matcherId: matcher.shortId, matcherName: matcher.name, matcherLineUserId: matcher.lineUserId,
   playerLowId: creator.shortId, playerLowName: creator.name,

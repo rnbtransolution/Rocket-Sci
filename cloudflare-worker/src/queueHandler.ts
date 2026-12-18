@@ -2,7 +2,7 @@ import { Env, InFlightRound, LineEvent, Order, PlayerProfile, RocketRound, Trans
 import { state, TxnSpec, TxnResult } from './state.js';
 import { slipClaims } from './slipRef.js';
 import { scanSlipImage } from './slipScanner.js';
-import { isUsableGroupId } from './lineGroups.js';
+import { isUsableGroupId, ordersForGroup } from './lineGroups.js';
 import { getPaymentBank } from './paymentBank.js';
 import {
   generateOrderFlex,
@@ -428,7 +428,7 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
       const pendingList = await getPendingOrdersList(env);
       // Priced orders and the ones waiting for the ช่าง's price; the card
       // keeps them in separate sections.
-      const boardFlex = generatePendingBoardFlex(pendingList);
+      const boardFlex = generatePendingBoardFlex(groupId ? ordersForGroup(pendingList, groupId) : pendingList);
       await deliverPrivateNotice(userId, replyToken, groupId, boardFlex, env, profile.displayName, ctx);
       return;
     }
@@ -727,7 +727,8 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
         return;
       }
       const day = bangkokDay();
-      const summary = generateDailySummaryFlex(day, await getDailySettledOrders(day, env));
+      const orders = await getDailySettledOrders(day, env);
+      const summary = generateDailySummaryFlex(day, groupId ? ordersForGroup(orders, groupId) : orders);
       if (!(replyToken && (await replyToLine(replyToken, summary, env, !isGroup)))) {
         await pushToLine(groupId || userId, summary, env);
       }

@@ -177,6 +177,11 @@ export default function App() {
       if (!res.ok) throw new Error(json.error || 'เกิดข้อผิดพลาด');
       return json.data;
     } catch (fetchErr) {
+      // Legacy GAS cannot honor a result destination or safely replay a payout.
+      if (functionName.startsWith('adminBroadcast') || [
+        'adminResolveBets', 'adminResolveInFlightRound', 'adminCorrectFlightTime', 'adminVoidInFlightRound',
+        'adminOpenNextRocket', 'sendAdminMessageToLine', 'adminTestPushGroupMessage', 'adminGetDailySummary',
+      ].includes(functionName)) throw fetchErr;
       // Fallback to GAS if network fetch fails and running inside Google Apps Script iframe
       if (isGAS && typeof window !== 'undefined' && window.google?.script?.run) {
         let gasRun = window.google.script.run;
@@ -354,7 +359,7 @@ export default function App() {
   const [flights, setFlights] = useState([]);
   
   // Dashboard & Navigation controls (default to quote setup first)
-  const [adminTab, setAdminTab] = useState('quote'); // 'quote' | 'settle' | 'bets' | 'review' | 'players' | 'logs' | 'broadcast' | 'bank'
+  const [adminTab, changeAdminTab] = useState('quote'); // 'quote' | 'settle' | 'bets' | 'review' | 'players' | 'logs' | 'broadcast' | 'bank'
   const [customBroadcastText, setCustomBroadcastText] = useState('');
   // Admin chat: inbox (polled for the nav badge) and a player to open from the player list.
   const [dmInbox, setDmInbox] = useState({ threads: [], unreadTotal: 0 });
@@ -535,7 +540,7 @@ export default function App() {
     }
 
     try {
-      let res = await runBackendFunction('adminBroadcastQuote', [broadcastTargetGroup || 'ALL', name, min, max, isChotoy]);
+      let res = await runBackendFunction('adminBroadcastQuote', [broadcastTargetGroup, name, min, max, isChotoy]);
       // After Final Call the board still holds the rocket in the air. A price
       // now corrects THAT rocket, so it takes a deliberate second step.
       if (res && res.needsConfirm === 'correct_closed_price') {
@@ -551,7 +556,7 @@ export default function App() {
           confirmLabel: 'แก้ราคาลำนี้',
         });
         if (!ok) return;
-        res = await runBackendFunction('adminBroadcastQuote', [broadcastTargetGroup || 'ALL', name, min, max, isChotoy, true]);
+        res = await runBackendFunction('adminBroadcastQuote', [broadcastTargetGroup, name, min, max, isChotoy, true]);
       }
       if (res && res.success === false) {
         addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
@@ -574,7 +579,52 @@ export default function App() {
   const [blockedGroups, setBlockedGroups] = useState([]);
   const [changingGroup, setChangingGroup] = useState(false);
   const [lineGroups, setLineGroups] = useState([]); // List of active connected LINE Groups
-  const [broadcastTargetGroup, setBroadcastTargetGroup] = useState('ALL'); // Multi-group broadcast target
+  // Each result gets a fresh destination, independent of the next rocket's quote.
+  const resultGroups = lineGroups.map(({ id, name }) => ({
+    value: id,
+    label: `${name && name !== id ? name : 'กลุ่ม LINE'} (#${id.slice(-4)})`,
+  }));
+  const resultGroupField = {
+    name: 'resultGroup',
+    label: 'ส่งการ์ดผลไปยังกลุ่ม LINE',
+    type: 'select',
+    options: resultGroups.length > 1 ? [
+      { value: '', label: 'เลือกกลุ่มที่จะรับผล' },
+      ...resultGroups,
+      { value: 'ALL', label: `ทุกกลุ่มดวล (${resultGroups.length} กลุ่ม)` },
+    ] : resultGroups.length ? resultGroups : [{ value: 'NONE', label: 'ไม่มีกลุ่มที่เชื่อมต่อ · ไม่ส่งการ์ดกลุ่ม' }],
+    defaultValue: resultGroups.length > 1 ? '' : resultGroups[0]?.value ?? 'NONE',
+    validate: (value) => value ? null : 'กรุณาเลือกกลุ่มที่จะรับผล',
+  };
+  // Do not carry a choice of ALL from one page to another.
+  const [destination, setDestination] = useState('');
+  const setAdminTab = (tab) => {
+    if (tab !== adminTab) {
+      setDestination('');
+      setSummaryPreview(null);
+    }
+    changeAdminTab(tab);
+  };
+  const broadcastTargetGroup = resultGroups.length === 1 ? resultGroups[0].value
+    : resultGroups.length > 1 && resultGroupField.options.some(o => o.value === destination) ? destination : '';
+  const destinationLabel = resultGroupField.options.find(o => o.value === broadcastTargetGroup)?.label || 'ยังไม่ได้เลือกกลุ่ม';
+  const groupSelector = (id, label) => (
+    <select
+      id={id}
+      aria-label={label}
+      className={ui.input}
+      value={broadcastTargetGroup}
+      onChange={e => {
+        setDestination(e.target.value);
+        setSummaryPreview(null);
+      }}
+    >
+      {!resultGroups.length && <option value="">ยังไม่มีกลุ่มที่เชื่อมต่อ</option>}
+      {resultGroups.length > 0 && resultGroupField.options.map(({ value, label: name }) => (
+        <option key={value} value={value} disabled={!value}>{value ? name : 'เลือกกลุ่ม LINE'}</option>
+      ))}
+    </select>
+  );
 
   // Concurrent / In-Flight Rocket Rounds State (Rocket A in air while Rocket B opens)
   const [inFlightRounds, setInFlightRounds] = useState([]);
@@ -971,7 +1021,7 @@ export default function App() {
     setIsOpeningNextRocket(true);
     try {
       const openArgs = [
-        broadcastTargetGroup || 'ALL',
+        broadcastTargetGroup,
         cleanName,
         nextRocketMode,
         nextRocketMode === 'quote' ? Number(nextRocketMin) : 0,
@@ -1041,9 +1091,16 @@ export default function App() {
       return;
     }
 
+    const ok = await ask({
+      title: `ยืนยันผล “${flt.name}” ${finalSec} วิ?`,
+      body: 'ระบบตัดสินทุกคู่ในรอบนี้ แต่ละกลุ่มจะเห็นเฉพาะคู่ดวลของกลุ่มตัวเอง',
+      fields: [resultGroupField],
+      confirmLabel: 'ยืนยันและตัดสินผล',
+    });
+    if (!ok) return;
     setSettlingInFlightId(flt.roundId);
     try {
-      const res = await runBackendFunction('adminResolveInFlightRound', [flt.roundId, finalSec]);
+      const res = await runBackendFunction('adminResolveInFlightRound', [flt.roundId, finalSec, ok.values.resultGroup]);
       if (res && res.success === false) {
         addToast(`ตัดสินผลไม่สำเร็จ: ${res.message || res.error || 'เกิดข้อผิดพลาด'}`, 'danger');
         return;
@@ -1078,12 +1135,13 @@ export default function App() {
         `คืนเงิน ${flt.matchedCount || (flt.matchedOrders || []).length} คู่ดวลของบั้งไฟนี้ 100% และย้อนกลับไม่ได้`,
         'ออเดอร์ของบั้งไฟรอบใหม่ที่กำลังเปิดรับอยู่ไม่ได้รับผลกระทบ',
       ],
+      fields: [{ ...resultGroupField, label: 'ส่งประกาศโมฆะไปยังกลุ่ม LINE' }],
       confirmLabel: 'โมฆะและคืนเงิน',
     });
     if (!ok) return;
     setSettlingInFlightId(flt.roundId);
     try {
-      const res = await runBackendFunction('adminVoidInFlightRound', [flt.roundId, broadcastTargetGroup || 'ALL']);
+      const res = await runBackendFunction('adminVoidInFlightRound', [flt.roundId, ok.values.resultGroup]);
       if (res && res.success === false) {
         addToast(`โมฆะรอบไม่สำเร็จ: ${res.message || res.error || 'เกิดข้อผิดพลาด'}`, 'danger');
         return;
@@ -1216,7 +1274,7 @@ export default function App() {
   };
 
   // Submit manual telemetry flight result (No flight animation, resolve immediately)
-  const handleSubmitOnsiteResult = (finalTime) => {
+  const handleSubmitOnsiteResult = (finalTime, resultGroup) => {
     if (!finalTime || finalTime <= 0) {
       addToast('กรุณาระบุเวลาผลการบินของบั้งไฟให้ถูกต้อง', 'warning');
       return;
@@ -1231,7 +1289,7 @@ export default function App() {
 
     setFlightLogs(prev => [`[LAUNCHPAD] [${new Date().toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok' })}] Manual telemetry result submitted: ${finalTime}s.`, ...prev]);
 
-    resolveMatchedBets(finalTime);
+    resolveMatchedBets(finalTime, resultGroup);
   };
 
   /**
@@ -1281,18 +1339,18 @@ export default function App() {
         `ตัดสินผล ${preview.length} คู่ของรอบ ${activeRoundObj?.name || rocketName || 'ปัจจุบัน'}`,
         `จ่ายผู้ชนะรวม ${totals.paid.toLocaleString()} pt · คืนคู่เสมอ ${totals.refund.toLocaleString()} pt`,
         `ค่าธรรมเนียมรวม ${totals.fee.toLocaleString()} pt`,
-        'ประกาศผลเข้ากลุ่ม LINE ทันที',
+        'แต่ละกลุ่มจะเห็นเฉพาะคู่ดวลของกลุ่มตัวเอง ระบบยังตัดสินทุกคู่ในรอบนี้',
       ] : [
         `รอบ ${activeRoundObj?.name || rocketName || 'ปัจจุบัน'} ไม่มีคู่ที่ต่อติด ไม่มีการจ่ายแต้ม`,
-        'ประกาศเวลาบินเข้ากลุ่ม LINE ทันที',
       ],
+      fields: [resultGroupField],
       confirmLabel: preview.length > 0 ? `ยืนยันและจ่าย ${preview.length} คู่` : 'ยืนยันและส่งผลเวลา',
     });
-    if (ok) handleSubmitOnsiteResult(timeSec);
+    if (ok) handleSubmitOnsiteResult(timeSec, ok.values.resultGroup);
   };
 
   // Settle bets and calculate payouts (instant, no animations)
-  const resolveMatchedBets = async (finalTime) => {
+  const resolveMatchedBets = async (finalTime, resultGroup) => {
     const timeSec = Number(finalTime);
     // The Worker settles on the price announced to the group; the form fields
     // can hold an edit that was never published.
@@ -1313,7 +1371,7 @@ export default function App() {
     });
 
     try {
-      const data = await runBackendFunction('adminResolveBets', [finalTime, tMin, tMax, activeRoundObj?.roundId || '']);
+      const data = await runBackendFunction('adminResolveBets', [finalTime, tMin, tMax, activeRoundObj?.roundId || '', resultGroup]);
       if (data && data.success === false) {
         // Partly settled or refused: nothing is paid twice, so a retry is safe.
         addToast(`ตัดสินผลไม่สำเร็จ: ${data.error || data.message || 'ไม่ทราบสาเหตุ'}`, 'error');
@@ -1548,9 +1606,9 @@ export default function App() {
 
   // Step 3: lock the round and tell the group the rocket is up. Same call as
   // the card on ประกาศและสรุปรายวัน; kept here so กระดานดวล has it too.
-  const closeForLaunch = async (group = 'ALL') => {
+  const closeForLaunch = async (group) => {
     try {
-      const res = await runBackendFunction('adminBroadcastRocketLaunched', [group || 'ALL']);
+      const res = await runBackendFunction('adminBroadcastRocketLaunched', [group]);
       if (res && res.success === false) {
         addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
       } else {
@@ -2238,9 +2296,12 @@ export default function App() {
                     </span>
                   </label>
 
+                  {nextRocketBroadcast && (
+                    <div className="w-full sm:max-w-64">{groupSelector('next-target', 'กลุ่มรับประกาศเปิดลำถัดไป')}</div>
+                  )}
                   <button
                     onClick={handleOpenNextRocket}
-                    disabled={isOpeningNextRocket}
+                    disabled={isOpeningNextRocket || (nextRocketBroadcast && !broadcastTargetGroup)}
                     className="py-3 px-6 bg-[#1E4DB7] hover:bg-[#1E4DB7] disabled:opacity-50 text-white font-semibold text-xs sm:text-sm rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Rocket size={16} />
@@ -2459,19 +2520,7 @@ export default function App() {
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <label htmlFor="quote-target" className={ui.label}>ประกาศลงกลุ่ม</label>
-                    <select
-                      id="quote-target"
-                      value={broadcastTargetGroup}
-                      onChange={(e) => setBroadcastTargetGroup(e.target.value)}
-                      className={ui.input}
-                    >
-                      <option value="ALL">ทุกกลุ่มดวล</option>
-                      {lineGroups.map((g, idx) => {
-                        const isRawId = !g.name || g.name.startsWith('C') || g.name.includes(g.id) || !isNaN(g.name);
-                        const displayName = !isRawId ? g.name : `กลุ่มดวลสด #${idx + 1} (${g.id.slice(-4)})`;
-                        return <option key={g.id} value={g.id}>เฉพาะ {displayName}</option>;
-                      })}
-                    </select>
+                    {groupSelector('quote-target', 'ประกาศลงกลุ่ม')}
                   </div>
                   <label htmlFor="quote-chotoy" className="min-h-[44px] flex items-center gap-2.5 px-3 rounded-md border border-[#C3C9D1] bg-white cursor-pointer">
                     <input
@@ -2493,7 +2542,7 @@ export default function App() {
                   >
                     ประกาศอื่นและสรุปรายวัน
                   </button>
-                  <button type="button" onClick={() => handleBroadcastFastQuote()} className={ui.primary}>
+                  <button type="button" disabled={!broadcastTargetGroup} onClick={() => handleBroadcastFastQuote()} className={ui.primary}>
                     <Send size={15} />
                     <span>
                       ประกาศราคา{targetMin && targetMax ? ` ${targetMin}–${targetMax} วิ` : ''} ลง{broadcastTargetGroup === 'ALL' ? 'ทุกกลุ่ม' : 'กลุ่มที่เลือก'}
@@ -2675,7 +2724,7 @@ export default function App() {
                     </div>
 
                     <div className="px-4 pb-4 flex flex-wrap items-center justify-end gap-3">
-                      <span className="text-[13px] text-[#5B636E] mr-auto">กดซ้ำได้ปลอดภัย คู่ที่จ่ายแล้วจะไม่ถูกจ่ายซ้ำ</span>
+                      <span className="text-[13px] text-[#5B636E] mr-auto">เลือกกลุ่ม LINE ในขั้นตอนยืนยัน · คู่ที่จ่ายแล้วจะไม่ถูกจ่ายซ้ำ</span>
                       <button type="button" onClick={() => handleConfirmSettle(timeSec, preview, totals)} disabled={!hasTime} className={ui.primary}>
                         {!hasTime ? 'กรอกเวลาบินก่อน' : preview.length > 0 ? `ยืนยันผล ${timeSec} วิ · จ่าย ${preview.length} คู่` : `ส่งผลเวลา ${timeSec} วิ · ไม่มีคู่ดวล`}
                       </button>
@@ -2684,6 +2733,7 @@ export default function App() {
                 </div>
 
                 <CorrectionPanel
+                  resultGroupField={resultGroupField}
                   run={runBackendFunction}
                   ask={ask}
                   addToast={addToast}
@@ -2759,8 +2809,10 @@ export default function App() {
                   <span className="text-[13px] text-[#16191D]">
                     <span className="font-semibold">บั้งไฟขึ้นแล้ว?</span> กดปุ่มนี้ทันทีเพื่อปิดรับดวลทุกกลุ่ม แผลที่ไม่มีคู่คืนแต้มอัตโนมัติ
                   </span>
+                  <div className="w-full sm:max-w-64">{groupSelector('launch-target', 'กลุ่มรับประกาศบั้งไฟออก')}</div>
                   <button
-                    onClick={() => closeForLaunch('ALL')}
+                    disabled={!broadcastTargetGroup}
+                    onClick={() => closeForLaunch(broadcastTargetGroup)}
                     style={{ backgroundColor: '#9A5B00', color: '#ffffff' }}
                     className="min-h-[40px] px-4 rounded-md text-[13px] font-semibold shrink-0 cursor-pointer"
                   >
@@ -3456,22 +3508,7 @@ export default function App() {
                   </div>
                 </div>
                 <div className="w-full sm:w-80">
-                  <select
-                    value={broadcastTargetGroup}
-                    onChange={(e) => setBroadcastTargetGroup(e.target.value)}
-                    className="w-full bg-white border border-[#C7D3F1] text-[#16191D] font-bold px-3 py-1.5 rounded-lg text-xs focus:ring-2 focus:ring-[#1E4DB7]/30 focus:outline-none"
-                  >
-                    <option value="ALL">ทุกกลุ่มดวล</option>
-                    {lineGroups.map((g, idx) => {
-                      const isRawId = !g.name || g.name.startsWith('C') || g.name.includes(g.id) || !isNaN(g.name);
-                      const displayName = !isRawId ? g.name : `กลุ่มดวลสด #${idx + 1} (${g.id.slice(-4)})`;
-                      return (
-                        <option key={g.id} value={g.id}>
-                          เฉพาะกลุ่ม: {displayName}
-                        </option>
-                      );
-                    })}
-                  </select>
+                  {groupSelector('broadcast-target', 'กลุ่มเป้าหมายการส่งข้อความ')}
                 </div>
               </div>
 
@@ -3501,7 +3538,7 @@ export default function App() {
                       </p>
                     </div>
                     <div className="space-y-1.5">
-                      <button
+                      <button disabled={!broadcastTargetGroup}
                         onClick={() => closeForLaunch(broadcastTargetGroup)}
                         style={{ backgroundColor: '#9A5B00', color: '#ffffff' }}
                         className="w-full py-2.5 px-3 bg-[#9A5B00] hover:bg-[#7A4800] text-white rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
@@ -3529,7 +3566,7 @@ export default function App() {
                         กรณีบั้งไฟมีปัญหา ยุติรอบการแข่งขัน ยกเลิกแผลดวลและโอนคืนเครดิตให้ผู้เล่น 100%
                       </p>
                     </div>
-                    <button
+                    <button disabled={!broadcastTargetGroup}
                       onClick={async () => {
                         const roundLabel = activeRoundObj?.name || rocketName || 'โมฆะ';
                         const ok = await ask({
@@ -3540,7 +3577,7 @@ export default function App() {
                         });
                         if (!ok) return;
                         try {
-                          const res = await runBackendFunction('adminBroadcastVoidRound', [broadcastTargetGroup || 'ALL']);
+                          const res = await runBackendFunction('adminBroadcastVoidRound', [broadcastTargetGroup]);
                           if (res && res.success === false) addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
                           else addToast('โมฆะรอบและคืนเงินแล้ว', 'success');
                         } catch (err) {
@@ -3564,10 +3601,10 @@ export default function App() {
                         ส่ง Flex Card กฎกติกา คีย์เวิร์ดต่ำ/สูง อัตราต่อรอง และวิธีจับคู่ลงกลุ่มดวลสด
                       </p>
                     </div>
-                    <button
+                    <button disabled={!broadcastTargetGroup}
                       onClick={async () => {
                         try {
-                          const res = await runBackendFunction('adminBroadcastRuleGuide', [broadcastTargetGroup || 'ALL']);
+                          const res = await runBackendFunction('adminBroadcastRuleGuide', [broadcastTargetGroup]);
                           if (res && res.success === false) addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
                           else addToast('ส่งกติกาแล้ว', 'info');
                         } catch {
@@ -3588,7 +3625,7 @@ export default function App() {
                         <span className="text-[12px] font-bold px-2 py-0.5 bg-[#E3EAFB] text-[#16191D] rounded-md">สรุปผล</span>
                       </div>
                       <p className="text-[12px] text-[#5B636E] font-sans leading-relaxed">
-                        ส่ง Flex สรุปคู่ดวลที่ตัดสินผลแล้วของวัน แยกตามบั้งไฟแต่ละลำ พร้อมผู้ชนะ/ผู้แพ้ทุกคู่
+                        แต่ละกลุ่มจะเห็นเฉพาะคู่ดวลของกลุ่มตัวเอง แยกตามบั้งไฟแต่ละลำ
                       </p>
                     </div>
                     <div className="space-y-1.5">
@@ -3599,9 +3636,9 @@ export default function App() {
                         onChange={(e) => { setSummaryDay(e.target.value); setSummaryPreview(null); }}
                         className="w-full py-1.5 px-2 bg-white border border-[#C7D3F1] rounded-lg text-[12px] font-bold text-[#16191D]"
                       />
-                      {summaryPreview && (
+                      {summaryPreview?.target === broadcastTargetGroup && summaryPreview.day === summaryDay && (
                         <div className="bg-white border border-[#C7D3F1] rounded-lg p-2 space-y-1 max-h-40 overflow-y-auto">
-                          {summaryPreview.count === 0 ? (
+                          {summaryPreview.rounds.length === 0 ? (
                             <p className="text-[12px] text-[#5B636E] text-center">ยังไม่มีคู่ดวลที่ตัดสินผลในวันนี้</p>
                           ) : (
                             summaryPreview.rounds.map((r) => (
@@ -3614,23 +3651,26 @@ export default function App() {
                         </div>
                       )}
                       <button
-                        disabled={summaryBusy}
+                        disabled={summaryBusy || !broadcastTargetGroup || !summaryDay}
                         onClick={async () => {
                           setSummaryBusy(true);
                           try {
-                            const res = await runBackendFunction('adminGetDailySummary', [summaryDay]);
+                            const res = await runBackendFunction('adminGetDailySummary', [summaryDay, broadcastTargetGroup]);
                             if (!res || res.success === false) {
                               addToast(`โหลดสรุปไม่สำเร็จ: ${res?.error || 'ไม่ทราบสาเหตุ'}`, 'warning');
                             } else {
                               const byRound = new Map();
                               for (const o of res.orders || []) {
-                                const key = o.roundId || o.inFlightRoundId || `name:${o.rocketName || 'บั้งไฟสด'}`;
-                                const r = byRound.get(key) || { key, name: o.rocketName || 'บั้งไฟสด', pairs: 0, fees: 0 };
+                                const group = resultGroups.find(g => g.value === o.groupId);
+                                if (!group || (broadcastTargetGroup !== 'ALL' && group.value !== broadcastTargetGroup)) continue;
+                                const key = `${o.groupId}:${o.roundId || o.inFlightRoundId || o.rocketName || 'บั้งไฟสด'}`;
+                                const name = o.settledRoundName || o.rocketName || 'บั้งไฟสด';
+                                const r = byRound.get(key) || { key, name: `${group.label} · ${name}`, pairs: 0, fees: 0 };
                                 r.pairs += 1;
                                 r.fees += Number(o.commission) || 0;
                                 byRound.set(key, r);
                               }
-                              setSummaryPreview({ count: res.count || 0, rounds: [...byRound.values()] });
+                              setSummaryPreview({ target: broadcastTargetGroup, day: summaryDay, rounds: [...byRound.values()] });
                             }
                           } catch {
                             addToast('โหลดสรุปไม่สำเร็จ', 'danger');
@@ -3643,17 +3683,17 @@ export default function App() {
                         <span>ดูตัวอย่างสรุป</span>
                       </button>
                       <button
-                        disabled={summaryBusy}
+                        disabled={summaryBusy || !broadcastTargetGroup || !summaryDay}
                         onClick={async () => {
                           const ok = await ask({
-                            title: `ส่งสรุปผลวันที่ ${summaryDay} เข้ากลุ่ม LINE?`,
-                            items: ['การ์ดแสดงผู้ชนะและผู้แพ้ของแต่ละออเดอร์ ไม่มียอดเงิน', 'ส่งแล้วยกเลิกไม่ได้'],
+                            title: `ส่งสรุปผลวันที่ ${summaryDay} ไปยัง ${destinationLabel}?`,
+                            items: ['แต่ละกลุ่มเห็นเฉพาะคู่ดวลของกลุ่มตัวเอง ไม่มียอดเงิน', 'ส่งแล้วยกเลิกไม่ได้'],
                             confirmLabel: 'ส่งเข้ากลุ่ม',
                           });
                           if (!ok) return;
                           setSummaryBusy(true);
                           try {
-                            const res = await runBackendFunction('adminBroadcastDailySummary', [summaryDay, broadcastTargetGroup || 'ALL']);
+                            const res = await runBackendFunction('adminBroadcastDailySummary', [summaryDay, broadcastTargetGroup]);
                             if (res && res.success === false) addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
                             else addToast(`ส่งสรุปผลประจำวันแล้ว (${res?.count ?? 0} คู่)`, 'info');
                           } catch {
@@ -3715,7 +3755,7 @@ export default function App() {
                   {/* Action Buttons */}
                   <div className="flex justify-between items-center gap-3 flex-wrap">
                     <span className="text-[12px] text-[#8A929D] font-sans">
-                      ส่งไปยัง: <strong className="text-[#16191D]">{broadcastTargetGroup === 'ALL' ? 'ทุกกลุ่มดวลสด' : 'กลุ่มที่เลือก'}</strong>
+                      ส่งไปยัง: <strong className="text-[#16191D]">{destinationLabel}</strong>
                     </span>
                     <div className="flex gap-2">
                       {customBroadcastText && (
@@ -3727,12 +3767,12 @@ export default function App() {
                         </button>
                       )}
                       <button
-                        disabled={isSendingBroadcast || !customBroadcastText.trim()}
+                        disabled={!broadcastTargetGroup || isSendingBroadcast || !customBroadcastText.trim()}
                         onClick={async () => {
                           if (!customBroadcastText.trim()) return;
                           setIsSendingBroadcast(true);
                           try {
-                            const res = await runBackendFunction('sendAdminMessageToLine', [broadcastTargetGroup || 'ALL', customBroadcastText.trim()]);
+                            const res = await runBackendFunction('sendAdminMessageToLine', [broadcastTargetGroup, customBroadcastText.trim()]);
                             if (res && res.success === false) {
                               addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
                             } else {
@@ -3812,11 +3852,11 @@ export default function App() {
                           เปลี่ยน Group ID
                         </button>
                       )}
-                      <button
+                      <button disabled={!activeGroupId}
                         onClick={async () => {
                           const testPushToastId = addToast('กำลังทดสอบส่ง Push...', 'info');
                           try {
-                            const testRes = await runBackendFunction('adminTestPushGroupMessage', [activeGroupId || 'ALL']);
+                            const testRes = await runBackendFunction('adminTestPushGroupMessage', [activeGroupId]);
                             removeToast(testPushToastId);
                             if (testRes && testRes.success) {
                               addToast('ทดสอบส่ง Push สำเร็จ', 'success');

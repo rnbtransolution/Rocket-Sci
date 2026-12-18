@@ -1,4 +1,4 @@
-import { Env } from './types.js';
+import { Env, Order } from './types.js';
 import { state } from './state.js';
 
 /**
@@ -15,6 +15,11 @@ const GROUP_ID_RE = /^[CR][0-9a-f]{32}$/i;
 
 export function isUsableGroupId(gid: unknown): gid is string {
   return typeof gid === 'string' && GROUP_ID_RE.test(gid.trim()) && !RETIRED_GROUP_IDS.has(gid.trim());
+}
+
+/** Public cards can only include orders positively associated with their destination. */
+export function ordersForGroup(orders: Order[], id: string): Order[] {
+  return isUsableGroupId(id) ? orders.filter(o => o?.groupId === id) : [];
 }
 
 /** Keep only well-formed, non-retired group entries. */

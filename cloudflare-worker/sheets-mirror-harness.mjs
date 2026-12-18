@@ -90,7 +90,8 @@ check('transaction copies carry the ledger revision and the entry time', /sheetV
 check('versions come from the ledger revision, not the send time', /return Number\(v\?\._rev\) \|\| Number\(v\?\.rev\) \|\| 1;/.test(q) && !/sheetVersion\(\)/.test(q));
 check('a write counts only on the script\'s success answer, with retries and a failure log',
   /data\?\.success === false \|\| data\?\.ok === false/.test(q) && /const delays = \[0, 2000, 6000\]/.test(q) && /SHEET_SYNC_FAILURES/.test(q));
-const sync = idx.slice(idx.indexOf("functionName === 'syncWithSheets'"), idx.indexOf("functionName === 'sendAdminMessageToLine'"));
+const syncAt = idx.indexOf("functionName === 'syncWithSheets'");
+const sync = idx.slice(syncAt, idx.indexOf("functionName === 'sendAdminMessageToLine'", syncAt));
 check('the sheet check never feeds sheet data into the view', /players: kvPlayers,\n\s+transactions: \(kvTx as any\[\]\)\.map\(maskPayoutTx\),/.test(sync) && !/rawMerged|sheetsData\.transactions/.test(sync));
 check('  and reads the sheet by authenticated POST, not the public GET', /functionName: 'reconciliationSnapshot'/.test(sync) && !/action=getDashboardData/.test(sync));
 
