@@ -28,7 +28,7 @@ import {
   type PinVerdict,
 } from './dangerPin.js';
 import { RocketStateDO } from './stateDO.js';
-import { filterLineGroups, isUsableGroupId, lineGroupName, purgeRetiredGroups } from './lineGroups.js';
+import { ordersForGroup, filterLineGroups, isUsableGroupId, lineGroupName, purgeRetiredGroups } from './lineGroups.js';
 import {
   issueSessionToken,
   verifySessionToken,
@@ -162,15 +162,17 @@ function formatOrderForDashboard(b: Order): any {
   };
 }
 
-async function resolveTargetGroupIds(target: string | undefined, env: Env): Promise<string[]> {
-  if (target && target !== 'ALL' && target !== 'GROUP_STREAM') {
-    if (target.startsWith('PL')) {
-      const rawLine = await state(env).get(`RAW_LINE_${target}`);
-      if (rawLine) return [rawLine];
-    }
-    return [target];
-  }
+// Zero-based destination argument. The old correction PIN still occupies slot 2.
+const groupArgument = new Map<string, number>([
+  ['adminResolveBets', 4], ['adminResolveInFlightRound', 2], ['adminCorrectFlightTime', 3],
+  ['adminGetDailySummary', 1], ['adminBroadcastDailySummary', 1],
+  ['adminOpenNextRocket', 0], ['adminVoidInFlightRound', 1],
+  ['adminBroadcastRocketLaunched', 0], ['adminBroadcastFinalCall', 0], ['adminBroadcastQuote', 0],
+  ['adminBroadcastVoidRound', 0], ['adminBroadcastRuleGuide', 0], ['adminBroadcastScamWarning', 0],
+  ['adminTestPushGroupMessage', 0], ['sendAdminMessageToLine', 0],
+]);
 
+async function connectedGroupIds(env: Env): Promise<string[]> {
   const targetSet = new Set<string>();
   const activeGroupId = await state(env).get('ACTIVE_GROUP_ID');
   if (isUsableGroupId(activeGroupId)) {
@@ -296,6 +298,14 @@ async function settleOrdersAtomically(
     }
   }
   return { settled, failed };
+}
+
+// Filter only at delivery. Settlement and player DMs still cover the entire round.
+async function sendRoundResults(targets: string[], name: string, seconds: number, quote: string | undefined, orders: Order[], env: Env) {
+  await Promise.all(targets.map(to => {
+    const card = generateSettlementFlex(name, seconds, quote, ordersForGroup(orders, to));
+    return pushToLine(to, card, env);
+  }));
 }
 
 /**
@@ -853,6 +863,29 @@ if (
             status: 401,
             headers: { 'Content-Type': 'application/json', ...corsHeaders },
           });
+        }
+
+        // Resolve before any changes. An omitted destination must never expand to multiple groups.
+        let groupTargets: string[] = [];
+        const groupArg = groupArgument.get(functionName);
+        const privateSummary = functionName === 'adminGetDailySummary' && args[1] === undefined;
+        const silentOpen = functionName === 'adminOpenNextRocket' && args[6] === false;
+        if (groupArg !== undefined && !privateSummary && !silentOpen) {
+          const selected = args[groupArg];
+          if (functionName === 'sendAdminMessageToLine' && typeof selected === 'string' && /^(U|PL)/.test(selected)) {
+            const line = selected.startsWith('PL') ? await state(env).get(`RAW_LINE_${selected}`) : selected;
+            if (line?.startsWith('U')) groupTargets = [line];
+          } else {
+            const available = await connectedGroupIds(env);
+            if (selected === 'ALL' || (selected === undefined && available.length <= 1)) {
+              groupTargets = available;
+            } else if (available.includes(selected)) {
+              groupTargets = [selected];
+            } else if (selected !== 'NONE' || available.length !== 0) {
+              return Response.json({ success: false, error: 'กรุณารีเฟรชแล้วเลือกกลุ่ม LINE ที่จะรับข้อความอีกครั้ง' },
+                { status: 400, headers: corsHeaders });
+            }
+          }
         }
 
         let result: any = null;
@@ -2034,7 +2067,6 @@ if (
           // Parks Rocket A (and its locked matched orders) into IN_FLIGHT_ROUNDS
           // and immediately opens ACTIVE_ROUND for Rocket B so players can place
           // and match orders on Rocket B while Rocket A is still flying.
-          const target = args[0] || 'ALL';
           const nextName = (args[1] && String(args[1]).trim()) ? String(args[1]).trim() : 'บั้งไฟลำถัดไป';
           const mode = args[2] === 'quote' ? 'quote' : 'pre_quote';
           const min = Number(args[3]) || 330;
@@ -2079,7 +2111,7 @@ if (
           let sendResults: any[] = [];
           let targets: string[] = [];
           if (broadcastLine) {
-            targets = await resolveTargetGroupIds(target, env);
+            targets = groupTargets;
             if (targets.length > 0) {
               const payload = mode === 'quote'
                 ? generateQuoteFlex(nextName, min, max, isChotoy, true)
@@ -2113,7 +2145,6 @@ if (
 
         } else if (functionName === 'adminVoidInFlightRound') {
           const roundId = String(args[0] || '').trim();
-          const target = args[1] || 'ALL';
           // No danger PIN since 16 Dec 2026 (client asked for a faster void at
           // the launch site). The console's confirm dialog is the only step;
           // args[2] is ignored so older consoles still work.
@@ -2130,7 +2161,7 @@ if (
               failed: voidRes.failed,
             };
           } else {
-            const targets = await resolveTargetGroupIds(target, env);
+            const targets = groupTargets;
             if (targets.length > 0) {
               const voidFlex = generateVoidRoundFlex(voidRes.roundName);
               await Promise.all(targets.map((to) => pushToLine(to, voidFlex, env)));
@@ -2606,9 +2637,8 @@ if (
             },
           };
         } else if (functionName === 'sendAdminMessageToLine') {
-          const target = args[0];
           const messageText = args[1];
-          const targets = await resolveTargetGroupIds(target, env);
+          const targets = groupTargets;
 
           const isObjMsg = typeof messageText === 'object' && messageText !== null;
           const cleanMsg = !isObjMsg ? String(messageText || '').replace(/\s+/g, '').toLowerCase() : '';
@@ -2636,6 +2666,7 @@ if (
           } else if (targets.length === 0) {
             result = { success: false, error: 'ไม่พบกลุ่ม LINE ที่เชื่อมต่อ (กรุณาตรวจสอบ Active Group ID)' };
           } else {
+            let board: Order[] | undefined;
             let payload: any = messageText;
             const isObj = isObjMsg;
             const clean = cleanMsg;
@@ -2686,8 +2717,7 @@ if (
               } else if (clean === 'ฝากเงิน' || clean === 'เติมเงิน' || clean === 'deposit' || clean === 'ฝาก') {
                 payload = generateDepositFlex(await getPaymentBank(env));
               } else if (clean === 'กระดานดวล' || clean === 'กระดาน' || clean === 'board') {
-                const pending = await getPendingOrdersList(env);
-                payload = generatePendingBoardFlex(pending);
+                board = await getPendingOrdersList(env);
               } else if (clean === 'ปิดรับดวล' || clean === 'ปิดรอบ' || clean === 'ล็อครอบ') {
                 const roundStr = await state(env).get('ACTIVE_ROUND');
                 const round = roundStr ? JSON.parse(roundStr) : { name: 'บั้งไฟสด', targetMin: 330, targetMax: 380 };
@@ -2717,7 +2747,10 @@ if (
               }
             }
 
-            const sendResults = await Promise.all(targets.map((to) => pushToLine(to, payload, env)));
+            const sendResults = await Promise.all(targets.map((to) => {
+              const card = board ? generatePendingBoardFlex(ordersForGroup(board, to)) : payload;
+              return pushToLine(to, card, env);
+            }));
             const allSuccess = sendResults.every((r) => r.success);
             const quotaError = sendResults.find((r) => r.code === 429);
 
@@ -2743,7 +2776,6 @@ if (
             };
           }
         } else if (functionName === 'adminBroadcastRocketLaunched' || functionName === 'adminBroadcastFinalCall') {
-          const target = args[0];
           const roundStr = await state(env).get('ACTIVE_ROUND');
           const round = roundStr ? JSON.parse(roundStr) : { name: 'บั้งไฟสด', targetMin: 330, targetMax: 380 };
           // A settled or voided rocket stays finished. Flipping it back to
@@ -2765,7 +2797,7 @@ if (
 
           const rocketLaunchFlex = generateRocketLaunchedFlex(round.name, launchQuoteLine(round));
 
-          const targets = await resolveTargetGroupIds(target, env);
+          const targets = groupTargets;
           if (targets.length === 0) {
             result = { success: false, error: 'ไม่พบกลุ่ม LINE ที่เชื่อมต่อ', round };
           } else {
@@ -2793,7 +2825,6 @@ if (
             };
           }
         } else if (functionName === 'adminBroadcastQuote') {
-          const target = args[0];
           const name = (args[1] && String(args[1]).trim()) ? String(args[1]).trim() : 'ช่างบั้งไฟสด';
           const min = Number(args[2]) || 330;
           const max = Number(args[3]) || 380;
@@ -2895,7 +2926,7 @@ if (
 
           const quoteFlex = generateQuoteFlex(roundData.name, min, max, isChotoy);
 
-          const targets = await resolveTargetGroupIds(target, env);
+          const targets = groupTargets;
           if (targets.length === 0) {
             result = { success: false, error: 'ไม่พบกลุ่ม LINE ที่เชื่อมต่อ (กรุณาตรวจสอบ Active Group ID)' };
           } else {
@@ -2926,7 +2957,6 @@ if (
           }
           }
         } else if (functionName === 'adminBroadcastVoidRound') {
-          const target = args[0];
           // No danger PIN since 16 Dec 2026, same as the in-flight void; args[1] ignored.
           const roundStr = await state(env).get('ACTIVE_ROUND');
           const round = roundStr ? JSON.parse(roundStr) : { name: 'บั้งไฟสด', targetMin: 330, targetMax: 380 };
@@ -2938,7 +2968,7 @@ if (
 
           const voidOutcome = await voidAllRoundOrders(env, ctx);
 
-          const targets = await resolveTargetGroupIds(target, env);
+          const targets = groupTargets;
           if (voidOutcome.failed > 0) {
             // The group is not told the round is void while stakes are held.
             result = {
@@ -2974,9 +3004,8 @@ if (
             };
           }
         } else if (functionName === 'adminBroadcastRuleGuide') {
-          const target = args[0];
           const ruleFlex = generateRuleGuideFlex();
-          const targets = await resolveTargetGroupIds(target, env);
+          const targets = groupTargets;
           if (targets.length === 0) {
             result = { success: false, error: 'ไม่พบกลุ่ม LINE ที่เชื่อมต่อ' };
           } else {
@@ -3003,10 +3032,9 @@ if (
             };
           }
         } else if (functionName === 'adminBroadcastScamWarning') {
-          const target = args[0];
           const warnFlex = generateRocketLaunchedFlex();
 
-          const targets = await resolveTargetGroupIds(target, env);
+          const targets = groupTargets;
           if (targets.length === 0) {
             result = { success: false, error: 'ไม่พบกลุ่ม LINE ที่เชื่อมต่อ' };
           } else {
@@ -3033,8 +3061,7 @@ if (
             };
           }
         } else if (functionName === 'adminTestPushGroupMessage') {
-          const target = args[0];
-          const targets = await resolveTargetGroupIds(target, env);
+          const targets = groupTargets;
           if (targets.length === 0) {
             result = { success: false, error: 'ไม่พบกลุ่ม LINE ที่เชื่อมต่อ — กรุณาตรวจสอบ Active Group ID' };
           } else {
@@ -3133,7 +3160,7 @@ if (
             rounds: rounds.map(({ orders, ...r }) => ({ ...r, corrected: orders.some((o: any) => Array.isArray(o.corrections) && o.corrections.length > 0) })),
           };
         } else if (functionName === 'adminCorrectFlightTime') {
-          // args: [roundKey, newFinalSeconds] (a third PIN arg from older consoles is ignored)
+          // args: [roundKey, newFinalSeconds, unusedLegacyPin, resultGroup]
           // A wrong flight time is corrected by re-settling every pair of the
           // round on the right one: the old payout is taken back and the new
           // result paid, per order, in ONE atomic ledger step. A balance may go
@@ -3202,9 +3229,12 @@ if (
               for (const entry of Object.values(res.transactions || {})) mirrorTransactionToSheets(entry as any, env, ctx);
 
               // Group: corrected result, winners and losers only (no amounts).
-              const targets = await resolveTargetGroupIds('ALL', env);
-              const groupFlex = generateCorrectedSettlementFlex(target.name, oldTime, newTime, corrected);
-              await Promise.all(targets.map((to) => pushToLine(to, groupFlex, env)));
+              const targets = groupTargets;
+              await Promise.all(targets.map((to) => {
+                const local = ordersForGroup(corrected, to);
+                if (!local.length) return;
+                return pushToLine(to, generateCorrectedSettlementFlex(target.name, oldTime, newTime, local), env);
+              }));
 
               // Each player whose money moved hears it privately, with the amount.
               await Promise.all(moved
@@ -3664,16 +3694,12 @@ if (
           // The admin sees the failure in the console response below.
           let dmReport: { sent: number; failed: number } | undefined;
           if (settleFailures.length === 0) {
-            const targets = await resolveTargetGroupIds('ALL', env);
+            const targets = groupTargets;
             const roundName = activeRound.name || 'บั้งไฟสด';
             const cardOrders = earlier.length > 0
               ? await roundSettledOrders(settledSoFar, resolvedOrders, env)
               : resolvedOrders;
-            if (targets.length > 0) {
-              // Flight time and every pair's winner and loser, in one card.
-              const settleFlex = generateSettlementFlex(roundName, finalSeconds, quoteLine, cardOrders);
-              await Promise.all(targets.map((to) => pushToLine(to, settleFlex, env)));
-            }
+            await sendRoundResults(targets, roundName, finalSeconds, quoteLine, cardOrders, env);
             // Then each player privately, with amounts.
             dmReport = await dmSettlementResults(roundName, finalSeconds, cardOrders, env);
           }
@@ -3688,16 +3714,20 @@ if (
         } else if (functionName === 'adminGetDailySummary' || functionName === 'adminBroadcastDailySummary') {
           // Daily duel summary, one card per rocket round. args: [day?, target?]
           const day = /^\d{4}-\d{2}-\d{2}$/.test(String(args[0] || '')) ? String(args[0]) : bangkokDay();
-          const orders = await getDailySettledOrders(day, env);
-          const flex = generateDailySummaryFlex(day, orders);
+          const daily = await getDailySettledOrders(day, env);
+          const targets = groupTargets;
+          const batches = targets.map(to => ({ to, rows: ordersForGroup(daily, to) }));
+          // Only the unscoped, admin-only report includes historical rows without a group.
+          const orders = privateSummary ? daily : batches.flatMap(b => b.rows);
           if (functionName === 'adminGetDailySummary') {
+            const flex = privateSummary || targets.length === 1 ? generateDailySummaryFlex(day, orders) : undefined;
             result = { success: true, day, count: orders.length, orders: orders.map(formatOrderForDashboard), flex };
           } else {
-            const targets = await resolveTargetGroupIds(args[1] || 'ALL', env);
             if (targets.length === 0) {
               result = { success: false, error: 'ไม่พบกลุ่ม LINE ที่เชื่อมต่อ' };
             } else {
-              const sendResults = await Promise.all(targets.map((to) => pushToLine(to, flex, env)));
+              const sendResults = await Promise.all(batches.map(({ to, rows }) =>
+                pushToLine(to, generateDailySummaryFlex(day, rows), env)));
               const allSuccess = sendResults.every((r) => r.success);
               const quotaError = sendResults.find((r) => r.code === 429);
               await appendChatLog(env, {
@@ -3787,17 +3817,13 @@ if (
             // so pairs paid by an earlier attempt are read back from it.
             let dmReport: { sent: number; failed: number } | undefined;
             if (settleFailures.length === 0) {
-              const targets = await resolveTargetGroupIds('ALL', env);
+              const targets = groupTargets;
               const roundName = targetRound.name || 'บั้งไฟสด';
               const roundOrders = (targetRound.matchedOrders || [])
                 .map((o) => o?.orderNumber)
                 .filter((n): n is string => !!n && !unquoted.has(n));
               const cardOrders = await roundSettledOrders(roundOrders, resolvedOrders, env);
-              if (targets.length > 0) {
-                // Flight time and every pair's winner and loser, in one card.
-                const settleFlex = generateSettlementFlex(roundName, finalSeconds, quoteLine, cardOrders);
-                await Promise.all(targets.map((to) => pushToLine(to, settleFlex, env)));
-              }
+              await sendRoundResults(targets, roundName, finalSeconds, quoteLine, cardOrders, env);
               // Then each player privately, with amounts.
               dmReport = await dmSettlementResults(roundName, finalSeconds, cardOrders, env);
             }

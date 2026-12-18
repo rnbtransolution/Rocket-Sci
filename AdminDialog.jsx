@@ -17,7 +17,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
  *   confirmLabel   says what happens ("ปิดรอบและคืน 400 pt"), never just "ตกลง"
  *   tone           'primary' (default) | 'danger' — danger is for irreversible actions
  *   typeToConfirm  text the admin must type before confirming (irreversible actions)
- *   fields         [{ name, label, type, inputMode, defaultValue, placeholder, validate(v) → error|null }]
+ *   fields         [{ name, label, type, options, inputMode, defaultValue, placeholder, validate(v) → error|null }]
  *   extraAction    { label, value, tone } — a second way out; resolves { action: value, values }
  *   cancelLabel    text of the cancel button (default "ยกเลิก")
  *
@@ -90,7 +90,7 @@ function AdminDialog({ request, onClose }) {
         aria-modal="true"
         aria-labelledby="admin-dialog-title"
         onSubmit={submit}
-        className="w-full max-w-[440px] bg-white rounded-[10px] border border-[#D9DDE2] shadow-[0_12px_32px_rgba(22,25,29,0.16)] text-[#16191D]"
+        className="w-full max-w-[440px] max-h-full overflow-y-auto bg-white rounded-[10px] border border-[#D9DDE2] shadow-[0_12px_32px_rgba(22,25,29,0.16)] text-[#16191D]"
       >
         <div className="px-5 pt-5 flex flex-col gap-3">
           <h2 id="admin-dialog-title" className={`m-0 text-[17px] font-semibold ${danger ? 'text-[#B42318]' : ''}`}>{title}</h2>
@@ -121,21 +121,29 @@ function AdminDialog({ request, onClose }) {
 
           {fields.map((f, i) => {
             const showError = submitted && errors[f.name];
+            const control = {
+              id: `admin-dialog-${f.name}`,
+              ref: i === 0 && !typeToConfirm ? firstInputRef : undefined,
+              value: values[f.name],
+              onChange: (e) => {
+                const value = e.target.value;
+                setValues((v) => ({ ...v, [f.name]: value }));
+              },
+              'aria-invalid': showError ? 'true' : undefined,
+              className: `${inputClass} ${showError ? 'border-[#B42318]' : 'border-[#C3C9D1]'}`,
+            };
             return (
               <div key={f.name} className="flex flex-col gap-1.5">
-                <label htmlFor={`admin-dialog-${f.name}`} className="text-[13px] font-medium">{f.label}</label>
-                <input
-                  id={`admin-dialog-${f.name}`}
-                  ref={i === 0 && !typeToConfirm ? firstInputRef : undefined}
-                  type={f.type || 'text'}
-                  inputMode={f.inputMode}
-                  autoComplete="off"
-                  placeholder={f.placeholder}
-                  value={values[f.name]}
-                  onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))}
-                  aria-invalid={showError ? 'true' : undefined}
-                  className={`${inputClass} ${showError ? 'border-[#B42318]' : 'border-[#C3C9D1]'}`}
-                />
+                <label htmlFor={control.id} className="text-[13px] font-medium">{f.label}</label>
+                {f.type === 'select' ? (
+                  <select {...control}>
+                    {f.options.map(({ value, label }) => (
+                      <option key={value} value={value} disabled={!value}>{label}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input {...control} type={f.type || 'text'} inputMode={f.inputMode} autoComplete="off" placeholder={f.placeholder} />
+                )}
                 {showError && <span className="text-[13px] text-[#B42318]">{errors[f.name]}</span>}
               </div>
             );

@@ -82,7 +82,7 @@ const when = (ts) => (Number(ts) > 0
 const clock = (ts) => new Date(ts).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Bangkok' });
 const dayLabel = (ts) => new Date(ts).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' });
 
-export function CorrectionPanel({ run, ask, addToast, ui, onDone, refreshKey }) {
+export function CorrectionPanel({ resultGroupField, run, ask, addToast, ui, onDone, refreshKey }) {
   const [rounds, setRounds] = useState([]);
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState(null);
@@ -111,7 +111,7 @@ export function CorrectionPanel({ run, ask, addToast, ui, onDone, refreshKey }) 
       items: [
         'ระบบดึงเงินที่จ่ายตามเวลาเดิมคืน แล้วจ่ายใหม่ตามเวลาที่ถูกต้อง',
         'ผู้เล่นที่ใช้เงินรางวัลไปแล้ว ยอดอาจติดลบ และเล่นต่อไม่ได้จนกว่าจะเติม',
-        'กลุ่ม LINE ได้รับการ์ดแก้ไขผล ผู้เล่นที่ยอดเปลี่ยนได้รับแจ้งทาง DM',
+        'กลุ่มที่เลือกได้รับการ์ดแก้ไขผล ผู้เล่นที่ยอดเปลี่ยนได้รับแจ้งทาง DM',
         `แก้ได้ถึง ${dayLabel(r.cutoff)} ${clock(r.cutoff)} น.`,
       ],
       fields: [
@@ -123,13 +123,14 @@ export function CorrectionPanel({ run, ask, addToast, ui, onDone, refreshKey }) 
           placeholder: String(r.finalTime),
           validate: (v) => (Number(v) > 0 ? (Number(v) === r.finalTime ? 'เป็นเวลาเดิม' : null) : 'กรอกเวลาบิน'),
         },
+        resultGroupField,
       ],
       confirmLabel: 'แก้ผลและคำนวณใหม่',
     });
     if (!ok) return;
     setBusyKey(r.key);
     try {
-      const res = await run('adminCorrectFlightTime', [r.key, Number(ok.values.time)]);
+      const res = await run('adminCorrectFlightTime', [r.key, Number(ok.values.time), null, ok.values.resultGroup]);
       if (!res || res.success === false) {
         addToast(`แก้ผลไม่สำเร็จ: ${res?.error || 'เกิดข้อผิดพลาด'}`, 'danger');
         return;

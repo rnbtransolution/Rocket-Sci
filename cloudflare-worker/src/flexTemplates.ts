@@ -310,7 +310,7 @@ export function generateSettlementFlex(name: string, finalSeconds: number, quote
             ...duelTable(shown),
             ...(orders.length > shown.length ? [note(`และอีก ${orders.length - shown.length} คู่`, 'sm')] : []),
           ]
-        : [note('รอบนี้ไม่มีคู่ดวล แต้มของทุกคนไม่เปลี่ยน', 'sm')],
+        : [note('รอบนี้ไม่มีคู่ดวลในกลุ่มนี้', 'sm')],
     })
   );
 }
