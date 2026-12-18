@@ -39,8 +39,8 @@ globalThis.fetch = async (url, init) => {
   if (String(url).endsWith('/summary')) return new Response(JSON.stringify({ groupName: 'Test Group' }), { status: 200 });
   return new Response('{}', { status });
 };
-// 'limited' = a signed session with the limited 'admin' role (the Admin1 key it
-// used to stand for was retired 16 Dec 2026).
+// 'limited' = a signed session with the limited 'admin' role. Since Round 12
+// no stored login holds that role, so the session itself is refused (401).
 const limitedSession = await issueSessionToken('Operator', 'admin', 'test_session_secret_0123456789');
 async function rpc(functionName, args = [], key = 'super') {
   const auth = key === 'limited' ? { 'x-admin-session': limitedSession } : { 'x-admin-key': key };
@@ -49,6 +49,8 @@ async function rpc(functionName, args = [], key = 'super') {
     body: JSON.stringify({ functionName, args }),
   }), env, ctx);
   const json = await response.json();
+  // A refused session comes back as 401 with no data: count it as a refusal.
+  if (response.status === 401) return { success: false, status: 401, ...json };
   return json.data ?? json;
 }
 

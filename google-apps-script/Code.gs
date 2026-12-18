@@ -45,7 +45,7 @@ try {
  * writing a shared secret from a network-reachable endpoint would let anyone who
  * learned the key overwrite the mirror's configuration.
  */
-function bootstrapScriptSecrets_(lineToken, slipKey, adminKey, lineSecret, admin1Key) {
+function bootstrapScriptSecrets_(lineToken, slipKey, adminKey, lineSecret) {
   // Private (trailing underscore) so google.script.run can never reach it —
   // as a public function it let anyone overwrite ADMIN_API_KEY. Set the values
   // in Project Settings → Script properties instead.
@@ -55,7 +55,6 @@ function bootstrapScriptSecrets_(lineToken, slipKey, adminKey, lineSecret, admin
   props.setProperty('SLIP_API_KEY', String(slipKey));
   props.setProperty('ADMIN_API_KEY', String(adminKey));
   if (lineSecret) props.setProperty('LINE_CHANNEL_SECRET', String(lineSecret));
-  if (admin1Key) props.setProperty('ADMIN1_API_KEY', String(admin1Key));
   props.setProperty('ALLOW_LINE_WEBHOOK', 'false'); // Node is the single LINE writer
   return { ok: true, keys: Object.keys(props.getProperties()) };
 }

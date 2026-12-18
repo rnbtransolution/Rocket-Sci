@@ -662,6 +662,37 @@ export class StateStore {
     }
   }
 
+  // ── authoritative reads/writes (admin logins) ──────────────────────────────
+
+  /**
+   * Read from the Durable Object only. Throws when it cannot be reached: a
+   * login check must never be answered from the KV mirror, which can still
+   * hold a deleted or downgraded account.
+   */
+  async getAuthoritative(key: string): Promise<string | null> {
+    const stub = this.stub();
+    if (!stub) throw new Error('auth_store_unavailable');
+    try {
+      return (await stub.get(key)) ?? null;
+    } catch (err) {
+      this.tripCircuit(err);
+      throw new Error('auth_store_unavailable');
+    }
+  }
+
+  /** Write to the Durable Object only; throws instead of falling back to KV. */
+  async putAuthoritative(key: string, value: string): Promise<void> {
+    const stub = this.stub();
+    if (!stub) throw new Error('auth_store_unavailable');
+    try {
+      await stub.put(key, value, 0);
+    } catch (err) {
+      this.tripCircuit(err);
+      throw new Error('auth_store_unavailable');
+    }
+    if (!isEphemeral(key)) this.env.KV_CACHE.put(key, value).catch(() => {});
+  }
+
   // ── put ──────────────────────────────────────────────────────────────────
 
   async put(key: string, value: string, opts?: StatePutOptions): Promise<void> {

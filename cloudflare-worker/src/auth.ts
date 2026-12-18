@@ -71,6 +71,8 @@ export interface SessionClaims {
   iat: number;
   /** Expiry, seconds since epoch. */
   exp: number;
+  /** The login's session generation when this token was issued. */
+  gen?: string;
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {
@@ -121,7 +123,8 @@ export async function issueSessionToken(
   role: AdminRole,
   secret: string,
   ttlSeconds: number = TOKEN_TTL_SECONDS,
-  scope: SessionScope = 'full'
+  scope: SessionScope = 'full',
+  gen?: string
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const claims: SessionClaims = {
@@ -130,6 +133,7 @@ export async function issueSessionToken(
     scope,
     iat: now,
     exp: now + ttlSeconds,
+    ...(gen ? { gen } : {}),
   };
   const payload = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
   const signature = base64UrlEncode(await hmac(secret, payload));
