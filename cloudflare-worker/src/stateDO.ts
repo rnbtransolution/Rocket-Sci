@@ -732,12 +732,23 @@ export class RocketStateDO extends DurableObject<Env> {
     await this.ready;
     const current = this.live(key);
     if ((current ?? null) !== (expected ?? null)) return false;
-    this.cache.set(key, { v: value, exp: 0 });
-    this.ctx.storage.sql.exec(
-      'INSERT INTO state (k, v, exp) VALUES (?, ?, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = 0;',
-      key,
-      value
-    );
+    // Durable write first; the cached copy changes only once it has succeeded
+    // (Codex Round 16), so a failed write leaves both on the old record.
+    this.commit([[key, value, 0]]);
+    return true;
+  }
+
+  /** Test environment only: make the next commit fail after its SQL ran (rolled back). */
+  private failNextCommit = false;
+  /** Test environment only: the stored value straight from SQLite, bypassing the cache. */
+  async testSqlPeek(key: string): Promise<string | null> {
+    if ((this.env as any)?.ENVIRONMENT !== 'test') return null;
+    const rows = this.ctx.storage.sql.exec('SELECT v FROM state WHERE k = ?;', key).toArray() as Array<{ v: string }>;
+    return rows.length ? rows[0].v : null;
+  }
+  async testFailNextCommit(): Promise<boolean> {
+    if ((this.env as any)?.ENVIRONMENT !== 'test') return false;
+    this.failNextCommit = true;
     return true;
   }
 
@@ -746,19 +757,21 @@ export class RocketStateDO extends DurableObject<Env> {
   async put(key: string, value: string, expiresAt?: number): Promise<void> {
     await this.ready;
     const exp = Number(expiresAt) || 0;
-    this.cache.set(key, { v: value, exp });
+    // Storage first, then the cached copy, so a failed write changes neither.
     this.ctx.storage.sql.exec(
       'INSERT INTO state (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp;',
       key,
       value,
       exp
     );
+    this.cache.set(key, { v: value, exp });
   }
 
   async delete(key: string): Promise<boolean> {
     await this.ready;
-    const existed = this.cache.delete(key);
+    const existed = this.cache.has(key);
     this.ctx.storage.sql.exec('DELETE FROM state WHERE k = ?;', key);
+    this.cache.delete(key);
     return existed;
   }
 
@@ -1313,6 +1326,10 @@ export class RocketStateDO extends DurableObject<Env> {
           value,
           exp
         );
+      }
+      if (this.failNextCommit) {
+        this.failNextCommit = false;
+        throw new Error('injected write failure (test)');
       }
     };
     const storage: any = this.ctx.storage;

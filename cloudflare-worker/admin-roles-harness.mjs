@@ -337,6 +337,28 @@ console.log('\n[8c] In-flight writes after retirement (Codex Round 14 exit test)
   check('  and an unchallenged paused login update still saves', okRole.body?.data?.success === true, JSON.stringify(okRole.body).slice(0, 140));
 }
 
+console.log('\n[8d] A failed login write leaves memory and storage on the old record (Codex Round 16)');
+{
+  const s = (await login('superadmin', PW_SUPER))?.session;
+  await sessionRpc(s, 'adminSetAccount', ['diskfail', 'manager', 'Diskfail#Pw2026']);
+  const before = (await stub.multi(['ADMIN_CRED_diskfail']))[0];
+  // Read straight from SQLite, not through the object's cache.
+  const onDisk = async () => {
+    const r = await stub.testSqlPeek('ADMIN_CRED_diskfail');
+    return r;
+  };
+  check('test hook is available in the test environment', (await stub.testFailNextCommit()) === true);
+  const failed = await keyRpc('adminDeleteAccount', ['diskfail']);
+  check('  retirement with a failing write is not reported done', failed?.data?.success !== true, JSON.stringify(failed).slice(0, 160));
+  check('  the object still serves the original record', (await stub.multi(['ADMIN_CRED_diskfail']))[0] === before);
+  check('  durable storage still holds the original record', (await onDisk()) === before);
+  check('  the login still signs in (nothing half-retired)', Boolean((await login('diskfail', 'Diskfail#Pw2026'))?.session));
+  const retry = await keyRpc('adminDeleteAccount', ['diskfail']);
+  const cached = JSON.parse((await stub.multi(['ADMIN_CRED_diskfail']))[0] || 'null');
+  const disk = JSON.parse((await onDisk()) || 'null');
+  check('  a retry then retires it, in the object and on disk', retry?.data?.success === true && retry?.data?.alreadyRetired === false && !!cached?.retiredAt && !!disk?.retiredAt && cached.gen === disk.gen, JSON.stringify({ r: retry?.data, c: !!cached?.retiredAt, d: !!disk?.retiredAt }));
+}
+
 console.log('\n[9] Logins survive the Factory Reset');
 {
   const again = await login('superadmin', PW_SUPER);
