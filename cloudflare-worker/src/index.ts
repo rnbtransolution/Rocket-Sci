@@ -242,7 +242,8 @@ async function settleOrdersAtomically(
   tMax: number,
   env: Env,
   ctx: ExecutionContext | undefined,
-  skip: Set<string> = new Set()
+  skip: Set<string> = new Set(),
+  roundName = ''
 ): Promise<{ settled: Order[]; failed: Array<{ orderNumber: string; reason: string }> }> {
   const settled: Order[] = [];
   const failed: Array<{ orderNumber: string; reason: string }> = [];
@@ -261,7 +262,7 @@ async function settleOrdersAtomically(
       orderNumber: item.orderNumber,
       ...(item.createdAt ? { expectCreatedAt: Number(item.createdAt) } : {}),
       expectStatus: ['matched'],
-      settle: { finalSeconds, tMin, tMax, commissionRate: PLATFORM_COMMISSION_RATE },
+      settle: { finalSeconds, tMin, tMax, commissionRate: PLATFORM_COMMISSION_RATE, ...(roundName ? { roundName } : {}) },
     })),
     lists: items.flatMap((item) => [
       { key: 'MATCHED_ORDERS_LIST', op: 'remove' as const, orderNumber: item.orderNumber },
@@ -414,7 +415,8 @@ async function correctableRounds(env: Env): Promise<Array<{ key: string; name: s
     const first: any = orders[0];
     out.push({
       key,
-      name: first.rocketName || 'บั้งไฟสด',
+      // The name the result card used, so the correction card matches it.
+      name: first.settledRoundName || first.rocketName || 'บั้งไฟสด',
       finalTime: Number(first.finalTime) || 0,
       tMin: Number(first.settleTMin) || Number(first.rangeMin) || 0,
       tMax: Number(first.settleTMax) || Number(first.rangeMax) || 0,
@@ -3576,7 +3578,7 @@ if (
           const activeRound = activeRoundStr ? JSON.parse(activeRoundStr) : { name: 'บั้งไฟสด' };
 
           const { settled: resolvedOrders, failed: settleFailures } = await settleOrdersAtomically(
-            matchedOrders, finalSeconds, tMin, tMax, env, ctx, voidedThisSettlement
+            matchedOrders, finalSeconds, tMin, tMax, env, ctx, voidedThisSettlement, activeRound.name || 'บั้งไฟสด'
           );
 
           // A partly-failed settlement stays CLOSED, not RESOLVED: a RESOLVED
@@ -3715,7 +3717,7 @@ if (
             }
 
             const { settled: resolvedOrders, failed: settleFailures } = await settleOrdersAtomically(
-              targetRound.matchedOrders || [], finalSeconds, tMin, tMax, env, ctx, unquoted
+              targetRound.matchedOrders || [], finalSeconds, tMin, tMax, env, ctx, unquoted, targetRound.name || 'บั้งไฟสด'
             );
 
             // Remove the parked round only once every order is settled. Doing

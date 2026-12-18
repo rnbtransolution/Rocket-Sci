@@ -106,6 +106,8 @@ export interface Order {
   groupId?: string | null;
   userTypedCmd?: string | null;
   rocketName?: string | null;
+  /** Rocket name on the result card when this order was settled. */
+  settledRoundName?: string;
   offset?: number;
   createdAt: number;
   matchedAt?: number | null;

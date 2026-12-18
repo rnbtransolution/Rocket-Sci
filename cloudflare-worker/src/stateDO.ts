@@ -180,6 +180,12 @@ export interface TxnSettleSpec {
   tMin: number;
   tMax: number;
   commissionRate: number;
+  /**
+   * The rocket name printed on the result card. Kept on every settled order
+   * (settledRoundName) so a later correction or summary uses the same name,
+   * even when bets were placed before the rocket was renamed.
+   */
+  roundName?: string;
 }
 
 export interface TxnOrderOp {
@@ -1511,6 +1517,7 @@ export class RocketStateDO extends DurableObject<Env> {
           }
           next.status = 'settled';
           next.finalTime = Number(op.settle.finalSeconds);
+          if (op.settle.roundName) next.settledRoundName = String(op.settle.roundName);
           // The band the result was decided on, so a later correction of the
           // flight time uses the same band for an order with no range of its own.
           next.settleTMin = Number(op.settle.tMin);
@@ -1830,7 +1837,9 @@ export class RocketStateDO extends DurableObject<Env> {
       if (!item || !item.orderNumber) continue;
       const stored = this.liveJson<any>(`ORDER_${item.orderNumber}`) || item;
       if (stored.status !== 'matched') continue;
-      const next = { ...stored, inFlightRoundId: meta.roundId, rocketName: stored.rocketName || meta.name };
+      // The name the rocket has when it launches wins over the name it had
+      // when the bet was placed (it may have been renamed in between).
+      const next = { ...stored, inFlightRoundId: meta.roundId, rocketName: meta.name || stored.rocketName };
       rows.push([`ORDER_${item.orderNumber}`, JSON.stringify(next), 0]);
       stamped.push(next);
     }

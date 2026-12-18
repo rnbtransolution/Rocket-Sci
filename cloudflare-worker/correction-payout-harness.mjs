@@ -38,6 +38,7 @@ const check = (name, ok, detail = '') => {
 
 const outDir = mkdtempSync(join(tmpdir(), 'correction-harness-'));
 const bundlePath = join(outDir, 'worker.mjs');
+const linePushes = [];
 await build({
   entryPoints: ['src/index.ts'],
   bundle: true, format: 'esm', platform: 'neutral',
@@ -61,7 +62,7 @@ const orders = STAKES.map((amount, i) => {
   const c = players[i % 3], m = players[(i + 1) % 3];
   const [rangeMin, rangeMax] = RANGES[i % 3];
   return {
-    orderNumber: String(7101 + i), id: `bet_${7101 + i}`, roundId: 'R_FIX', rocketName: 'ลำทดสอบ',
+    orderNumber: String(7101 + i), id: `bet_${7101 + i}`, roundId: 'R_FIX', rocketName: 'บั้งไฟสด',
     creatorId: c.shortId, creatorName: c.name, creatorLineUserId: c.lineUserId,
     matcherId: m.shortId, matcherName: m.name, matcherLineUserId: m.lineUserId,
     side: i % 2 ? 'high' : 'low', amount, betType: 'custom_range', rangeMin, rangeMax,
@@ -95,7 +96,10 @@ const mf = new Miniflare({
   compatibilityDate: '2024-09-01', compatibilityFlags: ['nodejs_compat'],
   kvNamespaces: { KV_CACHE: 'cp-c', KV_ORDERS: 'cp-o' },
   durableObjects: { ROCKET_STATE: { className: 'RocketStateDO', useSQLite: true } },
-  outboundService: () => new Response('{}', { status: 200 }),
+  outboundService: async (req) => {
+    if (/\/message\/push$/.test(new URL(req.url).pathname)) linePushes.push(JSON.parse(await req.text()));
+    return new Response('{}', { status: 200 });
+  },
   bindings: {
     ADMIN_API_KEY: ADMIN_KEY, SESSION_SECRET: 'test_session_secret_0123456789',
     LINE_CHANNEL_SECRET: 's', LINE_CHANNEL_ACCESS_TOKEN: 't',
@@ -154,12 +158,23 @@ check('balances match settling on 345', sameAs(b345, expectedOn(345).bal), `${sh
 const list = await rpc('adminListCorrectableRounds', []);
 const round = (list?.rounds || []).find((r) => r.key === 'R_FIX');
 check('round is offered for correction', !!round && round.finalTime === 345 && round.pairs === 6, JSON.stringify(list));
+// Bets were placed as "บั้งไฟสด", the rocket was renamed "ลำทดสอบ" before the result.
+check('the correction uses the name on the result card, not the name at bet time', round?.name === 'ลำทดสอบ', round?.name);
 
 const same = await rpc('adminCorrectFlightTime', ['R_FIX', 345]);
 check('same time is refused', same?.success === false, JSON.stringify(same));
 
 const fix1 = await rpc('adminCorrectFlightTime', ['R_FIX', 395, '0000']);
 check('correction 345 → 395 succeeds', fix1?.success === true && fix1?.correctedCount === 6, JSON.stringify(fix1));
+{
+  // No LINE group in this harness: the players' DMs carry the same names
+  // (the group card uses the same round name, checked above).
+  const alts = linePushes.flatMap((p) => (p.messages || []).map((m) => String(m.altText || '')));
+  const resultCard = alts.find((a) => a.startsWith('ผล '));
+  const correctionCard = alts.find((a) => a.startsWith('แก้ผลรอบ'));
+  check('  result and correction messages name the same rocket',
+    /ลำทดสอบ/.test(resultCard || '') && /ลำทดสอบ/.test(correctionCard || '') && !alts.some((a) => /บั้งไฟสด/.test(a)), JSON.stringify({ resultCard, correctionCard }));
+}
 const b395 = await balances();
 const e395 = expectedOn(395);
 {
