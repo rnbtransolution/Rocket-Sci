@@ -2287,7 +2287,9 @@ if (
           }
           if (!closing.ok) {
             const open: any[] = closing.open || [];
-            result = closing.reason === 'open_entries'
+            result = closing.reason === 'close_in_progress'
+              ? { success: false, error: 'มีการล้างระบบที่กำลังทำอยู่ รอสักครู่แล้วตรวจผลอีกครั้ง' }
+              : closing.reason === 'open_entries'
               ? {
                   success: false,
                   openEntries: open,
@@ -2295,6 +2297,8 @@ if (
                 }
               : { success: false, error: 'ฐานข้อมูลหลักไม่พร้อม ยังไม่ได้ล้างอะไร ลองใหม่ภายหลัง' };
           } else {
+          const closeId = String(closing.closeId);
+          let verified = false;
           try {
               // 1. Clear atomic order state in KV
               await clearAllPendingOrders(env);
@@ -2306,7 +2310,14 @@ if (
               await state(env).delete('TRANSACTIONS_LIST');
               // The permanent ledger records and their day index: one SQL delete
               // in the Durable Object, which also starts the new coverage period.
-              await state(env).periodClose('wipe');
+              const wiped = await state(env).periodClose('wipe', { closeId });
+              if (!wiped?.ok) throw new Error(`wipe refused (${wiped?.reason || 'unknown'})`);
+              // Test environment only: fail once, after deletion has started,
+              // so the harness can exercise the recovery path.
+              if (env.ENVIRONMENT === 'test' && (await state(env).get('TEST_RESET_FAIL_ONCE'))) {
+                await state(env).delete('TEST_RESET_FAIL_ONCE');
+                throw new Error('forced failure after deletion started');
+              }
               await state(env).delete('COMMISSION_HISTORY');
               await state(env).delete('CHAT_LOGS');
               // Admin chat history belongs to the players being wiped.
@@ -2442,12 +2453,25 @@ if (
                   error: `ล้างระบบไม่ครบ เหลือ ${remaining.map(([k, n]) => `${k} ${n}`).join(', ')} กดล้างอีกครั้ง`,
                   ...(sheetsWarning ? { sheetsWarning } : {}),
                 };
+              } else {
+                verified = true;
               }
           } catch (err) {
             console.error('[Worker] Factory Reset interrupted:', err);
-            result = { success: false, incomplete: true, error: `ล้างระบบไม่สำเร็จกลางทาง (${(err as Error)?.message || err}) กดล้างอีกครั้ง` };
-          } finally {
-            await state(env).periodClose('end').catch(() => null);
+            result = { success: false, incomplete: true, error: `ล้างระบบไม่สำเร็จกลางทาง (${(err as Error)?.message || err}) เงินยังถูกพักไว้ กดล้างอีกครั้งเพื่อทำต่อ` };
+          }
+          // Lift the freeze only after a verified close. Otherwise stay frozen
+          // and marked failed: the next reset resumes it.
+          if (verified) {
+            const ended = await state(env).periodClose('end', { closeId }).catch((e: any) => ({ ok: false, reason: String(e?.message || e) }));
+            if (!ended?.ok) {
+              result = { success: false, incomplete: true, error: `ล้างข้อมูลครบแล้ว แต่ปลดการพักเงินไม่สำเร็จ (${ended?.reason}) กดล้างอีกครั้ง` };
+            } else if (ended.restored > 0 && result && typeof result === 'object') {
+              (result as any).restoredDuringReset = ended.restored;
+              (result as any).message = `ล้างระบบแล้ว มีรายการเข้ามาระหว่างล้าง ${ended.restored} รายการ รอตรวจในระบบใหม่`;
+            }
+          } else {
+            await state(env).periodClose('fail', { closeId, why: String((result as any)?.error || '') }).catch(() => null);
           }
           }
         } else if (functionName === 'syncWithSheets') {

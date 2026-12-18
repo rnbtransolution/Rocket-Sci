@@ -101,6 +101,18 @@ check('partial fee history → draft banner', /ฉบับไม่สมบู
 check('an open payout in the period → draft banner', /ฉบับไม่สมบูรณ์/.test(pdf.financeReportHtml({ ...base, rows: [paidRow, { ...paidRow, id: 'POy', status: 'sending' }] })));
 check('incomplete coverage → draft banner', /ฉบับไม่สมบูรณ์/.test(pdf.financeReportHtml({ ...base, coverage: { ...fullCov, complete: false } })));
 
+console.log('\nFACTORY RESET IN THE CONSOLE (R6-1 A)');
+{
+  const i = app.indexOf("runBackendFunction('resetGoogleSheetsDatabase'");
+  const block = app.slice(i, i + 3000);
+  const refuse = block.indexOf("if (!data || data.success !== true)");
+  const okToast = block.indexOf("ล้างระเบียนข้อมูลระบบ (Factory Reset) สำเร็จแล้ว");
+  const clear = block.indexOf('setInFlightRounds([])');
+  check('success is shown only after an explicit success, and the screen is not cleared before it',
+    refuse > 0 && refuse < clear && refuse < okToast && /return;\n\s+\}\n\s+if \(data\.players\)/.test(block));
+  check('a refusal lists the open entries and reloads from the server', /data\.openEntries/.test(block) && /await forceSyncFreshData\(\);\n\s+return;/.test(block));
+}
+
 console.log('\nBUNDLER');
 const bundler = readFileSync('../bundle_gas.py', 'utf8');
 check('assets taken from the built page, extra chunks refused', /js_refs = re\.findall/.test(bundler) && /chunks cannot be inlined/.test(bundler) && !/js_files\[0\]/.test(bundler));

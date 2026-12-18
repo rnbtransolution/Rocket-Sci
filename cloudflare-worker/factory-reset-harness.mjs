@@ -191,18 +191,47 @@ console.log('\nPERIOD CLOSE');
 
   // While a reset is under way no money moves (a reservation racing the reset).
   const begun = JSON.parse(await stub.periodClose('begin', '[]'));
+  const otherEnd = JSON.parse(await stub.periodClose('end', JSON.stringify({ closeId: 'someone-else' })));
+  check('  another operation cannot end this close', otherEnd.ok === false && otherEnd.reason === 'not_owner', JSON.stringify(otherEnd));
   const racing = await rpc('adminReservePayout', [pl.shortId, 100, 'req_reset_2', true]);
   const balNow = (await rpc('getDashboardData', []))?.players.find((p) => p.lineUserId === U)?.balance;
   check('during the reset a reservation is refused and the balance is unchanged', begun.ok === true && racing?.success === false && balNow === 700, JSON.stringify({ racing, balNow }).slice(0, 200));
   // An interrupted reset (no "end") keeps money frozen until the next attempt.
   const stillFrozen = await rpc('adminReservePayout', [pl.shortId, 100, 'req_reset_3', true]);
   check('  an interrupted reset leaves money movements frozen', stillFrozen?.success === false);
-  await stub.periodClose('end', '[]');
+  // A second reset while this close is running is refused and leaves it frozen.
+  const second = await rpc('resetGoogleSheetsDatabase', ['5839']);
+  const frozen2 = await rpc('adminReservePayout', [pl.shortId, 100, 'req_reset_4', true]);
+  check('overlapping reset is refused and does not release the first close', second?.success === false && /กำลังทำอยู่/.test(second?.error || '') && frozen2?.success === false, JSON.stringify(second).slice(0, 160));
+  // A deposit that arrives during the close is parked, not lost.
+  const parkedTx = { id: 'TXPARKED0001', playerId: pl.shortId, lineUserId: U, playerName: 'Payee', status: 'escalated', type: 'deposit', requestedAmount: 777, actualAmount: 0, slipRef: 'MIDRESET77', createdAt: Date.now() };
+  await stub.upsertTransaction(JSON.stringify(parkedTx));
+  // That close dies after deleting (marked failed); the next reset resumes it.
+  await stub.periodClose('fail', JSON.stringify({ closeId: begun.closeId, why: 'test' }));
+  // The resumed reset itself fails after deletion has started (Worker error handler).
+  await stub.writeMany([['TEST_RESET_FAIL_ONCE', '1']]);
+  const forced = await rpc('resetGoogleSheetsDatabase', ['5839']);
+  const frozen3 = await rpc('adminReservePayout', [pl.shortId, 100, 'req_reset_6', true]);
+  const closingRow = JSON.parse((await stub.multi(['LEDGER_CLOSING']))[0] || 'null');
+  check('a failure after deletion starts is reported, not success', forced?.success === false && forced?.incomplete === true, JSON.stringify(forced).slice(0, 200));
+  check('  money stays frozen and the close is marked failed for the next reset', frozen3?.success === false && closingRow?.state === 'failed', JSON.stringify(closingRow));
+  check('  the deposit parked mid-reset is still parked', (await stub.multi(['CLOSE_DEFERRED_TXPARKED0001']))[0] !== null);
+  const stillFrozen2 = await rpc('adminReservePayout', [pl.shortId, 100, 'req_reset_5', true]);
+  check('  a failed close stays frozen (nothing unfreezes on its own)', stillFrozen2?.success === false);
 
   const done = await rpc('resetGoogleSheetsDatabase', ['5839']);
-  check('with nothing open the reset succeeds', done?.success === true, JSON.stringify(done).slice(0, 200));
+  check('the next reset resumes the failed close and succeeds', done?.success === true, JSON.stringify(done).slice(0, 200));
+  const after = await rpc('getDashboardData', []);
+  const survived = (after?.transactions || []).find((t) => t.id === 'TXPARKED0001');
+  check('  the deposit that arrived mid-reset survives for review in the new period', survived?.status === 'escalated' && done?.restoredDuringReset === 1, JSON.stringify({ s: survived?.status, r: done?.restoredDuringReset }));
+  const afterRec = JSON.parse((await stub.multi(['TXREC_TXPARKED0001']))[0] || 'null');
+  check('  with its permanent record', afterRec?.id === 'TXPARKED0001');
+  const unfrozen = JSON.parse(await stub.txn(JSON.stringify({ balances: [] })));
+  check('  and money moves again', unfrozen.ok === true, JSON.stringify(unfrozen.reason));
+  // Clear the parked deposit so later checks start from an empty period.
+  await rpc('adminRejectTransaction', ['TXPARKED0001', 'test']);
   const counts = JSON.parse(await stub.periodClose('count', JSON.stringify(['TXREC_', 'TXDAY_', 'USER_', 'CLAIM_SLIP:', 'CLAIM_PAYOUT_RECEIPT:']))).counts;
-  check('  no permanent records or day indexes are left', counts.TXREC_ === 0 && counts.TXDAY_ === 0 && counts.USER_ === 0, JSON.stringify(counts));
+  check('  no old permanent records are left (only the parked deposit, re-recorded)', counts.TXREC_ === 1 && counts.TXDAY_ === 1 && counts.USER_ === 0, JSON.stringify(counts));
   check('  used slip and payout references are kept', counts['CLAIM_SLIP:'] >= 1 && counts['CLAIM_PAYOUT_RECEIPT:'] >= 1, JSON.stringify(counts));
   const since = Number((await stub.multi(['LEDGER_RECORDS_SINCE']))[0]);
   check('  a new coverage period starts at the reset', since > Date.now() - 60_000, String(since));

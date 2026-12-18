@@ -254,7 +254,7 @@ export class StateStore {
    * Factory Reset steps in the Durable Object (see RocketStateDO.periodClose).
    * DO only: there is no KV fallback that could report a deletion it did not do.
    */
-  async periodClose(action: 'begin' | 'wipe' | 'count' | 'end', arg: unknown = []): Promise<any> {
+  async periodClose(action: 'begin' | 'wipe' | 'count' | 'fail' | 'end', arg: unknown = []): Promise<any> {
     const stub = this.stub();
     if (!stub) throw new Error('Durable Object unavailable');
     return JSON.parse(await stub.periodClose(action, JSON.stringify(arg)));

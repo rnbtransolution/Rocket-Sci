@@ -733,6 +733,13 @@ export class RocketStateDO extends DurableObject<Env> {
     let incoming: any;
     try { incoming = JSON.parse(txJson); } catch (_) { return row ? row.v : '[]'; }
     if (!incoming || !incoming.id) return row ? row.v : '[]';
+    if (this.live('LEDGER_CLOSING') !== null) {
+      // Factory Reset under way: park the entry where the reset does not
+      // delete; it is put back when the close ends (a slip sent mid-reset
+      // still reaches review).
+      this.commit([[`CLOSE_DEFERRED_${incoming.id}`, JSON.stringify(incoming), 0]]);
+      return row ? row.v : '[]';
+    }
     const listed = list.find((t) => t && t.id === incoming.id);
     const fin = this.finishedUpsert(incoming, listed);
     if (fin === null) {
@@ -812,6 +819,7 @@ export class RocketStateDO extends DurableObject<Env> {
     let list: any[];
     try { list = JSON.parse(row.v) || []; } catch (_) { return null; }
 
+    if (this.live('LEDGER_CLOSING') !== null) return row.v; // no changes during a reset
     const target = list.find((t) => t && t.id === txId);
     if (!target) return row.v;
     if (this.finishedConflict(txId, status, actualAmount, target)) {
@@ -1039,45 +1047,47 @@ export class RocketStateDO extends DurableObject<Env> {
   // ── Period close (Factory Reset) ──────────────────────────────────────
 
   /**
-   * Factory Reset, done safely (R6-1):
-   *   begin → refuse while any entry is still open (a payout reserved or
-   *           being sent, a deposit waiting for review); otherwise set
-   *           LEDGER_CLOSING, which makes txn() refuse every money movement
-   *           until `end` (or 30 minutes, if the reset dies half-way).
-   *   wipe  → delete every permanent record and day index in one SQL
-   *           transaction, start a new coverage period (LEDGER_RECORDS_SINCE
-   *           and LEDGER_PERIOD_START = now) and return what is left.
-   *   count → remaining rows per prefix / key, for the final check.
-   *   end   → clear LEDGER_CLOSING.
-   * Claims (CLAIM_*) are never touched: they stop an old slip or payout
-   * reference being used again after the reset.
+   * Factory Reset, done safely (R6-1). One close at a time, identified by
+   * the closeId that `begin` hands out; every later step must name it.
+   *   begin  → refuse while any entry is open (a payout reserved or being
+   *            sent, a deposit waiting for review) or while another close is
+   *            running. A close that failed earlier is taken over (resumed).
+   *            Sets LEDGER_CLOSING: txn() refuses every money movement and
+   *            new ledger entries are parked under CLOSE_DEFERRED_<id>, a
+   *            prefix the reset never deletes, until the close ends.
+   *   wipe   → delete every permanent record and day index in one SQL
+   *            transaction and start a new coverage period.
+   *   count  → remaining rows per prefix / key, for the final check.
+   *   fail   → the close did not verify: stay frozen, marked failed, so the
+   *            next reset resumes it. Nothing unfreezes on its own.
+   *   end    → only after verification: put the parked entries back (they
+   *            survive for review) and lift the freeze.
+   * Claims (CLAIM_*) are never touched.
    */
   async periodClose(action: string, argJson = '[]'): Promise<string> {
     await this.ready;
     const sql = this.ctx.storage.sql;
+    let arg: any = null;
+    try { arg = JSON.parse(argJson); } catch (_) { arg = null; }
+    const closing = this.liveJson<any>('LEDGER_CLOSING');
+    const owns = () => closing && typeof arg?.closeId === 'string' && arg.closeId === closing.closeId;
     if (action === 'begin') {
-      const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
-      const open = list.filter((t) => t && OPEN_TX_STATUSES.has(String(t.status)))
-        .map((t) => ({ id: t.id, status: t.status, playerName: t.playerName || '', amount: Number(t.requestedAmount) || 0, type: t.type || '' }));
-      if (open.length > 0) return JSON.stringify({ ok: false, reason: 'open_entries', open });
-      const until = Date.now() + 30 * 60_000;
-      this.commit([['LEDGER_CLOSING', JSON.stringify({ at: Date.now(), until }), until]]);
-      return JSON.stringify({ ok: true, rev: Number(this.live('LEDGER_REV')) || 0 });
-    }
-    if (action === 'wipe') {
-      const now = Date.now();
-      const apply = () => {
-        sql.exec("DELETE FROM state WHERE k GLOB 'TXREC_*' OR k GLOB 'TXDAY_*'");
-      };
-      const storage: any = this.ctx.storage;
-      if (typeof storage.transactionSync === 'function') storage.transactionSync(apply);
-      else apply();
-      this.commit([['LEDGER_RECORDS_SINCE', String(now), 0], ['LEDGER_PERIOD_START', String(now), 0]]);
-      return this.periodClose('count', JSON.stringify(['TXREC_', 'TXDAY_']));
+      if (closing && closing.state === 'running' && Date.now() - Number(closing.at || 0) < 10 * 60_000) {
+        return JSON.stringify({ ok: false, reason: 'close_in_progress', since: closing.at });
+      }
+      if (!closing) {
+        // A resumed close skips this: its list may already be half deleted.
+        const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
+        const open = list.filter((t) => t && OPEN_TX_STATUSES.has(String(t.status)))
+          .map((t) => ({ id: t.id, status: t.status, playerName: t.playerName || '', amount: Number(t.requestedAmount) || 0, type: t.type || '' }));
+        if (open.length > 0) return JSON.stringify({ ok: false, reason: 'open_entries', open });
+      }
+      const closeId = crypto.randomUUID();
+      this.commit([['LEDGER_CLOSING', JSON.stringify({ closeId, at: Date.now(), state: 'running', resumedFrom: closing?.closeId || null }), 0]]);
+      return JSON.stringify({ ok: true, closeId, resumed: Boolean(closing), rev: Number(this.live('LEDGER_REV')) || 0 });
     }
     if (action === 'count') {
-      let names: string[] = [];
-      try { names = JSON.parse(argJson) || []; } catch (_) { names = []; }
+      const names: string[] = Array.isArray(arg) ? arg : Array.isArray(arg?.names) ? arg.names : [];
       const out: Record<string, number> = {};
       for (const n of names) {
         if (n.endsWith('_') || n.endsWith(':')) {
@@ -1089,10 +1099,39 @@ export class RocketStateDO extends DurableObject<Env> {
       }
       return JSON.stringify({ ok: true, counts: out });
     }
-    if (action === 'end') {
-      this.cache.delete('LEDGER_CLOSING');
-      sql.exec("DELETE FROM state WHERE k = 'LEDGER_CLOSING'");
+    if (!owns()) return JSON.stringify({ ok: false, reason: 'not_owner' });
+    if (action === 'wipe') {
+      const now = Date.now();
+      const apply = () => {
+        sql.exec("DELETE FROM state WHERE k GLOB 'TXREC_*' OR k GLOB 'TXDAY_*'");
+      };
+      const storage: any = this.ctx.storage;
+      if (typeof storage.transactionSync === 'function') storage.transactionSync(apply);
+      else apply();
+      this.commit([['LEDGER_RECORDS_SINCE', String(now), 0], ['LEDGER_PERIOD_START', String(now), 0]]);
+      return this.periodClose('count', JSON.stringify(['TXREC_', 'TXDAY_']));
+    }
+    if (action === 'fail') {
+      this.commit([['LEDGER_CLOSING', JSON.stringify({ ...closing, state: 'failed', failedAt: Date.now(), why: String(arg?.why || '').slice(0, 300) }), 0]]);
       return JSON.stringify({ ok: true });
+    }
+    if (action === 'end') {
+      // Parked entries go into the new period, then the freeze is lifted.
+      const parked = (sql.exec("SELECT k, v FROM state WHERE k GLOB 'CLOSE_DEFERRED_*'").toArray() as any[])
+        .map((r) => { try { return { k: String(r.k), v: JSON.parse(String(r.v)) }; } catch (_) { return null; } })
+        .filter((x): x is { k: string; v: any } => Boolean(x && x.v && x.v.id));
+      const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
+      const restored = parked.map((x) => x.v).filter((t) => !list.some((l) => l && l.id === t.id));
+      const rows: Array<[string, string, number]> = [];
+      if (restored.length) {
+        rows.push(['TRANSACTIONS_LIST', JSON.stringify([...restored, ...list]), 0]);
+        rows.push(...this.txRecordRows(restored));
+      }
+      this.commit(rows);
+      for (const x of parked) { sql.exec('DELETE FROM state WHERE k = ?', x.k); this.cache.delete(x.k); }
+      sql.exec("DELETE FROM state WHERE k = 'LEDGER_CLOSING'");
+      this.cache.delete('LEDGER_CLOSING');
+      return JSON.stringify({ ok: true, restored: restored.length });
     }
     return JSON.stringify({ ok: false, reason: 'bad_action' });
   }

@@ -889,15 +889,29 @@ export default function App() {
       resetLoadingToastId = addToast('กำลังล้างระเบียนข้อมูลระบบ (Factory Reset)...', 'info');
       const data = await runBackendFunction('resetGoogleSheetsDatabase', [pin]);
       removeToast(resetLoadingToastId);
-      if (data) {
-        if (data.players) setPlayers(deduplicatePlayersList(data.players));
-        if (data.transactions) setTransactions(data.transactions);
-        if (data.bets) setBets(data.bets);
-      } else {
-        setPlayers(INITIAL_PLAYERS);
-        setTransactions([]);
-        setBets([]);
+      // Only an explicit success counts. A refusal (open entries, a reset
+      // already running) or a partial reset is shown as such, and the screen
+      // is reloaded from the server instead of being cleared.
+      if (!data || data.success !== true) {
+        const open = Array.isArray(data?.openEntries) ? data.openEntries : [];
+        await ask({
+          title: data?.incomplete ? 'ล้างระบบไม่ครบ' : 'ยังล้างระบบไม่ได้',
+          tone: 'danger',
+          body: data?.error || 'ระบบไม่ได้ยืนยันว่าล้างสำเร็จ',
+          items: [
+            ...open.slice(0, 10).map((t) => `${t.playerName || t.id} · ${t.status === 'escalated' || t.status === 'pending' ? 'ฝากรอตรวจ' : t.status === 'sending' ? 'กำลังโอน' : 'รอโอน'} · ${Number(t.amount || 0).toLocaleString()}`),
+            ...(open.length > 10 ? [`และอีก ${open.length - 10} รายการ`] : []),
+            ...(data?.remaining ? Object.entries(data.remaining).map(([k, n]) => `เหลือ ${k} ${n}`) : []),
+            ...(data?.incomplete ? ['เงินยังถูกพักไว้ทั้งระบบ กดล้างระบบอีกครั้งเพื่อทำต่อจนครบ'] : []),
+          ],
+          confirmLabel: 'รับทราบ',
+        });
+        await forceSyncFreshData();
+        return;
       }
+      if (data.players) setPlayers(deduplicatePlayersList(data.players));
+      if (data.transactions) setTransactions(data.transactions);
+      if (data.bets) setBets(data.bets);
       setInFlightRounds([]);
       try {
         if (typeof window !== 'undefined') {
@@ -906,7 +920,9 @@ export default function App() {
       } catch {
         // ignore cache removal error
       }
-      addToast('ล้างระเบียนข้อมูลระบบ (Factory Reset) สำเร็จแล้ว', 'success');
+      addToast(data.message || 'ล้างระเบียนข้อมูลระบบ (Factory Reset) สำเร็จแล้ว', 'success');
+      // Entries parked during the reset are in the new period: load them.
+      if (data.restoredDuringReset) await forceSyncFreshData();
     } catch (err) {
       console.error("Failed to reset database:", err);
       addToast('เกิดข้อผิดพลาดในการล้างระเบียนระบบ: ' + (err.message || err), 'error');
