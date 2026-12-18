@@ -134,5 +134,14 @@ console.log('\nVOID CARD — names the rocket');
   check('voiding the current rocket passes its name to the card', /generateVoidRoundFlex\(round\.name/.test(handler));
 }
 
+// ── Payout sent card ────────────────────────────────────────────────────────
+console.log('\nPAYOUT SENT CARD — money received, so green');
+{
+  const card = JSON.stringify(fx.generatePayoutSentFlex(5000, 'ไทยพาณิชย์', '0642356566', 0).contents);
+  check('the header uses the incoming green', card.includes('#0B6B3F') && !card.includes('#B4400F'));
+  check('  and the amount is green, not orange', card.includes('#0F7B4A') && !card.includes('#C2410C'));
+  check('  and the label says money received, not money out', card.includes('รับเงิน · โอนให้แล้ว') && !card.includes('เงินออก'));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -100,7 +100,7 @@ const button = (label: string, message: string) => ({
 });
 
 /** Served by this Worker (see LINE_ICONS); bump `v` when an icon is redrawn. */
-const ICON_VERSION = 1;
+const ICON_VERSION = 2;
 /**
  * Public origin of this deployment, set per request by `setPublicBaseUrl`.
  * It used to be one hard-coded workers.dev host, so every other deployment
@@ -1132,12 +1132,13 @@ export function generatePayoutSentFlex(amount: number, bankName: string, account
   return flex(
     `โอนเงินแล้ว ${Number(amount || 0).toLocaleString()} บาท`,
     bubble({
-      tone: 'out',
-      icon: 'withdraw',
-      eyebrow: 'เงินออก · โอนให้แล้ว',
+      // The player is receiving money, so the card is green like other incoming cards.
+      tone: 'in',
+      icon: 'deposit',
+      eyebrow: 'รับเงิน · โอนให้แล้ว',
       title: 'แอดมินโอนเงินแล้ว',
       body: [
-        ...hero(`${Number(amount || 0).toLocaleString()} บาท`, TONES.out.accent),
+        ...hero(`${Number(amount || 0).toLocaleString()} บาท`, TONES.in.accent),
         divider(),
         row('ธนาคาร', bankName || '-'),
         row('เลขบัญชี', accountNumber || '-'),
