@@ -79,9 +79,19 @@ export function splitJoinedOrderAmount(digits: string): { orderNo: string; amoun
 const JOINED_ORDER_AMOUNT_REGEX = /^(?:(?:ต|ติด|รับ|เค|ดีล)\s*)?#?(\d{5,10})(?:\s*(?:pt|แต้ม))?$/i;
 
 /** An order that is still on the board or in a live duel. */
-async function isLiveOrder(orderNo: string, env: Env): Promise<boolean> {
+async function isLiveOrder(orderNo: string, env: Env, groupId: string | null = null): Promise<boolean> {
   const rec = await getOrderRecord(orderNo, env);
-  return !!rec && !FINISHED_ORDER_STATUSES.includes(String(rec.status));
+  return !!rec && !FINISHED_ORDER_STATUSES.includes(String(rec.status)) && takeableFrom(rec, groupId);
+}
+
+/**
+ * Each LINE group plays its own board. A take typed in a group may only reach
+ * an order opened in that same group; an order from another group, or one with
+ * no group, is treated as not there. A private chat carries no group, so DM
+ * takes keep their old reach (a separate policy question).
+ */
+function takeableFrom(order: Pick<Order, 'groupId'> | null | undefined, groupId: string | null): boolean {
+  return !groupId || order?.groupId === groupId;
 }
 
 /** How long a "you were already told" marker for a group tap is kept. */
@@ -242,6 +252,12 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
   const groupId = source.groupId || source.roomId || null;
   const isGroup = !!groupId;
 
+  // A group or room event without its ID would otherwise be handled as a
+  // private chat, where a take can reach every group's board. Only an event
+  // LINE marks as a one-to-one chat gets private-chat scope.
+  if ((source.type === 'group' && !source.groupId) || (source.type === 'room' && !source.roomId)) return;
+  if (!groupId && source.type !== 'user') return;
+
   if (groupId) {
     if (!isUsableGroupId(groupId)) return;
     if (event.type === 'leave') {
@@ -349,7 +365,7 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
       const joined = joinedText.match(JOINED_ORDER_AMOUNT_REGEX);
       const split = joined ? splitJoinedOrderAmount(joined[1]) : null;
       const saysTake = /^(?:ต|ติด|รับ|เค|ดีล|#)/i.test(joinedText);
-      if (split && ((saysTake && joined![1].length >= 7) || (await isLiveOrder(split.orderNo, env)))) {
+      if (split && ((saysTake && joined![1].length >= 7) || (await isLiveOrder(split.orderNo, env, groupId)))) {
         await handleMatchOrder(split.orderNo, split.amount, profile, userId, groupId, replyToken, env, ctx);
         return;
       }
@@ -544,7 +560,14 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
             ? Number((exists as any).settledAt || (exists as any).refundedAt || (exists as any).cancelledAt
                 || (exists as any).updatedAt || exists.createdAt) || 0
             : 0;
-          if (exists && !FINISHED_ORDER_STATUSES.includes(String(exists.status))) {
+          const liveOrRecent = !!exists && (!FINISHED_ORDER_STATUSES.includes(String(exists.status))
+            || Date.now() - finishedAt < RECENT_FINISHED_ORDER_MS);
+          if (liveOrRecent && !takeableFrom(exists, groupId)) {
+            // Another group's order: never read as a stake on this board, and
+            // answered exactly like a missing order number (no status shown).
+            targetOrderNo = numStr;
+            matchAmt = undefined;
+          } else if (exists && !FINISHED_ORDER_STATUSES.includes(String(exists.status))) {
             targetOrderNo = numStr;
             matchAmt = undefined;
           } else if (exists && Date.now() - finishedAt < RECENT_FINISHED_ORDER_MS) {
@@ -1117,6 +1140,12 @@ async function handleCreateOrder(
   }
 }
 
+/** The one reply for an order number this player cannot see: missing, or another group's. */
+function notFoundFlex(orderNo: string | undefined): any {
+  const msg = orderNo ? `ไม่พบออเดอร์ #${orderNo}` : 'ยังไม่มีแผลรอคู่ พิมพ์ ชล หรือ ชถ ในกลุ่มเพื่อเปิดแผลใหม่';
+  return generateMatchMismatchFlex(orderNo, msg, 'พิมพ์ "ต <เลขออเดอร์>" เพื่อรับแผลที่ยังว่าง');
+}
+
 async function handleMatchOrder(
   orderNo: string | undefined,
   matchAmt: number | undefined,
@@ -1141,18 +1170,13 @@ async function handleMatchOrder(
     return;
   }
 
-  const resolvedNo = await resolveOrderNumber(orderNo, profile.shortId, env);
-  if (!resolvedNo) {
-    const errorMsg = orderNo
-      ? `ไม่พบออเดอร์ #${orderNo}`
-      : 'ยังไม่มีแผลรอคู่ พิมพ์ ชล หรือ ชถ ในกลุ่มเพื่อเปิดแผลใหม่';
-    await deliverPrivateNotice(userId, replyToken, groupId, generateMatchMismatchFlex(orderNo, errorMsg, 'พิมพ์ "ต <เลขออเดอร์>" เพื่อรับแผลที่ยังว่าง'), env, profile.displayName, ctx);
-    return;
-  }
-
-  const order = await getOrderRecord(resolvedNo, env);
-  if (!order) {
-    await deliverPrivateNotice(userId, replyToken, groupId, generateMatchMismatchFlex(resolvedNo, `ไม่พบออเดอร์ #${resolvedNo}`, 'พิมพ์ "ต <เลขออเดอร์>" เพื่อรับแผลอื่น'), env, profile.displayName, ctx);
+  const resolvedNo = await resolveOrderNumber(orderNo, profile.shortId, env, groupId);
+  const found = resolvedNo ? await getOrderRecord(resolvedNo, env) : null;
+  // An order from another group gets the very same reply as a missing one,
+  // so this group learns nothing about the other board.
+  const order = found && takeableFrom(found, groupId) ? found : null;
+  if (!resolvedNo || !order) {
+    await deliverPrivateNotice(userId, replyToken, groupId, notFoundFlex(orderNo || resolvedNo || undefined), env, profile.displayName, ctx);
     return;
   }
 
@@ -1286,7 +1310,10 @@ async function handleMatchOrder(
       expectCreatedAt: Number(order.createdAt) || 0,
       expectStatus: ['pending_match', 'pending_hold'],
       // Orders from before round IDs carry none and are not pinned.
-      ...(roundId && order.roundId ? { expectFields: { roundId } } : {}),
+      // A group take also pins the order's group, checked again inside the commit.
+      ...((roundId && order.roundId) || groupId
+        ? { expectFields: { ...(roundId && order.roundId ? { roundId } : {}), ...(groupId ? { groupId } : {}) } }
+        : {}),
       expectAmount: originalAmount,
       rejectCreatorId: profile.shortId,
       patch: matchPatch as Record<string, unknown>,
@@ -1315,6 +1342,9 @@ async function handleMatchOrder(
       msg = 'ปิดรับดวลแล้ว รอบนี้ล็อกระหว่างการแข่งขัน';
     } else if (res.reason === 'round_changed') {
       msg = 'เปลี่ยนรอบบั้งไฟระหว่างทำรายการ กรุณาลองใหม่';
+    } else if (res.reason === 'order_field' && groupId && res.current?.groupId !== groupId) {
+      await deliverPrivateNotice(userId, replyToken, groupId, notFoundFlex(orderNo || resolvedNo), env, profile.displayName, ctx);
+      return;
     } else if (res.reason === 'order_field') {
       msg = 'แผลนี้เป็นของบั้งไฟรอบก่อน รับดวลในรอบนี้ไม่ได้';
     } else if (res.reason === 'order_status' && (curStatus === 'matched' || curStatus === 'matched_paired')) {
@@ -2848,11 +2878,13 @@ export async function voidInFlightRound(
 async function resolveOrderNumber(
   inputNo: string | undefined | null,
   excludeCreatorId: string | null,
-  env: Env
+  env: Env,
+  groupId: string | null = null
 ): Promise<string | null> {
   // If no specific order number passed, find the latest pending open bet
+  // on this group's own board.
   if (!inputNo || inputNo.trim() === '') {
-    const pendingList = await getPendingOrdersList(env);
+    const pendingList = (await getPendingOrdersList(env)).filter((o) => takeableFrom(o, groupId));
     if (!pendingList || pendingList.length === 0) return null;
     const candidate = pendingList.find((o) => !excludeCreatorId || o.creatorId !== excludeCreatorId);
     return candidate ? candidate.orderNumber : pendingList[0].orderNumber;

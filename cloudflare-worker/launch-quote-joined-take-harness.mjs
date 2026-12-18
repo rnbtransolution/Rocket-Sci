@@ -117,7 +117,7 @@ console.log('\nJOINED TAKE — "5937100" = #5937 for 100');
   // Placement and live-order gate, read from the handler.
   const at = (s) => qh.indexOf(s);
   check('joined check runs before the DM typed-amount hint', at('── 1.25 Order number and stake joined') > 0 && at('── 1.25 Order number and stake joined') < at('── 1.3 Typed Amount'));
-  check('bare joined digits need a live order', /saysTake && joined!\[1\]\.length >= 7\) \|\| \(await isLiveOrder\(split\.orderNo, env\)\)/.test(qh));
+  check('bare joined digits need a live order', /saysTake && joined!\[1\]\.length >= 7\) \|\| \(await isLiveOrder\(split\.orderNo, env, groupId\)\)/.test(qh));
   check('it goes to handleMatchOrder with the split order and stake',
     /handleMatchOrder\(split\.orderNo, split\.amount, profile/.test(qh));
   check('spaced "5937 100" rule is untouched', /const orderAndAmountRegex = \/\^\(\?:\(ต\|ติด\|รับ\|เค\|ดีล\)\\s\*\)\?#\?\(\\d\{4,6\}\)\\s\+\(\\d\+\)/.test(qh));
@@ -141,6 +141,14 @@ console.log('\nPAYOUT SENT CARD — money received, so green');
   check('the header uses the incoming green', card.includes('#0B6B3F') && !card.includes('#B4400F'));
   check('  and the amount is green, not orange', card.includes('#0F7B4A') && !card.includes('#C2410C'));
   check('  and the label says money received, not money out', card.includes('รับเงิน · โอนให้แล้ว') && !card.includes('เงินออก'));
+  fx.setPublicBaseUrl(undefined, 'https://cards.test');
+  const withIcon = JSON.stringify(fx.generatePayoutSentFlex(5000, 'ไทยพาณิชย์', '0642356566', 0).contents);
+  check('  and its icon is the incoming arrow', withIcon.includes('https://cards.test/icons/deposit.png?v=2') && !withIcon.includes('withdraw.png'));
+  const plus = JSON.stringify(fx.generateCreditAdjustmentFlex('ITT', 0, 5000).contents);
+  const minus = JSON.stringify(fx.generateCreditAdjustmentFlex('ITT', 5000, 3000).contents);
+  check('adding credit shows the incoming arrow', plus.includes('/icons/deposit.png?v=2'));
+  check('removing credit shows the outgoing arrow', minus.includes('/icons/withdraw.png?v=2'));
+  fx.setPublicBaseUrl(undefined, '');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
