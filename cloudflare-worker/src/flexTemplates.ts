@@ -190,16 +190,31 @@ const flex = (altText: string, contents: any) => ({ type: 'flex', altText, conte
 
 // ── Round announcements (group) ──
 
-export function generateRocketLaunchedFlex(rocketName?: string): any {
+/**
+ * The price the rocket flew on, for the launch card: "ราคาช่าง 330–380 วิ", or
+ * "ช่างไม่ต่อย" when the ช่าง never gave one. Null when there is no round.
+ */
+export function launchQuoteLine(round?: { quoteReleased?: boolean; targetMin?: any; targetMax?: any; isChotoy?: boolean } | null): string | null {
+  if (!round) return null;
+  const min = Number(round.targetMin);
+  const max = Number(round.targetMax);
+  if (round.quoteReleased !== true || !Number.isFinite(min) || !Number.isFinite(max)) return 'ช่างไม่ต่อย';
+  return `ราคาช่าง ${min}–${max} วิ${round.isChotoy ? ' (ชตย)' : ''}`;
+}
+
+export function generateRocketLaunchedFlex(rocketName?: string, quoteLine?: string | null): any {
   return flex(
-    `บั้งไฟขึ้นแล้ว${rocketName ? ` · ${rocketName}` : ''} · ปิดรับแทง`,
+    `บั้งไฟขึ้นแล้ว${rocketName ? ` · ${rocketName}` : ''}${quoteLine ? ` · ${quoteLine}` : ''} · ปิดรับแทง`,
     bubble({
       tone: 'launch',
       icon: 'rocket',
       compact: true,
       eyebrow: 'ปิดรับแทง',
       title: `บั้งไฟขึ้นแล้ว${rocketName ? ` · ${rocketName}` : ''}`,
-      body: [text('แผลที่ยังไม่มีคู่ คืนเครดิตอัตโนมัติ\nประกาศเวลาบินหลังบั้งไฟลง', { size: 'xs' })],
+      body: [
+        ...(quoteLine ? [text(quoteLine, { size: 'md', color: INK, weight: 'bold' })] : []),
+        text('แผลที่ยังไม่มีคู่ คืนเครดิตอัตโนมัติ\nประกาศเวลาบินหลังบั้งไฟลง', { size: 'xs' }),
+      ],
     })
   );
 }
