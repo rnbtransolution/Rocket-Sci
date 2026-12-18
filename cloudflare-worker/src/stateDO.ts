@@ -389,6 +389,13 @@ function dedupeProfiles(list: any[]): any[] {
   return Array.from(map.values());
 }
 
+/** Writes a console session may only make through asActor (see there). */
+const ACTOR_CHECKED_METHODS = new Set([
+  'put', 'delete', 'writeMany', 'putIfAbsent', 'compareAndPut',
+  'txn', 'saveProfile', 'upsertTransaction', 'patchTransactionStatus',
+  'periodClose', 'parkMatched', 'removeInFlight', 'manageGroup',
+]);
+
 export class RocketStateDO extends DurableObject<Env> {
   /** In-memory mirror of the hot keys; cold keys read through to SQLite (see StateRows). */
   private cache!: StateRows; // assigned first thing in the constructor
@@ -695,6 +702,43 @@ export class RocketStateDO extends DurableObject<Env> {
     }
     if (migrated) this.commit([['COMMISSION_HISTORY', JSON.stringify(days), 0]]);
     return days;
+  }
+
+  // ── Writes made on behalf of a signed-in admin (Codex Round 14) ──────────
+
+  /**
+   * Run a write for a console session, checking first that the session's
+   * login still holds the same role and generation. The check and the write
+   * happen in this one call: nothing else runs in the object in between, so a
+   * login retired or changed while the request was on its way cannot have its
+   * write go through. Throws 'actor_revoked' otherwise.
+   */
+  async asActor(actor: { user: string; role: string; gen: string }, method: string, args: unknown[]): Promise<unknown> {
+    await this.ready;
+    if (!ACTOR_CHECKED_METHODS.has(method)) throw new Error(`asActor: ${method} is not a checked write`);
+    const cred = this.liveJson<any>(`ADMIN_CRED_${String(actor?.user || '').toLowerCase()}`);
+    if (!cred || cred.retiredAt || !cred.gen || cred.gen !== actor?.gen || cred.role !== actor?.role) {
+      throw new Error('actor_revoked');
+    }
+    return (this as any)[method](...(Array.isArray(args) ? args : []));
+  }
+
+  /**
+   * Write `value` only if the key still holds `expected` (null = absent).
+   * Login records use it so a delayed update cannot overwrite a newer one,
+   * a retirement marker included. Returns false when the record has moved on.
+   */
+  async compareAndPut(key: string, expected: string | null, value: string): Promise<boolean> {
+    await this.ready;
+    const current = this.live(key);
+    if ((current ?? null) !== (expected ?? null)) return false;
+    this.cache.set(key, { v: value, exp: 0 });
+    this.ctx.storage.sql.exec(
+      'INSERT INTO state (k, v, exp) VALUES (?, ?, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = 0;',
+      key,
+      value
+    );
+    return true;
   }
 
   // ── Writes ───────────────────────────────────────────────────────────────

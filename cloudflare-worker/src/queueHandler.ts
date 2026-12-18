@@ -3083,6 +3083,9 @@ export async function savePlayerProfile(profile: PlayerProfile, env: Env, ctx?: 
 
     syncBalanceToSheets(env, profile, ctx);
   } catch (err) {
+    // A console write refused by the login check must reach the request
+    // handler, not be logged and treated as saved.
+    if (/actor_revoked|auth_store_unavailable/.test(String((err as Error)?.message || ''))) throw err;
     console.error('[Worker] savePlayerProfile error:', err);
   }
 }

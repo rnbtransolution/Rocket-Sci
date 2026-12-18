@@ -1,7 +1,7 @@
 import { LINE_ICONS } from './lineIcons.js';
 import { Env, LineWebhookPayload, QueueMessage, LineEvent, PlayerProfile, Order, InFlightRound } from './types.js';
 import { verifyLineSignature } from './signature.js';
-import { state, type TxnSpec } from './state.js';
+import { state, withAdminActor, type TxnSpec } from './state.js';
 import { getBankSettings, getPaymentBank, setActivePaymentBank, setPaymentBank } from './paymentBank.js';
 import { slipClaims, slipRefAlias, slipRefExact, SLIP_APPROVAL_MAX_AGE_MS } from './slipRef.js';
 import { scanSlipImage } from './slipScanner.js';
@@ -18,7 +18,6 @@ import {
   setAdminRole,
   retireAdminCredential,
   isSessionCurrent,
-  sessionGenFor,
   isLoginRole,
 } from './credentials.js';
 import {
@@ -753,8 +752,21 @@ export default {
           if (!current) {
             sessionClaims = null;
             sessionRevoked = true;
+          } else {
+            // From here on this request's writes are re-checked against the
+            // login inside the Durable Object, in the same step as the write.
+            env = withAdminActor(env, { user: sessionClaims.sub, role: sessionClaims.role, gen: String(sessionClaims.gen) });
+            // Test environment only: hold the request after its session check,
+            // so the harness can retire the login while it is in flight.
+            const pause = env.ENVIRONMENT === 'test' ? Number(request.headers.get('x-test-pause-ms') || 0) : 0;
+            if (pause > 0) await new Promise((r) => setTimeout(r, Math.min(pause, 5000)));
           }
         }
+        // Test environment only: hold a login update between its read and its write.
+        const writePause = env.ENVIRONMENT === 'test' ? Number(request.headers.get('x-test-pause-write-ms') || 0) : 0;
+        const testWriteHooks = writePause > 0
+          ? { beforeWrite: () => new Promise<void>((r) => setTimeout(r, Math.min(writePause, 5000))) }
+          : undefined;
 
         const apiKeyHeader: string | null | undefined =
           request.headers.get('x-admin-key') ||
@@ -1079,13 +1091,13 @@ if (
           // cannot mint a session and reach any admin action.
           const outcome = await verifyAdminLogin(state(env), username, password);
 
-          let authenticated: { username: string; role: AdminRole } | null = null;
+          let authenticated: { username: string; role: AdminRole; gen: string } | null = null;
           // Set when a restricted (password-change) session was issued above,
           // so the normal full-session path below is skipped.
           let alreadyResponded = false;
 
           if (outcome.status === 'ok') {
-            authenticated = { username: outcome.username, role: outcome.role };
+            authenticated = { username: outcome.username, role: outcome.role, gen: outcome.gen };
           } else if (outcome.status === 'expired' || outcome.status === 'must_change') {
             // Password is CORRECT but out of policy. A restricted session is
             // still issued so the operator can reach the change-password
@@ -1107,7 +1119,7 @@ if (
                   env.SESSION_SECRET,
                   60 * 60,
                   'reset',
-                  await sessionGenFor(state(env), resetStatus.username || username)
+                  outcome.gen
                 ),
                 username: resetStatus.username || username,
                 role: resetStatus.role || 'admin',
@@ -1130,7 +1142,7 @@ if (
                 mustChange: true,
                 mustChangeReason: 'initial',
               });
-              authenticated = { username: 'Admin', role: 'manager' };
+              authenticated = { username: 'Admin', role: 'manager', gen: bootstrap.gen };
               // First-run codes are shown once in the login response so the
               // operator can store them immediately. The session is
               // password-change scoped, matching mustChange.
@@ -1141,7 +1153,7 @@ if (
                 scope: 'reset',
                 status: await getCredentialStatus(state(env), 'Admin'),
                 session: env.SESSION_SECRET
-                  ? await issueSessionToken('Admin', 'manager', env.SESSION_SECRET, 60 * 60, 'reset', await sessionGenFor(state(env), 'Admin'))
+                  ? await issueSessionToken('Admin', 'manager', env.SESSION_SECRET, 60 * 60, 'reset', bootstrap.gen)
                   : undefined,
                 message: 'ครั้งแรก: กรุณาตั้งรหัสผ่านใหม่และบันทึก Recovery Codes',
               };
@@ -1165,7 +1177,7 @@ if (
             result = {
               ...combined,
               success: true,
-              session: await issueSessionToken(authenticated.username, authenticated.role, env.SESSION_SECRET, undefined, 'full', await sessionGenFor(state(env), authenticated.username)),
+              session: await issueSessionToken(authenticated.username, authenticated.role, env.SESSION_SECRET, undefined, 'full', authenticated.gen),
               username: authenticated.username,
               role: authenticated.role,
               expiresIn: 8 * 60 * 60,
@@ -1191,7 +1203,8 @@ if (
                 state(env),
                 sessionClaims.sub,
                 currentPassword,
-                newPassword
+                newPassword,
+                testWriteHooks
               );
               // Hand back a FULL-scope session.
               //
@@ -1217,7 +1230,7 @@ if (
                         env.SESSION_SECRET,
                         undefined,
                         'full',
-                        await sessionGenFor(state(env), sessionClaims.sub)
+                        changed.gen
                       ),
                       username: sessionClaims.sub,
                       role: changed.role,
@@ -1226,6 +1239,7 @@ if (
                   : {}),
               };
             } catch (err) {
+              if (String((err as Error)?.message || '').includes('actor_revoked')) throw err;
               result = { success: false, error: (err as Error)?.message || 'เปลี่ยนรหัสผ่านไม่สำเร็จ' };
             }
           }
@@ -1271,7 +1285,7 @@ if (
               // restricted token in session storage).
               ...(env.SESSION_SECRET
                 ? {
-                    session: await issueSessionToken(reset.username, reset.role, env.SESSION_SECRET, undefined, 'full', await sessionGenFor(state(env), reset.username)),
+                    session: await issueSessionToken(reset.username, reset.role, env.SESSION_SECRET, undefined, 'full', reset.gen),
                     expiresIn: 8 * 60 * 60,
                   }
                 : {}),
@@ -2220,7 +2234,8 @@ if (
                 ? { success: false, error: 'ไม่พบบัญชีผู้ดูแลระบบนี้' }
                 : { success: true, deleted: targetUser, alreadyRetired: outcome === 'already_retired' };
             } catch (err) {
-              result = { success: false, retryable: true, error: 'ฐานข้อมูลหลักไม่พร้อม ยังไม่ได้ปิดบัญชีนี้ ลองใหม่อีกครั้ง' };
+              if (String((err as Error)?.message || '').includes('actor_revoked')) throw err;
+              result = { success: false, retryable: true, error: 'ยังไม่ได้ปิดบัญชีนี้ (ฐานข้อมูลหลักไม่พร้อม หรือบัญชีถูกแก้ไขพร้อมกัน) ลองใหม่อีกครั้ง' };
             }
           }
         } else if (functionName === 'adminSetAccount' || functionName === 'adminSetAccountRole') {
@@ -2250,9 +2265,10 @@ if (
             result = { success: false, error: 'ลดสิทธิ์บัญชีของตัวเองไม่ได้' };
           } else if (functionName === 'adminSetAccountRole') {
             try {
-              await setAdminRole(state(env), targetUser, targetRole);
+              await setAdminRole(state(env), targetUser, targetRole, testWriteHooks);
               result = { success: true, status: await getCredentialStatus(state(env), targetUser) };
             } catch (err) {
+              if (String((err as Error)?.message || '').includes('actor_revoked')) throw err;
               result = { success: false, error: (err as Error)?.message || 'เปลี่ยนสิทธิ์ไม่สำเร็จ' };
             }
           } else {
@@ -2264,6 +2280,7 @@ if (
                 status: await getCredentialStatus(state(env), targetUser),
               };
             } catch (err) {
+              if (String((err as Error)?.message || '').includes('actor_revoked')) throw err;
               result = { success: false, error: (err as Error)?.message || 'ตั้งค่าบัญชีไม่สำเร็จ' };
             }
           }
@@ -4128,6 +4145,12 @@ if (
         // sends back a matching If-None-Match we answer 304 with an empty
         // body, so an idle console costs almost no bandwidth and the client
         // skips its JSON parse entirely.
+        // A write in this request was refused by the login check (or the check
+        // could not run). Whatever the handler returned, report it as refused:
+        // some helpers log a failed save and carry on.
+        const refusedWrite = state(env).writeRefused;
+        if (refusedWrite) throw new Error(refusedWrite);
+
         const responseBody = JSON.stringify({ success: true, data: result });
         if (functionName === 'getDashboardData' && result) {
           const { serverTime: _ignored, ...stable } = result as any;
@@ -4166,6 +4189,18 @@ if (
           },
         });
       } catch (err: any) {
+        if (String(err?.message || '').includes('actor_revoked')) {
+          return new Response(JSON.stringify({ error: 'SessionRevoked: บัญชีนี้ถูกเปลี่ยนสิทธิ์หรือปิดใช้งาน รายการนี้ไม่ถูกบันทึก กรุณาเข้าสู่ระบบใหม่' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders },
+          });
+        }
+        if (String(err?.message || '').includes('auth_store_unavailable')) {
+          return new Response(JSON.stringify({ success: false, retryable: true, error: 'ตรวจสิทธิ์ผู้ใช้ไม่ได้ชั่วคราว รายการนี้ไม่ถูกบันทึก ลองใหม่อีกครั้ง' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json', 'Retry-After': '5', ...corsHeaders },
+          });
+        }
         return new Response(JSON.stringify({ error: err?.message || 'Server error' }), {
           status: 500,
           headers: { 'Content-Type': 'application/json', ...corsHeaders },

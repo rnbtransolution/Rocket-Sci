@@ -199,12 +199,20 @@ function credentialKey(username: string): string {
   return `${KEY_PREFIX}${username.toLowerCase()}`;
 }
 
+/**
+ * The exact stored text a record was read from. Writes compare against it, so
+ * an update prepared from an older read is refused instead of saved.
+ */
+const RAW = new WeakMap<object, string | null>();
+
 /** Any stored record, retired ones included. Throws if the store is unreachable. */
 async function readRecord(state: StateStore, username: string): Promise<AdminCredential | null> {
   const raw = await state.getAuthoritative(credentialKey(username));
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as AdminCredential;
+    const record = JSON.parse(raw) as AdminCredential;
+    RAW.set(record, raw);
+    return record;
   } catch (_) {
     return null;
   }
@@ -216,9 +224,28 @@ async function readCredential(state: StateStore, username: string): Promise<Admi
   return record && !record.retiredAt ? record : null;
 }
 
-async function writeCredential(state: StateStore, credential: AdminCredential): Promise<void> {
+export const STALE_CREDENTIAL = 'บัญชีนี้ถูกแก้ไขระหว่างทำรายการ ยังไม่ได้บันทึก ลองใหม่อีกครั้ง';
+
+/** Test hook: an optional pause between reading a login and writing it. */
+export interface CredentialWriteHooks { beforeWrite?: () => Promise<void> }
+
+/**
+ * Save a login record, but only if the stored record is still the one `basis`
+ * was read from (null basis = the login must not exist yet). Throws
+ * STALE_CREDENTIAL otherwise: a delayed update never overwrites a newer
+ * record, a retirement marker included (Codex Round 14).
+ */
+async function writeCredential(
+  state: StateStore,
+  credential: AdminCredential,
+  basis: AdminCredential | null,
+  hooks?: CredentialWriteHooks
+): Promise<void> {
+  if (hooks?.beforeWrite) await hooks.beforeWrite();
   credential.updatedAt = Date.now();
-  await state.putAuthoritative(credentialKey(credential.username), JSON.stringify(credential));
+  const expected = basis ? (RAW.get(basis) ?? null) : null;
+  const ok = await state.compareAndPutAuthoritative(credentialKey(credential.username), expected, JSON.stringify(credential));
+  if (!ok) throw new Error(STALE_CREDENTIAL);
 }
 
 /**
@@ -230,7 +257,7 @@ export async function sessionGenFor(state: StateStore, username: string): Promis
   if (!credential) throw new Error('ไม่พบบัญชีผู้ดูแลระบบ');
   if (credential.gen) return credential.gen;
   const gen = newGen();
-  await writeCredential(state, { ...credential, gen });
+  await writeCredential(state, { ...credential, gen }, credential);
   return gen;
 }
 
@@ -263,10 +290,11 @@ export async function setAdminPassword(
   role: AdminRole,
   password: string,
   options: { mustChange?: boolean; mustChangeReason?: AdminCredential['mustChangeReason'] } = {}
-): Promise<{ recoveryCodes: string[] }> {
+): Promise<{ recoveryCodes: string[]; gen: string }> {
   const strength = validatePasswordStrength(password);
   if (!strength.ok) throw new Error(strength.error);
 
+  const basis = await readRecord(state, username);
   const salt = randomHex(16);
   const hash = await pbkdf2(password, salt, PBKDF2_ITERATIONS);
 
@@ -278,6 +306,7 @@ export async function setAdminPassword(
     records.push({ hash: await hashRecoveryCode(code), usedAt: null, createdAt: Date.now() });
   }
 
+  const gen = newGen();
   await writeCredential(state, {
     username,
     role,
@@ -288,10 +317,10 @@ export async function setAdminPassword(
     mustChange: options.mustChange ?? false,
     mustChangeReason: options.mustChange ? (options.mustChangeReason ?? 'admin_reset') : undefined,
     recoveryCodes: records,
-    gen: newGen(),
-  });
+    gen,
+  }, basis);
 
-  return { recoveryCodes: plainCodes };
+  return { recoveryCodes: plainCodes, gen };
 }
 
 /**
@@ -328,16 +357,16 @@ export async function regenerateRecoveryCodes(
   }
 
   // Only the codes are replaced — the password and its expiry are untouched.
-  await writeCredential(state, { ...credential, recoveryCodes: records });
+  await writeCredential(state, { ...credential, recoveryCodes: records }, credential);
 
   return { recoveryCodes: plainCodes, invalidated };
 }
 
 export type LoginOutcome =
-  | { status: 'ok'; username: string; role: AdminRole }
+  | { status: 'ok'; username: string; role: AdminRole; gen: string }
   | { status: 'invalid' }
-  | { status: 'expired'; daysOverdue: number; mustChange: true }
-  | { status: 'must_change'; mustChange: true }
+  | { status: 'expired'; daysOverdue: number; mustChange: true; username: string; role: AdminRole; gen: string }
+  | { status: 'must_change'; mustChange: true; username: string; role: AdminRole; gen: string }
   | { status: 'no_credential' };
 
 /**
@@ -362,18 +391,28 @@ export async function verifyAdminLogin(
   const candidate = await pbkdf2(password, credential.salt, PBKDF2_ITERATIONS);
   if (!timingSafeEqualHex(candidate, credential.hash)) return { status: 'invalid' };
 
+  // The session is bound to the generation of THIS record, the one whose
+  // password was just checked. A record from before generations existed gets
+  // its first one here, written only if the record is still unchanged.
+  let gen = credential.gen || '';
+  if (!gen) {
+    gen = newGen();
+    await writeCredential(state, { ...credential, gen }, credential);
+  }
+  const who = { username: credential.username, role: credential.role, gen };
   const ageMs = Date.now() - credential.passwordChangedAt;
   if (credential.mustChange) {
-    return { status: 'must_change', mustChange: true };
+    return { status: 'must_change', mustChange: true, ...who };
   }
   if (ageMs > PASSWORD_MAX_AGE_MS) {
     return {
       status: 'expired',
       daysOverdue: Math.floor(ageMs / (24 * 60 * 60 * 1000)) - PASSWORD_MAX_AGE_DAYS,
       mustChange: true,
+      ...who,
     };
   }
-  return { status: 'ok', username: credential.username, role: credential.role };
+  return { status: 'ok', ...who };
 }
 
 /**
@@ -385,8 +424,9 @@ export async function changeAdminPassword(
   state: StateStore,
   username: string,
   currentPassword: string,
-  newPassword: string
-): Promise<{ recoveryCodes: string[]; daysUntilExpiry: number; role: AdminRole }> {
+  newPassword: string,
+  hooks?: CredentialWriteHooks
+): Promise<{ recoveryCodes: string[]; daysUntilExpiry: number; role: AdminRole; gen: string }> {
   const credential = await readCredential(state, username);
   if (!credential) throw new Error('ไม่พบข้อมูลบัญชีผู้ดูแลระบบ');
 
@@ -402,6 +442,7 @@ export async function changeAdminPassword(
   }
 
   // Preserve the existing salt-per-user pattern but re-hash with a fresh salt.
+  const changedGen = newGen();
   const salt = randomHex(16);
   const hash = await pbkdf2(newPassword, salt, PBKDF2_ITERATIONS);
 
@@ -421,10 +462,10 @@ export async function changeAdminPassword(
     mustChange: false,
     mustChangeReason: undefined,
     recoveryCodes: records,
-    gen: newGen(),
-  });
+    gen: changedGen,
+  }, credential, hooks);
 
-  return { recoveryCodes: plainCodes, daysUntilExpiry: PASSWORD_MAX_AGE_DAYS, role: credential.role };
+  return { recoveryCodes: plainCodes, daysUntilExpiry: PASSWORD_MAX_AGE_DAYS, role: credential.role, gen: changedGen };
 }
 
 /**
@@ -437,7 +478,7 @@ export async function resetAdminPasswordWithRecoveryCode(
   username: string,
   recoveryCode: string,
   newPassword: string
-): Promise<{ username: string; role: AdminRole; recoveryCodes: string[]; daysUntilExpiry: number }> {
+): Promise<{ username: string; role: AdminRole; recoveryCodes: string[]; daysUntilExpiry: number; gen: string }> {
   const credential = await readCredential(state, username);
   if (!credential || !isLoginRole(credential.role)) {
     // Deliberately identical to the "wrong code" message: a distinct error
@@ -469,10 +510,11 @@ export async function resetAdminPasswordWithRecoveryCode(
     // Burn the code before validating, so a failed attempt cannot retry it.
     const burned = { ...credential, recoveryCodes: [...credential.recoveryCodes] };
     burned.recoveryCodes[matchedIndex] = { ...burned.recoveryCodes[matchedIndex], usedAt: Date.now() };
-    await writeCredential(state, burned);
+    await writeCredential(state, burned, credential);
     throw new Error(strength.error);
   }
 
+  const resetGen = newGen();
   const salt = randomHex(16);
   const hash = await pbkdf2(newPassword, salt, PBKDF2_ITERATIONS);
 
@@ -492,14 +534,15 @@ export async function resetAdminPasswordWithRecoveryCode(
     mustChange: false,
     mustChangeReason: undefined,
     recoveryCodes: records,
-    gen: newGen(),
-  });
+    gen: resetGen,
+  }, credential);
 
   return {
     username: credential.username,
     role: credential.role,
     recoveryCodes: plainCodes,
     daysUntilExpiry: PASSWORD_MAX_AGE_DAYS,
+    gen: resetGen,
   };
 }
 
@@ -518,11 +561,11 @@ export async function readCredentialRole(state: StateStore, username: string): P
  * Change an existing account's role. The password, its expiry and the recovery
  * codes stay as they are, so the person keeps logging in the same way.
  */
-export async function setAdminRole(state: StateStore, username: string, role: AdminRole): Promise<void> {
+export async function setAdminRole(state: StateStore, username: string, role: AdminRole, hooks?: CredentialWriteHooks): Promise<void> {
   const credential = await readCredential(state, username);
   if (!credential) throw new Error('ไม่พบบัญชีผู้ดูแลระบบนี้');
   if (!isLoginRole(role)) throw new Error('สิทธิ์นี้เลิกใช้แล้ว เหลือเฉพาะ Super Admin และ Admin');
-  await writeCredential(state, { ...credential, role, gen: newGen() });
+  await writeCredential(state, { ...credential, role, gen: newGen() }, credential, hooks);
 }
 
 /**
@@ -535,6 +578,19 @@ export async function retireAdminCredential(
   state: StateStore,
   username: string
 ): Promise<'retired' | 'already_retired' | 'missing'> {
+  // Retirement should win over an update that lands at the same moment: if
+  // the record changed between read and write, read it again and retry.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await retireOnce(state, username);
+    } catch (err) {
+      if (attempt < 2 && (err as Error)?.message === STALE_CREDENTIAL) continue;
+      throw err;
+    }
+  }
+}
+
+async function retireOnce(state: StateStore, username: string): Promise<'retired' | 'already_retired' | 'missing'> {
   const record = await readRecord(state, username);
   if (!record) return 'missing';
   if (record.retiredAt) return 'already_retired';
@@ -549,7 +605,7 @@ export async function retireAdminCredential(
     updatedAt: Date.now(),
     gen: newGen(),
     retiredAt: Date.now(),
-  });
+  }, record);
   return 'retired';
 }
 
