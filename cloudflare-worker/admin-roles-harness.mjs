@@ -271,6 +271,94 @@ console.log('\n[8b] Retire, downgrade and re-create a synthetic Admin: old sessi
   check('  with the auth store down a session is refused (503), not trusted', d.status === 503, String(d.status));
 }
 
+console.log('\n[8c] In-flight writes after retirement (Codex Round 14 exit test)');
+{
+  const s = (await login('superadmin', PW_SUPER))?.session;
+  // A player with a balance.
+  const P = { shortId: 'PL0000F1', lineUserId: 'Uffff00000000000000000000000000f1', displayName: 'Flight', balance: 5000, registeredAt: 1, updatedAt: 1 };
+  await stub.writeMany([
+    [`USER_${P.lineUserId}`, JSON.stringify(P)], [`USER_${P.shortId}`, JSON.stringify(P)],
+    [`RAW_LINE_${P.shortId}`, P.lineUserId], ['PLAYERS_LIST', JSON.stringify([P])],
+  ]);
+  const balanceOf = async () => JSON.parse((await stub.multi([`USER_${P.lineUserId}`]))[0] || '{}').balance;
+  const bankOf = async () => (await stub.multi(['PAYMENT_BANK_DETAILS']))[0];
+  const paused = (session, functionName, args, header) => mf.dispatchFetch('http://localhost/api/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...header },
+    body: JSON.stringify({ functionName, args, adminSession: session }),
+  }).then(async (r) => ({ status: r.status, body: await r.json() }));
+
+  await sessionRpc(s, 'adminSetAccount', ['flightops', 'manager', 'Flightops#Pw2026']);
+  const f = (await login('flightops', 'Flightops#Pw2026'))?.session;
+
+  // 1. A balance edit and a receiving-account change pass their session check,
+  //    then the login is retired before they write.
+  const bankBefore = await bankOf();
+  const balWrite = paused(f, 'adminSetPlayerBalance', [P.shortId, 9999, '', 5000], { 'x-test-pause-ms': '600' });
+  const bankWrite = paused(f, 'adminSetBankDetails', ['กสิกรไทย', '9999999999', 'ผิดบัญชี'], { 'x-test-pause-ms': '600' });
+  await new Promise((r) => setTimeout(r, 150));
+  const ret = await sessionRpc(s, 'adminDeleteAccount', ['flightops']);
+  check('retirement lands while both writes are in flight', ret.body?.data?.success === true, JSON.stringify(ret.body).slice(0, 120));
+  const [b1, b2] = await Promise.all([balWrite, bankWrite]);
+  check('  the in-flight balance edit is refused (401)', b1.status === 401, `${b1.status} ${JSON.stringify(b1.body).slice(0, 140)}`);
+  check('  and the balance did not change', (await balanceOf()) === 5000, String(await balanceOf()));
+  check('  the in-flight receiving-account change is refused (401)', b2.status === 401, `${b2.status} ${JSON.stringify(b2.body).slice(0, 140)}`);
+  check('  and the receiving account did not change', (await bankOf()) === bankBefore);
+  check('  the retirement marker remains and the old session stays invalid',
+    !!(await credOf('flightops'))?.retiredAt && (await sessionRpc(f, 'adminStateStats')).status === 401);
+
+  // 2. A role change (by a Super Admin) reads the login, then the login is
+  //    retired, then the role change tries to write its earlier snapshot.
+  await sessionRpc(s, 'adminSetAccount', ['flightops2', 'manager', 'Flightops2#Pw2026']);
+  const roleWrite = paused(s, 'adminSetAccountRole', ['flightops2', 'superadmin'], { 'x-test-pause-write-ms': '600' });
+  await new Promise((r) => setTimeout(r, 150));
+  const ret2 = await keyRpc('adminDeleteAccount', ['flightops2']);
+  const rw = await roleWrite;
+  check('a delayed role change after retirement is refused, not saved', rw.body?.data?.success === false, JSON.stringify(rw.body).slice(0, 160));
+  const m2 = await credOf('flightops2');
+  check('  the retirement marker remains (not overwritten by the old snapshot)', ret2?.data?.success === true && !!m2?.retiredAt && m2.role === 'manager', JSON.stringify(m2)?.slice(0, 120));
+
+  // 3. The login's own password change reads the login, then it is retired.
+  await sessionRpc(s, 'adminSetAccount', ['flightops3', 'manager', 'Flightops3#Pw2026']);
+  const f3 = (await login('flightops3', 'Flightops3#Pw2026'))?.session;
+  const pwWrite = paused(f3, 'adminChangePassword', ['Flightops3#Pw2026', 'Flightops3#Pw2027'], { 'x-test-pause-write-ms': '600' });
+  await new Promise((r) => setTimeout(r, 150));
+  await keyRpc('adminDeleteAccount', ['flightops3']);
+  const pw = await pwWrite;
+  check('a delayed password change after retirement is refused', pw.status === 401 || pw.body?.data?.success === false, `${pw.status} ${JSON.stringify(pw.body).slice(0, 140)}`);
+  check('  the marker remains and neither password signs in',
+    !!(await credOf('flightops3'))?.retiredAt && !(await login('flightops3', 'Flightops3#Pw2027'))?.session && !(await login('flightops3', 'Flightops3#Pw2026'))?.session);
+
+  // 4. A current login doing the same paused write still succeeds.
+  const s2 = (await login('superadmin', PW_SUPER))?.session;
+  const ok = await paused(s2, 'adminSetPlayerBalance', [P.shortId, 6000, '', 5000], { 'x-test-pause-ms': '300' });
+  check('a current login\'s paused balance edit still goes through', ok.status === 200 && (await balanceOf()) === 6000, `${ok.status} ${JSON.stringify(ok.body).slice(0, 140)} bal=${await balanceOf()}`);
+  const okRole = await paused(s2, 'adminSetAccountRole', ['Admin', 'manager'], { 'x-test-pause-write-ms': '200' });
+  check('  and an unchallenged paused login update still saves', okRole.body?.data?.success === true, JSON.stringify(okRole.body).slice(0, 140));
+}
+
+console.log('\n[8d] A failed login write leaves memory and storage on the old record (Codex Round 16)');
+{
+  const s = (await login('superadmin', PW_SUPER))?.session;
+  await sessionRpc(s, 'adminSetAccount', ['diskfail', 'manager', 'Diskfail#Pw2026']);
+  const before = (await stub.multi(['ADMIN_CRED_diskfail']))[0];
+  // Read straight from SQLite, not through the object's cache.
+  const onDisk = async () => {
+    const r = await stub.testSqlPeek('ADMIN_CRED_diskfail');
+    return r;
+  };
+  check('test hook is available in the test environment', (await stub.testFailNextCommit()) === true);
+  const failed = await keyRpc('adminDeleteAccount', ['diskfail']);
+  check('  retirement with a failing write is not reported done', failed?.data?.success !== true, JSON.stringify(failed).slice(0, 160));
+  check('  the object still serves the original record', (await stub.multi(['ADMIN_CRED_diskfail']))[0] === before);
+  check('  durable storage still holds the original record', (await onDisk()) === before);
+  check('  the login still signs in (nothing half-retired)', Boolean((await login('diskfail', 'Diskfail#Pw2026'))?.session));
+  const retry = await keyRpc('adminDeleteAccount', ['diskfail']);
+  const cached = JSON.parse((await stub.multi(['ADMIN_CRED_diskfail']))[0] || 'null');
+  const disk = JSON.parse((await onDisk()) || 'null');
+  check('  a retry then retires it, in the object and on disk', retry?.data?.success === true && retry?.data?.alreadyRetired === false && !!cached?.retiredAt && !!disk?.retiredAt && cached.gen === disk.gen, JSON.stringify({ r: retry?.data, c: !!cached?.retiredAt, d: !!disk?.retiredAt }));
+}
+
 console.log('\n[9] Logins survive the Factory Reset');
 {
   const again = await login('superadmin', PW_SUPER);

@@ -82,6 +82,8 @@ function toExpiryMillis(opts?: StatePutOptions): number | undefined {
 
 interface DOStub {
   get(key: string): Promise<string | null>;
+  asActor(actor: AdminActor, method: string, args: unknown[]): Promise<any>;
+  compareAndPut(key: string, expected: string | null, value: string): Promise<boolean>;
   manageGroup(id: string, action: string, name?: string): Promise<{ approved: boolean; writes: Array<[string, string]> }>;
   commissionHistory(): Promise<Record<string, { fees: number; partial: boolean }>>;
   multi(keys: string[]): Promise<Array<string | null>>;
@@ -134,7 +136,52 @@ export class StateStore {
    * `getByName()` is a cheap, synchronous id lookup, so resolving per call is
    * effectively free.
    */
+  /**
+   * The signed-in admin this store acts for, set per console request by
+   * withAdminActor(). Its writes go through the Durable Object's asActor, which
+   * re-checks the login in the same step as the write, and never fall back to
+   * KV (Codex Round 14).
+   */
+  private get actor(): AdminActor | null {
+    return ((this.env as any).__adminActor as AdminActor | undefined) || null;
+  }
+
   private stub(): DOStub | null {
+    const raw = this.rawStub();
+    const actor = this.actor;
+    if (!raw || !actor) return raw;
+    return new Proxy(raw as any, {
+      get(target, prop) {
+        const value = target[prop];
+        if (typeof prop === 'string' && ACTOR_CHECKED.has(prop)) {
+          return (...args: unknown[]) => target.asActor(actor, prop, args);
+        }
+        return typeof value === 'function' ? (...args: unknown[]) => target[prop](...args) : value;
+      },
+    }) as DOStub;
+  }
+
+  /**
+   * Set when a write in this console request was refused. The request handler
+   * turns the whole response into a refusal, even if some helper on the way
+   * caught the error and carried on.
+   */
+  writeRefused: '' | 'actor_revoked' | 'auth_store_unavailable' = '';
+
+  /** Never lets a refused admin write turn into a KV fallback. */
+  private noFallback(err: unknown): void {
+    const msg = String((err as Error)?.message || err || '');
+    if (msg.includes('actor_revoked')) {
+      this.writeRefused = 'actor_revoked';
+      throw new Error('actor_revoked');
+    }
+    if (this.actor) {
+      this.writeRefused ||= 'auth_store_unavailable';
+      throw new Error('auth_store_unavailable');
+    }
+  }
+
+  private rawStub(): DOStub | null {
     if (this.bindingMissing) return null;
     if (this.doCircuitOpenUntil > Date.now()) return null;
     try {
@@ -299,6 +346,7 @@ export class StateStore {
       }
       return true;
     } catch (err) {
+      this.noFallback(err);
       this.tripCircuit(err);
       console.warn('[StateStore] atomic upsertTransaction failed:', err);
       return false;
@@ -322,6 +370,7 @@ export class StateStore {
       }
       return true;
     } catch (err) {
+      this.noFallback(err);
       this.tripCircuit(err);
       console.warn('[StateStore] atomic patchTransactionStatus failed:', err);
       return false;
@@ -491,6 +540,7 @@ export class StateStore {
       await Promise.all(mirrorTasks);
       return true;
     } catch (err) {
+      this.noFallback(err);
       this.tripCircuit(err);
       console.warn('[StateStore] atomic saveProfile failed:', err);
       return false;
@@ -549,6 +599,10 @@ export class StateStore {
       if (result.ok) await this.mirror(result.writes);
       return result;
     } catch (err) {
+      if (String((err as Error)?.message || err).includes('actor_revoked')) {
+        this.writeRefused = 'actor_revoked';
+        return fail('actor_revoked', 'login retired or changed');
+      }
       this.tripCircuit(err);
       console.error('[StateStore] txn failed:', err);
       return fail('unavailable', String((err as Error)?.message || err));
@@ -573,10 +627,12 @@ export class StateStore {
   /** Write a key only if it does not exist yet. Returns the value now stored. */
   async putIfAbsent(key: string, value: string): Promise<string> {
     const stub = this.stub();
+    if (!stub && this.actor) { this.writeRefused ||= 'auth_store_unavailable'; throw new Error('auth_store_unavailable'); }
     if (stub) {
       try {
         return await stub.putIfAbsent(key, value);
       } catch (err) {
+        this.noFallback(err);
         this.tripCircuit(err);
       }
     }
@@ -623,6 +679,7 @@ export class StateStore {
       }
       return true;
     } catch (err) {
+      this.noFallback(err);
       console.warn('[StateStore] atomic writeMany failed:', err);
       return false;
     }
@@ -680,6 +737,29 @@ export class StateStore {
     }
   }
 
+  /**
+   * Write a login record only if it still holds `expected` (null = absent).
+   * Returns false when someone changed it in between. Durable Object only.
+   */
+  async compareAndPutAuthoritative(key: string, expected: string | null, value: string): Promise<boolean> {
+    const stub = this.stub();
+    if (!stub) throw new Error('auth_store_unavailable');
+    let ok: boolean;
+    try {
+      ok = await stub.compareAndPut(key, expected, value);
+    } catch (err) {
+      const msg = String((err as Error)?.message || err || '');
+      if (msg.includes('actor_revoked')) {
+        this.writeRefused = 'actor_revoked';
+        throw new Error('actor_revoked');
+      }
+      this.tripCircuit(err);
+      throw new Error('auth_store_unavailable');
+    }
+    if (ok && !isEphemeral(key)) this.env.KV_CACHE.put(key, value).catch(() => {});
+    return ok;
+  }
+
   /** Write to the Durable Object only; throws instead of falling back to KV. */
   async putAuthoritative(key: string, value: string): Promise<void> {
     const stub = this.stub();
@@ -687,6 +767,7 @@ export class StateStore {
     try {
       await stub.put(key, value, 0);
     } catch (err) {
+      this.noFallback(err);
       this.tripCircuit(err);
       throw new Error('auth_store_unavailable');
     }
@@ -699,10 +780,12 @@ export class StateStore {
     const expiresAt = toExpiryMillis(opts);
     const stub = this.stub();
 
+    if (!stub && this.actor) { this.writeRefused ||= 'auth_store_unavailable'; throw new Error('auth_store_unavailable'); }
     if (stub) {
       try {
         await stub.put(key, value, expiresAt);
       } catch (err) {
+        this.noFallback(err);
         console.error(`[StateStore] DO put failed for ${key}, falling back to KV:`, err);
         await this.env.KV_CACHE.put(key, value, opts as any).catch(() => {});
         return;
@@ -721,6 +804,7 @@ export class StateStore {
 
   async delete(key: string): Promise<boolean> {
     const stub = this.stub();
+    if (!stub && this.actor) { this.writeRefused ||= 'auth_store_unavailable'; throw new Error('auth_store_unavailable'); }
     if (!stub) { await this.env.KV_CACHE.delete(key); return true; }
     try {
       const existed = await stub.delete(key);
@@ -729,6 +813,7 @@ export class StateStore {
       }
       return existed;
     } catch (err) {
+      this.noFallback(err);
       console.warn(`[StateStore] DO delete failed for ${key}, falling back to KV:`, err);
       await this.env.KV_CACHE.delete(key);
       return true;
@@ -800,6 +885,23 @@ export class StateStore {
 const stores = new WeakMap<object, StateStore>();
 
 /** Obtain the memoised StateStore for a given `env` binding object. */
+export interface AdminActor { user: string; role: string; gen: string }
+
+/** Methods a console session may only call through asActor (mirrors stateDO.ts). */
+const ACTOR_CHECKED = new Set([
+  'put', 'delete', 'writeMany', 'putIfAbsent', 'compareAndPut',
+  'txn', 'saveProfile', 'upsertTransaction', 'patchTransactionStatus',
+  'periodClose', 'parkMatched', 'removeInFlight', 'manageGroup',
+]);
+
+/**
+ * The env for one console request made by a signed-in admin. Its state store
+ * routes every write through the admin check (see StateStore.stub).
+ */
+export function withAdminActor(env: Env, actor: AdminActor): Env {
+  return Object.create(env as any, { __adminActor: { value: actor, enumerable: false } }) as Env;
+}
+
 export function state(env: Env): StateStore {
   let store = stores.get(env as unknown as object);
   if (!store) {
