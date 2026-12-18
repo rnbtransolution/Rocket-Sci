@@ -83,6 +83,7 @@ async function freshEnv(suffix) {
       betType: 'range', rangeMin: 330, rangeMax: 380, roundId: 'R1',
       status: 'pending_match', createdAt: CREATED_AT, id: `bet_${orderNo}`,
       playerLowId: A.shortId, playerLowName: A.name,
+      groupId: GROUP, // every order opened in LINE records its group
     };
     await kvO.put(`ORDER_${orderNo}`, JSON.stringify(order));
     await kvC.put('PENDING_ORDERS_LIST', JSON.stringify([order]));
@@ -204,7 +205,7 @@ console.log('\nOLD BOARD CARD — "ต 1000" for an order that just finished');
   await env.putOrder({
     orderNumber: '1000', creatorId: 'PL999999', creatorName: 'OLD', side: 'low', amount: 300,
     betType: 'range', rangeMin: 330, rangeMax: 380, roundId: 'R0', status: 'settled',
-    createdAt: now - 3 * 3600000, settledAt: now - 3600000,
+    createdAt: now - 3 * 3600000, settledAt: now - 3600000, groupId: GROUP,
   });
   for (let i = 0; i < 3; i++) await env.say(M2, 'ต 1000');
   let o = await env.order('7021');
@@ -223,7 +224,7 @@ console.log('\nOLD BOARD CARD — "ต 1000 แต้ม" is always an amount');
   await env.putOrder({
     orderNumber: '1000', creatorId: 'PL999999', creatorName: 'OLD', side: 'low', amount: 300,
     betType: 'range', rangeMin: 330, rangeMax: 380, roundId: 'R0', status: 'settled',
-    createdAt: now - 3 * 3600000, settledAt: now - 3600000,
+    createdAt: now - 3 * 3600000, settledAt: now - 3600000, groupId: GROUP,
   });
   await env.putOrder({ ...(await env.order('7022')), amount: 2000 });
   await env.board([await env.order('7022')]);
