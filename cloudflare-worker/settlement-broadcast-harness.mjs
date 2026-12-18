@@ -161,6 +161,7 @@ async function scenario(label, { inFlight }) {
   const cards = resultCards();
   check('exactly one result card was pushed in total', cards.length === 1, `${cards.length} card(s)`);
   const text = JSON.stringify(cards[0] || {});
+  check('retry keeps the launch quote status', text.includes(inFlight ? 'ราคาช่าง 350–400 วิ' : 'ช่างไม่ต่อย'));
   check('the card lists the pair paid by the FIRST attempt', text.includes('#9001'));
   check('the card lists the pair paid by the retry', text.includes('#9002'));
   check('the card counts both pairs', /ตัดสินผล 2 คู่/.test(text), text.match(/ตัดสินผล \d+ คู่/)?.[0]);
@@ -203,23 +204,24 @@ async function emptyRound(label, { inFlight }) {
   await kvC.put('ACTIVE_GROUP_ID', GROUP);
   if (inFlight) {
     await kvC.put('IN_FLIGHT_ROUNDS', JSON.stringify([{
-      roundId, name: 'EMPTY', targetMin: 350, targetMax: 400, isChotoy: false,
-      quoteReleased: true, launchedAt: CREATED_AT, matchedOrders: [],
+      roundId, name: 'EMPTY', targetMin: 330, targetMax: 380, isChotoy: false,
+      quoteReleased: false, launchedAt: CREATED_AT, matchedOrders: [],
     }]));
-    await kvC.put('ACTIVE_ROUND', JSON.stringify({ roundId: 'R_NEXT', name: 'NEXT', targetMin: 350, targetMax: 400, status: 'ACTIVE' }));
+    await kvC.put('ACTIVE_ROUND', JSON.stringify({ roundId: 'R_NEXT', name: 'NEXT', quoteReleased: true, targetMin: 350, targetMax: 400, status: 'ACTIVE' }));
   } else {
-    await kvC.put('ACTIVE_ROUND', JSON.stringify({ roundId, name: 'EMPTY', targetMin: 350, targetMax: 400, status: 'ACTIVE' }));
+    await kvC.put('ACTIVE_ROUND', JSON.stringify({ roundId, name: 'EMPTY', quoteReleased: false, targetMin: 330, targetMax: 380, status: 'ACTIVE' }));
   }
   const res = inFlight
-    ? await rpc('adminResolveInFlightRound', [roundId, 372])
-    : await rpc('adminResolveBets', [372, 350, 400]);
+    ? await rpc('adminResolveInFlightRound', [roundId, 374])
+    : await rpc('adminResolveBets', [374, 330, 380]);
   await new Promise((r) => setTimeout(r, 300));
   check('empty round settles', res?.success === true && res?.resolvedCount === 0, JSON.stringify(res));
   const cards = pushes.filter((p) => p.to === GROUP).flatMap((p) => p.messages || [])
     .filter((m) => String(m.altText || '').startsWith('ผลการแข่งขัน'));
   const text = JSON.stringify(cards[0] || {});
   check('one result card reaches the group', cards.length === 1, `${cards.length} card(s)`);
-  check('the card shows the flight time', text.includes('เวลาบิน 372 วิ'));
+  check('the card shows the flight time', text.includes('เวลาบิน 374 วิ'));
+  check('unquoted launch stays unquoted', text.includes('ช่างไม่ต่อย') && !text.includes('330–380'));
   check('the card says there was no duel', text.includes('ไม่มีคู่ดวล') && !text.includes('0 คู่'));
   if (inFlight) {
     check('the parked round leaves the queue', (res?.inFlightRounds || []).length === 0, JSON.stringify(res?.inFlightRounds));

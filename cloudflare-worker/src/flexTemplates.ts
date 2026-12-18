@@ -191,7 +191,7 @@ const flex = (altText: string, contents: any) => ({ type: 'flex', altText, conte
 // ── Round announcements (group) ──
 
 /**
- * The price the rocket flew on, for the launch card: "ราคาช่าง 330–380 วิ", or
+ * The price the rocket flew on, for launch and result cards: "ราคาช่าง 330–380 วิ", or
  * "ช่างไม่ต่อย" when the ช่าง never gave one. Null when there is no round.
  */
 export function launchQuoteLine(round?: { quoteReleased?: boolean; targetMin?: any; targetMax?: any; isChotoy?: boolean } | null): string | null {
@@ -294,7 +294,7 @@ const duelTable = (orders: Order[]) => {
  * The result of a rocket, posted to the group once: flight time, range and
  * every pair's winner and loser in one card (it used to be two).
  */
-export function generateSettlementFlex(name: string, finalSeconds: number, tMin: number, tMax: number, orders: Order[]): any {
+export function generateSettlementFlex(name: string, finalSeconds: number, quoteLine: string | undefined, orders: Order[]): any {
   const shown = orders.slice(0, 25);
   return flex(
     `ผลการแข่งขัน ${name} · ${finalSeconds} วิ · ${orders.length > 0 ? `${orders.length} คู่` : 'ไม่มีคู่ดวล'}`,
@@ -304,7 +304,7 @@ export function generateSettlementFlex(name: string, finalSeconds: number, tMin:
       compact: true,
       eyebrow: `ผลการแข่งขัน · ${name}`,
       title: `เวลาบิน ${finalSeconds} วิ`,
-      sub: `ช่าง ${tMin}–${tMax} วิ${orders.length > 0 ? ` · ตัดสินผล ${orders.length} คู่` : ''}`,
+      sub: [quoteLine, orders.length ? `ตัดสินผล ${orders.length} คู่` : ''].filter(Boolean).join(' · '),
       body: shown.length > 0
         ? [
             ...duelTable(shown),
@@ -1222,8 +1222,10 @@ export function generateResultCorrectionFlex(roundName: string, oldTime: number,
 }
 
 /** Group card: the admin entered the wrong time; this is the corrected result. Winners/losers only. */
-export function generateCorrectedSettlementFlex(roundName: string, oldTime: number, newTime: number, tMin: number, tMax: number, orders: Order[]): any {
-  const base = generateSettlementFlex(roundName, newTime, tMin, tMax, orders);
+export function generateCorrectedSettlementFlex(roundName: string, oldTime: number, newTime: number, orders: Order[]): any {
+  // Legacy orders only store the settlement band, which may be a fallback.
+  const quoteLine = orders.find(o => o.settledQuoteLine)?.settledQuoteLine;
+  const base = generateSettlementFlex(roundName, newTime, quoteLine, orders);
   const card = base?.contents;
   if (card && card.type === 'bubble' && card.header && Array.isArray(card.header.contents)) {
     card.header.backgroundColor = TONES.pending.head;
