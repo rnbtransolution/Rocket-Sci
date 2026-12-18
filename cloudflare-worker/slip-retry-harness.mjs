@@ -249,8 +249,18 @@ try {
   check('the scan asked Slip2Go to check our account (KBank 01004, digits only)',
     Array.isArray(lastCondition) && lastCondition.some((c) => c.accountType === '01004' && c.accountNumber === '1793001075'), JSON.stringify(lastCondition));
   check('not credited', (await balanceOf(U7)) === 0, `balance=${await balanceOf(U7)}`);
-  check('held for the admin with the receiver shown, no retry',
-    t7?.status === 'escalated' && /receiver does not match/.test(t7.reviewReason || '') && !t7.slipRetry, JSON.stringify(t7));
+  check('paid to another account: rejected as invalid on arrival, no retry',
+    t7?.status === 'rejected' && t7.slipInvalid === true && /INVALID, paid to another account/.test(t7.reviewReason || '') && !t7.slipRetry, JSON.stringify(t7));
+  const forceOk = await rpc('adminApproveTransaction', [t7.id, 900, t7.slipRef || '2026112400070000000000007']);
+  check('  staff cannot approve it', forceOk?.success === false && (await balanceOf(U7)) === 0, JSON.stringify(forceOk));
+
+  // Provider says "not ours" but the slip shows our KBank account: they disagree, so an admin checks.
+  const m7b2 = '641930000000000082';
+  slips.set(m7b2, { mode: 'ok', ref: '2026112400070000000000082', amount: 150, forceCode: '200401' });
+  await sendSlip(U7, m7b2);
+  const t7b2 = await txOf(m7b2);
+  check('provider and slip disagree → held for an admin, not rejected',
+    t7b2?.status === 'escalated' && !t7b2.slipInvalid && /check the bank statement/.test(t7b2.reviewReason || ''), JSON.stringify(t7b2?.reviewReason));
   check('  bank reference kept on the entry', t7?.slipRef === '2026112400070000000000007', t7?.slipRef);
   const m7b = '641930000000000077';
   slips.set(m7b, { mode: 'ok', ref: '2026112400070000000000077', amount: 300, receiver: 'xxx-x-x0107-x' });

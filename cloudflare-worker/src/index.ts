@@ -1264,7 +1264,9 @@ if (
             // Two decimal places at most; 1.15 * 100 is 114.99999999999999 in
             // floating point, so compare with a tolerance, not exactly.
             const twoDp = (n: number) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6;
-            if (!isWithdrawal && (targetTx as any).slipDuplicate === true) {
+            if (!isWithdrawal && (targetTx as any).slipInvalid === true) {
+              amountError = 'สลิปนี้โอนเข้าบัญชีที่ไม่ใช่ของเรา อนุมัติไม่ได้';
+            } else if (!isWithdrawal && (targetTx as any).slipDuplicate === true) {
               amountError = `สลิปนี้ (เลขอ้างอิง ${targetTx.slipRef}) ถูกเติมเครดิตไปแล้ว อนุมัติซ้ำไม่ได้ กรุณากดปฏิเสธรายการนี้`;
             } else if (!isWithdrawal && !bankRef) {
               amountError = 'กรอกเลขอ้างอิงจากสลิปก่อนอนุมัติ (ใช้กันเติมซ้ำ)';
@@ -1373,12 +1375,19 @@ if (
                 transactions: [{
                   id: txId, mustExist: true, expectStatusNotIn: ['success', 'rejected', 'reserved', 'sending'],
                   patch: {
+                    ...(scan.invalid ? { status: 'rejected', slipInvalid: true } : {}),
                     reviewReason: `Admin rescan failed: ${scan.detail}`,
                     ...(scan.refCode && !(targetTx.slipRef && targetTx.slipRef !== messageId) ? { slipRef: scan.refCode, messageId } : {}),
                   },
                 }],
               }, ctx).catch(() => null);
-              result = { success: false, error: `ตรวจสลิปไม่ผ่าน: ${scan.detail}`, txId, ...(scan.refCode ? { refCode: scan.refCode } : {}) };
+              result = {
+                success: false,
+                error: scan.invalid ? 'สลิปนี้โอนเข้าบัญชีที่ไม่ใช่ของเรา บันทึกเป็นปฏิเสธแล้ว ไม่เติมเครดิต' : `ตรวจสลิปไม่ผ่าน: ${scan.detail}`,
+                txId,
+                ...(scan.invalid ? { invalid: true } : {}),
+                ...(scan.refCode ? { refCode: scan.refCode } : {}),
+              };
             } else {
               const res = await ledger(env, {
                 claims: slipClaims(scan.refCode, { amount: scan.amount, playerId: targetTx.playerId, lineUserId: targetTx.lineUserId, txId, messageId, at: Date.now() }),
@@ -2336,70 +2345,60 @@ if (
             roundStatus: 'ACTIVE',
           };
         } else if (functionName === 'syncWithSheets') {
-          // ── Merge-Safe Force Sync ──
-          // Previously this REPLACED the dashboard payload with the raw GAS sheet
-          // response — an empty/stale sheet blanked out live KV players, chats and
-          // transactions in the admin view. Now: KV stays authoritative; sheet rows
-          // are merged in only when non-empty (never overwrite, only enrich).
-          let sheetsData: any = null;
+          // ── Sheet check (read-only) ──
+          // The Google Sheet is a reporting copy; the ledger is the only source
+          // of truth (owner decision, 18 Dec 2026). This used to blend sheet
+          // players and rows into the dashboard, so a stale sheet balance could
+          // be shown to staff as if it were real. Now it returns the ledger
+          // view unchanged plus a list of where the sheet differs, and the
+          // writes that never reached the sheet.
+          const kvPlayers = await getPlayersList(env);
+          const kvTx = await getTransactionsList(env);
+          const kvBets = await getPendingOrdersList(env);
+          let sheetPlayers: any[] | null = null;
+          let sheetError = '';
           if (env.GAS_FALLBACK_URL) {
             try {
               const res = await fetch(`${env.GAS_FALLBACK_URL}?action=getDashboardData&_t=${Date.now()}`);
               const json: any = await res.json();
-              sheetsData = json?.data || json;
+              const data = json?.data || json;
+              if (Array.isArray(data?.players)) sheetPlayers = data.players;
+              else sheetError = 'sheet answered without a player list';
             } catch (e) {
-              console.warn('[Worker] syncWithSheets fetch error:', e);
+              sheetError = String((e as Error)?.message || e);
             }
-          }
-          const kvPlayers = await getPlayersList(env);
-          const kvTx = await getTransactionsList(env);
-          const kvBets = await getPendingOrdersList(env);
-          if (sheetsData && Array.isArray(sheetsData.players) && sheetsData.players.length > 0) {
-            const rawMerged = [...kvPlayers];
-            for (const sp of sheetsData.players) {
-              rawMerged.push({
-                id: sp.id || sp.shortId,
-                shortId: sp.id || sp.shortId,
-                lineUserId: sp.lineUserId || sp.id,
-                name: sp.name || sp.displayName || 'ผู้เล่น',
-                displayName: sp.name || sp.displayName || 'ผู้เล่น',
-                balance: Number(sp.balance) || 0,
-                bankName: sp.bankName || '',
-                bankAccount: sp.bankAccount || sp.accountNumber || '',
-                accountName: sp.accountName || sp.name || '',
-              });
-            }
-            const merged = deduplicatePlayers(rawMerged);
-            const avatars = ['🐉', '🐯', '🦅', '🦁', '🐻', '🐼', '🦊', '🦉'];
-            result = {
-              players: merged.map((p, idx) => ({
-                id: p.shortId || p.id || p.lineUserId,
-                shortId: p.shortId || p.id,
-                name: p.displayName || p.name || 'ผู้เล่น',
-                displayName: p.displayName || p.name || 'ผู้เล่น',
-                balance: Number(p.balance) || 0,
-                joinDate: p.registeredAt ? new Date(p.registeredAt).toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok' }) : '-',
-                bankName: p.bankName || '',
-                bankAccount: p.accountNumber || p.bankAccount || '',
-                accountName: p.accountName || p.displayName || p.name || '',
-                isUser: false,
-                avatar: avatars[idx % avatars.length],
-                lineUserId: p.lineUserId || '',
-              })),
-              transactions: Array.isArray(sheetsData.transactions) && sheetsData.transactions.length > 0
-                ? [...kvTx, ...sheetsData.transactions].slice(0, 100)
-                : kvTx,
-              bets: kvBets.map(formatOrderForDashboard),
-              activeGroupId: (await state(env).get('ACTIVE_GROUP_ID')) || '',
-            };
           } else {
-            result = {
-              players: kvPlayers,
-              transactions: kvTx,
-              bets: kvBets.map(formatOrderForDashboard),
-              activeGroupId: (await state(env).get('ACTIVE_GROUP_ID')) || '',
-            };
+            sheetError = 'GAS_FALLBACK_URL is not configured';
           }
+          const differences: Array<{ playerId: string; name: string; ledger: number; sheet: number | null }> = [];
+          if (sheetPlayers) {
+            const bySheet = new Map<string, number>();
+            for (const sp of sheetPlayers) {
+              const bal = Number(sp.balance) || 0;
+              for (const k of [sp.id, sp.shortId, sp.lineUserId]) if (k) bySheet.set(String(k), bal);
+            }
+            for (const p of kvPlayers as any[]) {
+              const ledger = Number(p.balance) || 0;
+              const sheet = bySheet.get(String(p.shortId || p.id)) ?? bySheet.get(String(p.lineUserId || '')) ?? null;
+              if (sheet === null ? ledger !== 0 : Math.abs(sheet - ledger) > 0.005) {
+                differences.push({ playerId: p.shortId || p.id, name: p.displayName || p.name || '', ledger, sheet });
+              }
+            }
+          }
+          const failRaw = await state(env).get('SHEET_SYNC_FAILURES');
+          result = {
+            players: kvPlayers,
+            transactions: kvTx,
+            bets: kvBets.map(formatOrderForDashboard),
+            activeGroupId: (await state(env).get('ACTIVE_GROUP_ID')) || '',
+            sheetCheck: {
+              reachable: sheetPlayers !== null,
+              ...(sheetError ? { error: sheetError } : {}),
+              playersCompared: kvPlayers.length,
+              differences,
+              failedWrites: failRaw ? JSON.parse(failRaw) : [],
+            },
+          };
         } else if (functionName === 'sendAdminMessageToLine') {
           const target = args[0];
           const messageText = args[1];

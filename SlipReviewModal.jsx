@@ -199,6 +199,12 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
                 </div>
               )}
 
+              {tx.slipInvalid === true && (
+                <div className="rounded-lg px-3 py-2 text-[12px] font-medium bg-[#FBEAE8] text-[#B42318] border border-[#E7B4AE]">
+                  สลิปนี้โอนเข้าบัญชีที่ไม่ใช่บัญชีรับฝากของเรา ระบบปฏิเสธแล้ว ไม่เติมเครดิต
+                </div>
+              )}
+
               {msg && (
                 <div className={`rounded-lg px-3 py-2 text-[12px] font-medium ${msg.tone === 'error' ? 'bg-[#FBEAE8] text-[#B42318] border border-[#E7B4AE]' : 'bg-[#E6F2EC] text-[#1B6E43] border border-[#B7D9C6]'}`}>
                   {msg.text}

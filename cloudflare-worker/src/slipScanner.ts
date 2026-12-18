@@ -71,6 +71,12 @@ export type SlipScanResult =
        * guards (no reference, no amount, too old) is never retried.
        */
       retryable?: boolean;
+      /**
+       * Paid to an account that is not ours, confirmed by Slip2Go AND by the
+       * slip itself. Owner rule (18 Dec 2026): such a slip is invalid, never
+       * credited, and not left for an admin to approve.
+       */
+      invalid?: boolean;
     };
 
 const SLIP_API_URL = 'https://connect.slip2go.com/api/verify-slip/qr-base64/info';
@@ -170,6 +176,24 @@ const RECEIVER_BANKS: Array<{ match: RegExp; accountType: string; bankId: string
 export function receiverBankOf(bankName: string): { accountType: string; bankId: string } | null {
   const hit = RECEIVER_BANKS.find((b) => b.match.test(String(bankName || '')));
   return hit ? { accountType: hit.accountType, bankId: hit.bankId } : null;
+}
+
+/**
+ * The slip itself shows a receiver that is not one of ours: another bank, or
+ * our bank with a mask of the same width whose shown digits do not fit any of
+ * our accounts there. A missing number or a mask of another width proves
+ * nothing either way.
+ */
+export function receiverDefinitelyOther(
+  rc: { account: string; bankId: string },
+  ours: Array<{ accountNumber: string; bankId: string }>
+): boolean {
+  if (!rc.bankId || ours.length === 0) return false;
+  if (!ours.some((a) => a.bankId === rc.bankId)) return true;
+  const m = String(rc.account || '').toLowerCase().replace(/[^0-9x]/g, '');
+  if (m.replace(/x/g, '').length < 4) return false;
+  const sameWidth = ours.filter((a) => a.bankId === rc.bankId && a.accountNumber.length === m.length);
+  return sameWidth.length > 0 && !sameWidth.some((a) => receiverMatches(m, a.accountNumber));
 }
 
 /** Our deposit accounts that can be checked: digits, bank code and bank id. */
@@ -328,17 +352,30 @@ export async function scanSlipImage(
   const code = String(payload?.code ?? '');
   const isSuccess = SLIP_OK_CODES.has(code) && Boolean(data);
 
-  // The provider says the receiver is not one of ours. A real transfer, but
-  // to someone else: held for an admin, never retried.
+  // The provider says the receiver is not one of ours. If the slip agrees,
+  // the slip is invalid: no credit, no admin approval. If the slip looks like
+  // ours after all (e.g. the provider wanted the number in another format),
+  // the two disagree and an admin checks it against the bank statement.
   if (code === '200401') {
     const ref = String(data?.transRef || '').trim();
     const rc = extractReceiver(data);
+    const shown = `${rc.account || 'no account'} bank ${rc.bankId || '?'} ${rc.name}`;
+    if (receiverDefinitelyOther(rc, ours)) {
+      return {
+        ok: false,
+        escalate: true,
+        invalid: true,
+        ...(ref ? { refCode: ref } : {}),
+        message: 'สลิปนี้โอนเข้าบัญชีที่ไม่ใช่บัญชีรับฝากของเรา\nจึงไม่เติมเครดิต\nหากโอนผิดบัญชี โปรดติดต่อธนาคารของคุณ',
+        detail: `Slip ${ref || '(no ref)'}: INVALID, paid to another account (${shown}); provider and slip agree`,
+      };
+    }
     return {
       ok: false,
       escalate: true,
       ...(ref ? { refCode: ref } : {}),
-      message: 'บัญชีปลายทางในสลิปไม่ตรงกับบัญชีรับฝาก\nส่งให้แอดมินตรวจแล้ว',
-      detail: `Slip ${ref || '(no ref)'}: provider says the receiver does not match (${rc.account || 'no account'} bank ${rc.bankId || '?'} ${rc.name})`,
+      message: 'ระบบยืนยันบัญชีปลายทางไม่ได้\nส่งให้แอดมินตรวจแล้ว',
+      detail: `Slip ${ref || '(no ref)'}: provider says the receiver does not match, but the slip shows ${shown}; check the bank statement`,
     };
   }
 

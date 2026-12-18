@@ -216,6 +216,8 @@ export interface Transaction {
    * Such an entry can only be rejected; approving it would pay twice.
    */
   slipDuplicate?: boolean;
+  /** Paid to an account that is not ours: rejected on arrival, never credited. */
+  slipInvalid?: boolean;
   /** LINE message id of the slip image, so the console can show it and rescan it. */
   messageId?: string;
   /**

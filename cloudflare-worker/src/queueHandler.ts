@@ -1513,8 +1513,8 @@ async function handleSlipUpload(
       generateNoticeFlex(
         title,
         playerMessage,
-        'warning',
-        hasPayoutAccount(profile) ? undefined : 'ส่งเลขบัญชีรับเงินด้วย: ธนาคาร เลขบัญชี ชื่อบัญชี'
+        extra.status === 'rejected' ? 'error' : 'warning',
+        extra.status === 'rejected' || hasPayoutAccount(profile) ? undefined : 'ส่งเลขบัญชีรับเงินด้วย: ธนาคาร เลขบัญชี ชื่อบัญชี'
       ),
       env,
       profile.displayName,
@@ -1551,6 +1551,12 @@ async function handleSlipUpload(
         { attempts: 0, nextAt: Date.now() + SLIP_RETRY_AFTER_MIN[0] * 60_000 },
         'ได้รับสลิปแล้ว · รอธนาคารยืนยัน'
       );
+      return;
+    }
+    if (scan.invalid) {
+      // Paid to someone else's account: recorded as rejected, no credit.
+      await escalate(scan.detail, scan.message, scan.refCode || '', 0, undefined, 'สลิปไม่ถูกต้อง · ไม่เติมเครดิต',
+        { status: 'rejected', slipInvalid: true });
       return;
     }
     await escalate(scan.detail, scan.message, scan.refCode || '');
@@ -1693,6 +1699,28 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
   if (!booked.ok) return false;
 
   const scan = await scanSlipImage(String(tx.messageId), env, Number(tx.createdAt) || now);
+
+  if (!scan.ok && scan.invalid) {
+    const closed = await ledger(env, {
+      transactions: [{
+        id: tx.id,
+        mustExist: true,
+        expectStatusNotIn: ['success', 'rejected'],
+        patch: {
+          status: 'rejected',
+          slipInvalid: true,
+          reviewReason: `${label}: ${scan.detail}`,
+          slipRetry: { attempts },
+          ...(scan.refCode ? { slipRef: scan.refCode } : {}),
+        },
+      }],
+    }, ctx);
+    const line = String(tx.lineUserId || '');
+    if (closed.ok && line.startsWith('U')) {
+      await pushToLine(line, generateNoticeFlex('สลิปไม่ถูกต้อง · ไม่เติมเครดิต', scan.message, 'error'), env).catch(() => null);
+    }
+    return false;
+  }
 
   if (!scan.ok) {
     const stop = !scan.retryable || nextAt === undefined;
@@ -3058,6 +3086,59 @@ export async function savePlayerProfile(profile: PlayerProfile, env: Env, ctx?: 
   }
 }
 
+/**
+ * The Google Sheet is a reporting copy (owner decision, 18 Dec 2026): the
+ * ledger is the only source of truth and nothing reads balances back from the
+ * sheet. Every update carries a version (send time, ms) so the sheet keeps the
+ * newest one when updates arrive out of order, and the original event time so
+ * a late update does not move a row to another day. A write counts only when
+ * Apps Script answers success; it is retried twice, then logged in
+ * SHEET_SYNC_FAILURES for the comparison check (`syncWithSheets`).
+ */
+let sheetVersionLast = 0;
+export function sheetVersion(): number {
+  // Strictly increasing within an isolate even for two calls in the same ms.
+  sheetVersionLast = Math.max(Date.now(), sheetVersionLast + 1);
+  return sheetVersionLast;
+}
+
+export async function postToSheets(env: Env, body: Record<string, unknown>, label: string): Promise<boolean> {
+  if (!env.GAS_FALLBACK_URL) return false;
+  const delays = [0, 2000, 6000];
+  let lastError = '';
+  for (const wait of delays) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      const res = await fetch(env.GAS_FALLBACK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ ...body, apiKey: env.ADMIN_API_KEY }),
+      });
+      const type = res.headers.get('content-type') || '';
+      if (!res.ok || !type.includes('json')) { lastError = `HTTP ${res.status}`; continue; }
+      const json: any = await res.json().catch(() => null);
+      const data = json?.data;
+      if (!json || json.success === false || data?.success === false || data?.ok === false) {
+        lastError = String(json?.error || data?.error || 'rejected');
+        // A refusal by the script (bad key, unknown function) will not pass on retry.
+        if (/key|unknown function|unauthor/i.test(lastError)) break;
+        continue;
+      }
+      return true;
+    } catch (e) {
+      lastError = String((e as Error)?.message || e);
+    }
+  }
+  console.warn(`[Worker] Sheets ${label} not written: ${lastError}`);
+  try {
+    const raw = await state(env).get('SHEET_SYNC_FAILURES');
+    const list = raw ? (JSON.parse(raw) as unknown[]) : [];
+    list.unshift({ at: Date.now(), label, error: lastError.slice(0, 200) });
+    await state(env).put('SHEET_SYNC_FAILURES', JSON.stringify(list.slice(0, 200)));
+  } catch (_) { /* the log is best effort */ }
+  return false;
+}
+
 /** Offload a balance to the Google Sheets mirror in the background — throttled per user. */
 function syncBalanceToSheets(
   env: Env,
@@ -3065,19 +3146,14 @@ function syncBalanceToSheets(
   ctx?: ExecutionContext
 ): void {
   if (!env.GAS_FALLBACK_URL || !p.lineUserId) return;
-  const gasUrl = env.GAS_FALLBACK_URL;
   const lineUserId = p.lineUserId;
   const balance = p.after ?? p.balance;
-  const send = (bal: number | undefined, name: string | undefined) =>
-    fetch(gasUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        functionName: 'adminSetPlayerBalance',
-        args: [lineUserId, bal, name, true],
-        apiKey: env.ADMIN_API_KEY,
-      }),
-    }).catch((e) => console.warn('[Worker] Sheets player balance sync error:', e));
+  // Version taken when the balance is read, not when the request lands.
+  const send = (bal: number | undefined, name: string | undefined, version = sheetVersion()) =>
+    postToSheets(env, {
+      functionName: 'adminSetPlayerBalance',
+      args: [lineUserId, bal, name, true, version],
+    }, `balance ${lineUserId}`);
   const runGasSync = async () => {
     if (!(await isGasSyncThrottled('SAVE', lineUserId, env))) {
       await send(balance, p.displayName);
@@ -3254,28 +3330,24 @@ export async function addTransaction(tx: Transaction, env: Env, ctx?: ExecutionC
 export function mirrorTransactionToSheets(tx: Transaction, env: Env, ctx?: ExecutionContext): void {
   try {
     if (env.GAS_FALLBACK_URL) {
-      const syncPromise = fetch(env.GAS_FALLBACK_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        // `mirrorTransaction` writes one row per transaction id and updates
-        // it when the status changes. This used to call `logTransaction`,
-        // which the Apps Script dispatcher does not expose, so every call came
-        // back "Unknown function" and the Transactions sheet stayed empty.
-        body: JSON.stringify({
-          functionName: 'mirrorTransaction',
-          args: [
-            tx.id,
-            tx.playerId,
-            tx.playerName,
-            tx.requestedAmount,
-            tx.actualAmount,
-            tx.slipRef || '',
-            tx.status,
-            tx.reviewReason || '',
-          ],
-          apiKey: env.ADMIN_API_KEY,
-        }),
-      }).catch((e) => console.warn('[Worker] Sheets tx sync error:', e));
+      // `mirrorTransaction` writes one row per transaction id and updates it
+      // when the status changes; an older version never replaces a newer one,
+      // and the row's date is the entry's own time (paid time for payouts).
+      const syncPromise = postToSheets(env, {
+        functionName: 'mirrorTransaction',
+        args: [
+          tx.id,
+          tx.playerId,
+          tx.playerName,
+          tx.requestedAmount,
+          tx.actualAmount,
+          tx.slipRef || '',
+          tx.status,
+          tx.reviewReason || '',
+          sheetVersion(),
+          Number((tx as any).paidAt) || Number(tx.createdAt) || Date.now(),
+        ],
+      }, `transaction ${tx.id}`);
       if (ctx) ctx.waitUntil(syncPromise);
     }
   } catch (err) {

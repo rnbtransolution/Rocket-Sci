@@ -2477,20 +2477,37 @@ function matchExistingOpenBet(userId, displayName, targetOrderNo, customMatchAmo
  * Sheets copy of one Worker ledger entry: one row per transaction id. A later
  * call with the same id (approve / reject) updates that row instead of adding
  * a second one.
+ *
+ * The sheet is a reporting copy; the Worker ledger is the source of truth.
+ * `version` (column J) lets a late, older update be ignored instead of
+ * replacing a newer one, and a finished entry is never put back to an open
+ * status. `eventTime` is the entry's own time (paid time for payouts), so the
+ * row keeps its accounting day however late the update arrives.
  */
-function mirrorTransaction(txId, userId, displayName, reqAmt, actAmt, refCode, status, reason) {
+var MIRROR_FINAL_STATUSES = ['success', 'rejected', 'cancelled', 'refunded'];
+function mirrorTransaction(txId, userId, displayName, reqAmt, actAmt, refCode, status, reason, version, eventTime) {
   var id = txId ? txId.toString().trim() : '';
   if (!id) return { success: false, error: 'Missing transaction id' };
+  var v = Number(version) || 0;
+  var when = Number(eventTime) > 0 ? new Date(Number(eventTime)) : new Date();
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
     var sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName('Transactions');
-    var row = [id, userId || '', displayName || '', Number(reqAmt) || 0, Number(actAmt) || 0, refCode || '', status || '', reason || '', new Date()];
+    var row = [id, userId || '', displayName || '', Number(reqAmt) || 0, Number(actAmt) || 0, refCode || '', status || '', reason || '', when, v || ''];
+    if (sheet.getMaxColumns() < 10) sheet.insertColumnsAfter(sheet.getMaxColumns(), 10 - sheet.getMaxColumns());
+    if (!sheet.getRange(1, 10).getValue()) sheet.getRange(1, 10).setValue('Version');
     var last = sheet.getLastRow();
     if (last >= 2) {
-      var ids = sheet.getRange(2, 1, last - 1, 1).getValues();
-      for (var i = ids.length - 1; i >= 0; i--) {
-        if (ids[i][0] && ids[i][0].toString().trim() === id) {
+      var rows = sheet.getRange(2, 1, last - 1, 10).getValues();
+      for (var i = rows.length - 1; i >= 0; i--) {
+        if (rows[i][0] && rows[i][0].toString().trim() === id) {
+          var haveV = Number(rows[i][9]) || 0;
+          var haveFinal = MIRROR_FINAL_STATUSES.indexOf(String(rows[i][6] || '')) !== -1;
+          var newFinal = MIRROR_FINAL_STATUSES.indexOf(String(status || '')) !== -1;
+          if ((v && haveV && v <= haveV) || (haveFinal && !newFinal)) {
+            return { success: true, txId: id, updated: false, skipped: 'older' };
+          }
           sheet.getRange(i + 2, 1, 1, row.length).setValues([row]);
           return { success: true, txId: id, updated: true };
         }
@@ -2768,9 +2785,26 @@ function adminUpdatePlayerName(userId, newName) {
 /**
  * Admin: Set a player's credit balance directly (absolute value, not delta).
  */
-function adminSetPlayerBalance(userId, newBalance, displayName, suppressPush) {
+function adminSetPlayerBalance(userId, newBalance, displayName, suppressPush, version) {
   var searchId = cleanUserId(userId);
   if (!searchId) return { ok: false, error: 'Missing userId' };
+  // Worker balance copies carry a version: keep the newest, ignore a late older one.
+  var v = Number(version) || 0;
+  if (v) {
+    var vLock = LockService.getScriptLock();
+    vLock.waitLock(20000);
+    try {
+      var props = PropertiesService.getScriptProperties();
+      var vKey = 'BALV_' + searchId;
+      var haveV = Number(props.getProperty(vKey)) || 0;
+      if (v <= haveV) return { ok: true, skipped: 'older' };
+      var applied = adminSetPlayerBalance(userId, newBalance, displayName, suppressPush, 0);
+      props.setProperty(vKey, String(v));
+      return applied && applied.ok === false ? applied : { ok: true };
+    } finally {
+      vLock.releaseLock();
+    }
+  }
   const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName('Players');
   const data = sheet.getDataRange().getValues();
   const bal = Number(newBalance) || 0;
