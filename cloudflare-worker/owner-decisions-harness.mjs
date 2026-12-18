@@ -20,7 +20,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const ADMIN_KEY = 'test_admin_key';
-const CREATED_AT = 1750000000000;
+// A recent fixed-offset time: deposits older than a year can no longer be approved.
+const CREATED_AT = Date.now() - 2 * 86400000;
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => {
@@ -88,6 +89,8 @@ await kvC.put('TRANSACTIONS_LIST', JSON.stringify([
 ]));
 
 const call = async (functionName, args = []) => {
+  // The console sends the balance it showed; absolute edits need it now.
+  if (functionName === 'adminSetPlayerBalance' && args.length < 4) { const __d = (await call('getDashboardData', [])).body; const __pl = (__d?.players || []).find((p) => p && [p.id, p.shortId, p.lineUserId].includes(args[0])); args = [...args.slice(0, 3), Number(__pl?.balance) || 0]; }
   const res = await mf.dispatchFetch('http://localhost/api/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },

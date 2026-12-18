@@ -93,6 +93,11 @@ await kvC.put('SETTLED_ORDERS_LIST', JSON.stringify([{ ...matched, status: 'sett
 await kvC.put('SETTLED_DAY_2026-10-25', JSON.stringify([{ ...matched, status: 'settled', settledAt: 1 }]));
 
 const rpc = async (functionName, args = []) => {
+  // As the console: a reservation carries the account version the list showed.
+  if (functionName === 'adminReservePayout' && args.length < 5) {
+    const l = await rpc('adminListPayouts', ['devListdevListdevList']);
+    args = [args[0], args[1], args[2], args[3] === true, (l?.players || []).find((r) => r.playerId === args[0])?.destRev || 'none'];
+  }
   const res = await mf.dispatchFetch('http://localhost/api/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },
@@ -160,6 +165,88 @@ const back = await rpc('adminCreatePlayer', [racers[0].lineUserId, racers[0].nam
 const again = await rpc('getDashboardData', []);
 const reborn = (again?.players || []).find((p) => p.lineUserId === racers[0].lineUserId);
 check('a returning player starts at 0, not the old balance', reborn && reborn.balance === 0, JSON.stringify(reborn));
+
+// ── R6-1: period close ──
+console.log('\nPERIOD CLOSE');
+{
+  const ns = await mf.getDurableObjectNamespace('ROCKET_STATE');
+  const stub = ns.get(ns.idFromName('rocket-global-state'));
+  const U = 'U0123456789abcdef0123456789abc999';
+  await rpc('adminCreatePlayer', [U, 'Payee', 0]);
+  const pl = (await rpc('getDashboardData', []))?.players.find((p) => p.lineUserId === U);
+  await rpc('adminSetPlayerBalance', [pl.shortId, 1000, 'Payee', 0]);
+  await rpc('adminSetPlayerBank', [pl.shortId, 'กสิกรไทย', '123-4-56789-0', 'Payee']);
+  // Claim a slip reference so we can see it survives.
+  await stub.writeMany([['CLAIM_SLIP:KEEP-ME-123', '{}']], Date.now() + 86400_000);
+  const r = await rpc('adminReservePayout', [pl.shortId, 300, 'req_reset_1', true]);
+  check('a payout is reserved', r?.success === true, JSON.stringify(r));
+  const b1 = await rpc('resetGoogleSheetsDatabase', ['5839']);
+  check('reset refuses while a payout is reserved, nothing deleted',
+    b1?.success === false && (b1.openEntries || []).some((t) => t.status === 'reserved') && (await rpc('getDashboardData', []))?.players.some((p) => p.lineUserId === U), JSON.stringify(b1).slice(0, 200));
+  const dev = 'devResetdevResetdevR';
+  const st = await rpc('adminStartPayout', [r.payout.id, dev]);
+  const b2 = await rpc('resetGoogleSheetsDatabase', ['5839']);
+  check('reset refuses while a payout is being sent', b2?.success === false && (b2.openEntries || []).some((t) => t.status === 'sending'), JSON.stringify(b2).slice(0, 200));
+  await rpc('adminCompletePayout', [r.payout.id, dev, st.attemptId, 'KB-RESET-01']);
+
+  // While a reset is under way no money moves (a reservation racing the reset).
+  const begun = JSON.parse(await stub.periodClose('begin', '[]'));
+  const otherEnd = JSON.parse(await stub.periodClose('end', JSON.stringify({ closeId: 'someone-else' })));
+  check('  another operation cannot end this close', otherEnd.ok === false && otherEnd.reason === 'not_owner', JSON.stringify(otherEnd));
+  const racing = await rpc('adminReservePayout', [pl.shortId, 100, 'req_reset_2', true]);
+  const balNow = (await rpc('getDashboardData', []))?.players.find((p) => p.lineUserId === U)?.balance;
+  check('during the reset a reservation is refused and the balance is unchanged', begun.ok === true && racing?.success === false && balNow === 700, JSON.stringify({ racing, balNow }).slice(0, 200));
+  // An interrupted reset (no "end") keeps money frozen until the next attempt.
+  const stillFrozen = await rpc('adminReservePayout', [pl.shortId, 100, 'req_reset_3', true]);
+  check('  an interrupted reset leaves money movements frozen', stillFrozen?.success === false);
+  // A second reset while this close is running is refused and leaves it frozen.
+  const second = await rpc('resetGoogleSheetsDatabase', ['5839']);
+  const frozen2 = await rpc('adminReservePayout', [pl.shortId, 100, 'req_reset_4', true]);
+  check('overlapping reset is refused and does not release the first close', second?.success === false && /กำลังทำอยู่/.test(second?.error || '') && frozen2?.success === false, JSON.stringify(second).slice(0, 160));
+  // A deposit that arrives during the close is parked, not lost.
+  const parkedTx = { id: 'TXPARKED0001', playerId: pl.shortId, lineUserId: U, playerName: 'Payee', status: 'escalated', type: 'deposit', requestedAmount: 777, actualAmount: 0, slipRef: 'MIDRESET77', createdAt: Date.now() };
+  await stub.upsertTransaction(JSON.stringify(parkedTx));
+  // That close dies after deleting (marked failed); the next reset resumes it.
+  await stub.periodClose('fail', JSON.stringify({ closeId: begun.closeId, why: 'test' }));
+  // The resumed reset itself fails after deletion has started (Worker error handler).
+  await stub.writeMany([['TEST_RESET_FAIL_ONCE', '1']]);
+  const forced = await rpc('resetGoogleSheetsDatabase', ['5839']);
+  const frozen3 = await rpc('adminReservePayout', [pl.shortId, 100, 'req_reset_6', true]);
+  const closingRow = JSON.parse((await stub.multi(['LEDGER_CLOSING']))[0] || 'null');
+  check('a failure after deletion starts is reported, not success', forced?.success === false && forced?.incomplete === true, JSON.stringify(forced).slice(0, 200));
+  check('  money stays frozen and the close is marked failed for the next reset', frozen3?.success === false && closingRow?.state === 'failed', JSON.stringify(closingRow));
+  check('  the deposit parked mid-reset is still parked', (await stub.multi(['CLOSE_DEFERRED_TXPARKED0001']))[0] !== null);
+  const stillFrozen2 = await rpc('adminReservePayout', [pl.shortId, 100, 'req_reset_5', true]);
+  check('  a failed close stays frozen (nothing unfreezes on its own)', stillFrozen2?.success === false);
+
+  const done = await rpc('resetGoogleSheetsDatabase', ['5839']);
+  check('the next reset resumes the failed close and succeeds', done?.success === true, JSON.stringify(done).slice(0, 200));
+  const after = await rpc('getDashboardData', []);
+  const survived = (after?.transactions || []).find((t) => t.id === 'TXPARKED0001');
+  check('  the deposit that arrived mid-reset survives for review in the new period', survived?.status === 'escalated' && done?.restoredDuringReset === 1, JSON.stringify({ s: survived?.status, r: done?.restoredDuringReset }));
+  const afterRec = JSON.parse((await stub.multi(['TXREC_TXPARKED0001']))[0] || 'null');
+  check('  with its permanent record', afterRec?.id === 'TXPARKED0001');
+  const unfrozen = JSON.parse(await stub.txn(JSON.stringify({ balances: [] })));
+  check('  and money moves again', unfrozen.ok === true, JSON.stringify(unfrozen.reason));
+  // Clear the parked deposit so later checks start from an empty period.
+  await rpc('adminRejectTransaction', ['TXPARKED0001', 'test']);
+  const counts = JSON.parse(await stub.periodClose('count', JSON.stringify(['TXREC_', 'TXDAY_', 'USER_', 'CLAIM_SLIP:', 'CLAIM_PAYOUT_RECEIPT:']))).counts;
+  check('  no old permanent records are left (only the parked deposit, re-recorded)', counts.TXREC_ === 1 && counts.TXDAY_ === 1 && counts.USER_ === 0, JSON.stringify(counts));
+  check('  used slip and payout references are kept', counts['CLAIM_SLIP:'] >= 1 && counts['CLAIM_PAYOUT_RECEIPT:'] >= 1, JSON.stringify(counts));
+  const since = Number((await stub.multi(['LEDGER_RECORDS_SINCE']))[0]);
+  check('  a new coverage period starts at the reset', since > Date.now() - 60_000, String(since));
+  const today = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() + 7 * 3600_000 - 86400_000).toISOString().slice(0, 10);
+  const oldRange = await rpc('adminTransactionsForRange', [yesterday, today]);
+  check('  a period starting before the reset is not complete', oldRange?.success === true && oldRange.complete === false, JSON.stringify(oldRange).slice(0, 200));
+  const todayOnly = await rpc('adminTransactionsForRange', [today, today]);
+  check('  a reset in the middle of the day makes that day partial, not complete', todayOnly?.success === true && todayOnly.complete === false, JSON.stringify(todayOnly).slice(0, 200));
+  // First money of the new period works.
+  await rpc('adminCreatePlayer', [U, 'Payee', 0]);
+  const pl2 = (await rpc('getDashboardData', []))?.players.find((p) => p.lineUserId === U);
+  const first = await rpc('adminSetPlayerBalance', [pl2.shortId, 50, 'Payee', 0]);
+  check('  the first balance change of the new period goes through', first?.success !== false && (await rpc('getDashboardData', []))?.players.find((p) => p.lineUserId === U)?.balance === 50, JSON.stringify(first).slice(0, 200));
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 await mf.dispose();

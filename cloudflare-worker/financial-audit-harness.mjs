@@ -192,6 +192,8 @@ function makeCtx() {
 }
 
 async function rpc(env, ctx, functionName, args = []) {
+  // The console sends the balance it showed; absolute edits need it now.
+  if (functionName === 'adminSetPlayerBalance' && args.length < 4) { const __d = await rpc(env, ctx, 'getDashboardData', []); const __pl = (__d?.players || []).find((p) => p && [p.id, p.shortId, p.lineUserId].includes(args[0])); args = [...args.slice(0, 3), Number(__pl?.balance) || 0]; }
   const req = new Request('https://worker.test/api/run', {
     method: 'POST',
     headers: {

@@ -98,6 +98,8 @@ interface DOStub {
   dmMarkRead(userId: string): Promise<void>;
   writeMany(entries: Array<[string, string]>, expiresAt?: number): Promise<void>;
   saveProfile(profileJson: string, entryJson: string, limit?: number): Promise<string | null>;
+  periodClose(action: string, argJson?: string): Promise<string>;
+  storageStats(limitMb?: number): Promise<string>;
   txn(specJson: string): Promise<string>;
   putIfAbsent(key: string, value: string): Promise<string>;
   parkMatched(metaJson: string, force: boolean): Promise<string>;
@@ -228,6 +230,38 @@ export class StateStore {
     // a Factory Reset — came back from the stale mirror. KV is copied into a
     // fresh DO once, at its first boot (see RocketStateDO), and never again.
     return null;
+  }
+
+  /**
+   * Reads for money decisions: the Durable Object or an error. Never the KV
+   * mirror, which can be stale or missing and would look like "no record".
+   */
+  async multiStrict(keys: string[]): Promise<Array<string | null>> {
+    const stub = this.stub();
+    if (!stub) throw new Error('ledger unavailable');
+    if (keys.length === 0) return [];
+    return stub.multi(keys);
+  }
+
+  /** Measure the Durable Object's storage (see RocketStateDO.storageStats). */
+  async storageStats(limitMb: number): Promise<any> {
+    const stub = this.stub();
+    if (!stub) throw new Error('Durable Object unavailable');
+    return JSON.parse(await stub.storageStats(limitMb));
+  }
+
+  /**
+   * Factory Reset steps in the Durable Object (see RocketStateDO.periodClose).
+   * DO only: there is no KV fallback that could report a deletion it did not do.
+   */
+  async periodClose(action: 'begin' | 'wipe' | 'count' | 'fail' | 'end', arg: unknown = []): Promise<any> {
+    const stub = this.stub();
+    if (!stub) throw new Error('Durable Object unavailable');
+    return JSON.parse(await stub.periodClose(action, JSON.stringify(arg)));
+  }
+
+  async getStrict(key: string): Promise<string | null> {
+    return (await this.multiStrict([key]))[0] ?? null;
   }
 
   /**
@@ -527,7 +561,9 @@ export class StateStore {
     for (const [key, value] of writes || []) {
       if (key.startsWith('ORDER_')) {
         orderPuts.push(this.env.KV_ORDERS.put(key, value).catch(() => {}));
-      } else if (!isEphemeral(key)) {
+      } else if (!isEphemeral(key) && !key.startsWith('TXREC_') && !key.startsWith('TXDAY_') && key !== 'LEDGER_REV') {
+        // The permanent ledger records stay in the Durable Object only: one
+        // KV write per entry would spend the KV write quota for no reader.
         this.env.KV_CACHE.put(key, value).catch(() => {});
       }
     }

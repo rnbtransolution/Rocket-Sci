@@ -102,6 +102,8 @@ export interface Order {
   groupId?: string | null;
   userTypedCmd?: string | null;
   rocketName?: string | null;
+  /** Rocket name on the result card when this order was settled. */
+  settledRoundName?: string;
   offset?: number;
   createdAt: number;
   matchedAt?: number | null;
@@ -199,7 +201,7 @@ export interface Transaction {
   requestedAmount: number;
   actualAmount: number;
   slipRef?: string;
-  status: 'pending' | 'success' | 'escalated' | 'rejected';
+  status: 'pending' | 'success' | 'escalated' | 'rejected' | 'reserved' | 'sending';
   reviewReason?: string;
   /**
    * The slip scanner verified this slip, but the credit could not be written.
@@ -207,6 +209,13 @@ export interface Transaction {
    * takes the claim on `slipRef` so the same slip cannot be credited again.
    */
   slipVerified?: boolean;
+  /**
+   * The slip's bank reference was already credited from another submission.
+   * Such an entry can only be rejected; approving it would pay twice.
+   */
+  slipDuplicate?: boolean;
+  /** Paid to an account that is not ours: rejected on arrival, never credited. */
+  slipInvalid?: boolean;
   /** LINE message id of the slip image, so the console can show it and rescan it. */
   messageId?: string;
   /**

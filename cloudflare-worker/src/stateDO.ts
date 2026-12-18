@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Env } from './types.js';
+import { slipRefAlias, slipRefExact } from './slipRef.js';
 
 /**
  * ─────────────────────────────────────────────────────────────────────────────
@@ -62,7 +63,10 @@ interface StateRow {
  * Object is local; a primary-key read is microseconds and stays synchronous,
  * so a ledger txn is exactly as atomic as before.
  */
-const COLD_PREFIXES = ['ORDER_', 'SETTLED_DAY_', 'CLAIM_', 'DM_THREAD_'];
+// TXREC_<id>: the permanent copy of every ledger entry (TRANSACTIONS_LIST is
+// only the dashboard's recent window). TXDAY_<YYYY-MM-DD>: ids of entries
+// created or paid that Bangkok day. Neither is swept.
+const COLD_PREFIXES = ['ORDER_', 'SETTLED_DAY_', 'CLAIM_', 'DM_THREAD_', 'TXREC_', 'TXDAY_'];
 const COLD_GLOB = COLD_PREFIXES.map((p) => `k GLOB '${p}*'`).join(' OR ');
 const isCold = (key: string) => COLD_PREFIXES.some((p) => key.startsWith(p));
 
@@ -140,8 +144,12 @@ const TERMINAL_ORDER_STATUSES = new Set(['cancelled', 'settled', 'resolved', 'vo
 /** Index lists that hold live orders. They are never capped: dropping an entry strands its stake. */
 const UNCAPPED_LISTS = new Set(['PENDING_ORDERS_LIST', 'MATCHED_ORDERS_LIST']);
 
-/** Transactions still awaiting an admin decision are never trimmed out of the ledger. */
-const OPEN_TX_STATUSES = new Set(['pending', 'escalated']);
+/**
+ * Transactions still awaiting an admin decision are never trimmed out of the
+ * ledger. 'reserved' = a payout whose points are held; 'sending' = one operator
+ * has taken it and may be transferring the money right now.
+ */
+const OPEN_TX_STATUSES = new Set(['pending', 'escalated', 'reserved', 'sending']);
 const TX_LIST_KEEP_FINAL = 500;
 
 export interface TxnBalanceOp {
@@ -154,6 +162,16 @@ export interface TxnBalanceOp {
   /** Refuse the whole transaction if the result would be negative. */
   requireSufficient?: boolean;
   displayName?: string;
+  /**
+   * The balance the admin was looking at. If the stored balance differs, the
+   * commit is refused ('stale_balance') instead of overwriting a newer value.
+   */
+  expectBefore?: number;
+  /**
+   * The payout account staff confirmed. If the player's stored account
+   * differs at commit time, nothing is written ('destination_changed').
+   */
+  expectDestination?: { bankName: string; accountNumber: string; accountName: string };
 }
 
 export interface TxnSettleSpec {
@@ -162,6 +180,12 @@ export interface TxnSettleSpec {
   tMin: number;
   tMax: number;
   commissionRate: number;
+  /**
+   * The rocket name printed on the result card. Kept on every settled order
+   * (settledRoundName) so a later correction or summary uses the same name,
+   * even when bets were placed before the rocket was renamed.
+   */
+  roundName?: string;
 }
 
 export interface TxnOrderOp {
@@ -205,6 +229,23 @@ export interface TxnListOp {
   cap?: number;
 }
 
+/**
+ * An audit entry per balance this commit moves, written in the SAME commit
+ * with the real before/after. Used where the change is only known inside the
+ * transaction (an absolute balance set, a result correction). Writing the
+ * entry afterwards could fail and leave a balance change nobody can explain.
+ * `reason` may use {before}, {after} and {delta}.
+ */
+export interface TxnJournalSpec {
+  idPrefix: string;
+  slipRef: string;
+  type: string;
+  reason: string;
+  /** Extra fields stored on every entry (operator, round, ...). */
+  fields?: Record<string, unknown>;
+  timestamp?: string;
+}
+
 export interface TxnClaimOp {
   key: string;
   payload: unknown;
@@ -216,6 +257,10 @@ export interface TxnTransactionOp {
   insert?: any;
   mustExist?: boolean;
   expectStatusNotIn?: string[];
+  /** The stored status must be one of these. */
+  expectStatus?: string[];
+  /** Each listed field must currently hold exactly this value (e.g. who is sending a payout). */
+  expectFields?: Record<string, unknown>;
   patch?: Record<string, unknown>;
   /** Credit `requestedAmount` of the stored transaction to its player. */
   creditRequested?: boolean;
@@ -236,6 +281,7 @@ export interface TxnSpec {
   balances?: TxnBalanceOp[];
   lists?: TxnListOp[];
   transactions?: TxnTransactionOp[];
+  journal?: TxnJournalSpec;
 }
 
 export interface TxnBalanceResult {
@@ -244,6 +290,8 @@ export interface TxnBalanceResult {
   displayName: string;
   before: number;
   after: number;
+  /** Ledger revision stamped on the profile in this commit. */
+  rev?: number;
 }
 
 export interface TxnResult {
@@ -266,6 +314,11 @@ class TxnAbort extends Error {
 }
 
 /** Round a credit amount to whole satang so float drift can never accumulate. */
+/** Bangkok calendar day of a timestamp, YYYY-MM-DD. */
+export function bangkokDayOf(ms: number): string {
+  return new Date((Number(ms) || 0) + 7 * 3600_000).toISOString().slice(0, 10);
+}
+
 function money(n: number): number {
   return Math.round(n * 100) / 100;
 }
@@ -415,6 +468,8 @@ export class RocketStateDO extends DurableObject<Env> {
         console.error('[RocketStateDO] KV bootstrap error:', err);
       }
 
+      this.backfillLedgerIndexes();
+
       console.log(`[RocketStateDO] hydrated ${this.cache.size} keys`);
     })();
 
@@ -423,6 +478,115 @@ export class RocketStateDO extends DurableObject<Env> {
 
     // Expire TTL'd bookkeeping keys hourly so the table does not grow unbounded.
     ctx.storage.setAlarm(Date.now() + 60 * 60 * 1000);
+  }
+
+  /**
+   * One-time backfills, run at start-up (guarded by the meta table) and
+   * callable with force=true by the test harness. See the comments inside.
+   */
+  backfillLedgerIndexes(force = false): { txrec?: number; aliases?: number; collisions?: number } {
+    const sql = this.ctx.storage.sql;
+    const out: { txrec?: number; aliases?: number; collisions?: number } = {};
+    // One-time: give every entry still in TRANSACTIONS_LIST its permanent
+    // TXREC_ record and day index (added 18 Dec 2026). Entries already
+    // trimmed from the list before then cannot be recovered here.
+    try {
+      const done = sql.exec("SELECT v FROM meta WHERE k = 'txrec_backfill_v1'").toArray() as any[];
+      if (force || !done || done.length === 0) {
+        const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
+        const missing = list.filter((t) => t && t.id && this.live(`TXREC_${t.id}`) === null);
+        const since: Array<[string, string, number]> = this.live('LEDGER_RECORDS_SINCE') === null
+          ? [['LEDGER_RECORDS_SINCE', String(Date.now()), 0]]
+          : [];
+        if (missing.length > 0 || since.length) this.commit([...this.txRecordRows(missing), ...since]);
+        sql.exec("INSERT INTO meta (k, v) VALUES ('txrec_backfill_v1', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v;", String(Date.now()));
+        out.txrec = missing.length;
+        console.log(`[RocketStateDO] backfilled ${missing.length} permanent ledger records`);
+      }
+    } catch (err) {
+      console.error('[RocketStateDO] ledger record backfill error:', err);
+    }
+
+    // Every slip claimed before this release has only its exact SLIP:<ref>
+    // claim. Give each its SLIP_ALIAS:<ALIAS> claim (slipRef.ts, same
+    // function as the credit paths), merged with whatever alias is already
+    // stored: an expired alias is replaced, a shorter expiry is extended, a
+    // never-expiring source stays never-expiring, and two references that
+    // share an alias are quarantined (the alias names all of them; credits
+    // under it are refused until an admin looks). Every collision is listed
+    // in SLIP_ALIAS_BACKFILL_REPORT. Claims are read in batches.
+    // Until this has completed, txn() refuses any new SLIP claim.
+    try {
+      const done = sql.exec("SELECT v FROM meta WHERE k = 'slip_alias_backfill_v2'").toArray() as any[];
+      if (force || !done || done.length === 0) {
+        const now2 = Date.now();
+        const groups = new Map<string, { refs: Set<string>; exp: number; first: string }>();
+        let scanned = 0;
+        let after = 'CLAIM_SLIP:';
+        for (;;) {
+          const batch = sql
+            .exec("SELECT k, v, exp FROM state WHERE k > ? AND k GLOB 'CLAIM_SLIP:*' ORDER BY k LIMIT 500", after)
+            .toArray() as unknown as Array<{ k: string; v: string; exp: number }>;
+          if (batch.length === 0) break;
+          for (const c of batch) {
+            scanned++;
+            const exp = Number(c.exp) || 0;
+            if (exp && exp <= now2) continue;
+            const ref = slipRefExact(String(c.k).slice('CLAIM_SLIP:'.length));
+            const alias = slipRefAlias(ref);
+            if (!alias) continue;
+            let g = groups.get(alias);
+            if (!g) { g = { refs: new Set(), exp: exp, first: String(c.v) }; groups.set(alias, g); }
+            g.refs.add(ref);
+            g.exp = g.exp === 0 || exp === 0 ? 0 : Math.max(g.exp, exp);
+          }
+          after = String(batch[batch.length - 1].k);
+          if (batch.length < 500) break;
+        }
+        const rows: Array<[string, string, number]> = [];
+        const collisions: Array<{ alias: string; refs: string[] }> = [];
+        for (const [alias, g] of groups) {
+          const key = `CLAIM_SLIP_ALIAS:${alias}`;
+          // Existing live alias: its references count too.
+          const row = this.cache.get(key);
+          const liveRow = row && (!row.exp || row.exp > now2) ? row : null;
+          let have: any = null;
+          if (liveRow) { try { have = JSON.parse(liveRow.v); } catch (_) { have = {}; } }
+          const refs = new Set(g.refs);
+          if (have) {
+            for (const r of Array.isArray(have.refs) ? have.refs : []) refs.add(slipRefExact(r));
+            if (have.refCode) refs.add(slipRefExact(have.refCode));
+          }
+          const haveExp = liveRow ? Number(liveRow.exp) || 0 : -1;
+          const exp = g.exp === 0 || haveExp === 0 ? 0 : Math.max(g.exp, haveExp);
+          const refList = [...refs].sort();
+          if (refList.length > 1) collisions.push({ alias, refs: refList });
+          const alreadyRight = liveRow && haveExp === exp &&
+            (refList.length > 1 ? have?.quarantined === true && Array.isArray(have.refs) && have.refs.length === refList.length : true);
+          if (alreadyRight) continue;
+          let first: any = {};
+          try { first = JSON.parse(g.first); } catch (_) { first = {}; }
+          const payload = refList.length > 1
+            ? { alias, quarantined: true, refs: refList, backfilledAt: now2 }
+            : { ...first, ...(have || {}), alias, refCode: refList[0], backfilledAt: now2 };
+          rows.push([key, JSON.stringify(payload), exp]);
+        }
+        rows.push(['SLIP_ALIAS_BACKFILL_REPORT', JSON.stringify({ at: now2, claims: scanned, aliasesWritten: rows.length, collisions }), 0]);
+        this.commit(rows);
+        sql.exec("INSERT INTO meta (k, v) VALUES ('slip_alias_backfill_v2', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v;", String(now2));
+        this.aliasBackfillPending = false;
+        out.aliases = rows.length - 1;
+        out.collisions = collisions.length;
+        console.log(`[RocketStateDO] slip alias backfill: ${scanned} claims, ${rows.length - 1} aliases written, ${collisions.length} collisions`);
+      } else {
+        this.aliasBackfillPending = false;
+      }
+    } catch (err) {
+      this.aliasBackfillPending = true;
+      console.error('[RocketStateDO] slip alias backfill error (slip credits paused until it completes):', err);
+    }
+
+    return out;
   }
 
   // ── Reads ────────────────────────────────────────────────────────────────
@@ -574,6 +738,27 @@ export class RocketStateDO extends DurableObject<Env> {
     }
     let incoming: any;
     try { incoming = JSON.parse(txJson); } catch (_) { return row ? row.v : '[]'; }
+    if (!incoming || !incoming.id) return row ? row.v : '[]';
+    if (this.live('LEDGER_CLOSING') !== null) {
+      // Factory Reset under way: park the entry where the reset does not
+      // delete; it is put back when the close ends (a slip sent mid-reset
+      // still reaches review).
+      this.commit([[`CLOSE_DEFERRED_${incoming.id}`, JSON.stringify(incoming), 0]]);
+      return row ? row.v : '[]';
+    }
+    const listed = list.find((t) => t && t.id === incoming.id);
+    const fin = this.finishedUpsert(incoming, listed);
+    if (fin === null) {
+      console.warn(`[RocketStateDO] upsert refused: ${incoming.id} is finished and its identity would change`);
+      return row ? row.v : '[]';
+    }
+    if (fin !== 'open') {
+      // Finished: keep everything that identifies it, take only metadata.
+      const { _history: _h, ...haveClean } = fin.have;
+      void _h;
+      if (JSON.stringify(fin.merged) === JSON.stringify(haveClean)) return row ? row.v : '[]'; // identical retry
+      incoming = fin.merged;
+    }
 
     // Open requests (a withdrawal whose points are already deducted, a slip
     // awaiting review) are never trimmed; only finished entries age out.
@@ -585,13 +770,46 @@ export class RocketStateDO extends DurableObject<Env> {
       return finals <= keepFinal;
     });
     const serialized = JSON.stringify(merged);
-    this.cache.set('TRANSACTIONS_LIST', { v: serialized, exp: 0 });
-    this.ctx.storage.sql.exec(
-      'INSERT INTO state (k, v, exp) VALUES (?, ?, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = 0;',
-      'TRANSACTIONS_LIST',
-      serialized
-    );
+    this.commit([['TRANSACTIONS_LIST', serialized, 0], ...this.txRecordRows([incoming])]);
     return serialized;
+  }
+
+  /**
+   * A finished entry (success, rejected, ...) keeps its status and amount.
+   * The checked ledger paths (txn with expectStatus) are the only way to move
+   * an entry; these two legacy writers may add detail but never reopen,
+   * re-close or re-price a finished one, even after it left the recent list.
+   */
+  private finishedConflict(id: string, nextStatus: unknown, nextAmount: unknown, listed?: any): any | null {
+    const have = listed || this.liveJson<any>(`TXREC_${id}`);
+    if (!have || OPEN_TX_STATUSES.has(String(have.status))) return null;
+    const amountMoved = nextAmount !== undefined && nextAmount !== null && Number(nextAmount) !== Number(have.actualAmount);
+    return String(nextStatus) !== String(have.status) || amountMoved ? have : null;
+  }
+
+  /**
+   * Fields that identify a finished entry. An upsert may not change any of
+   * them (R6-4): only FINISHED_METADATA may be added or updated.
+   */
+  private static readonly FINISHED_IDENTITY = [
+    'status', 'playerId', 'lineUserId', 'type', 'slipRef', 'requestedAmount', 'actualAmount',
+    'createdAt', 'paidAt', 'receiptRef', 'destination', 'balanceBefore', 'balanceAfter',
+  ];
+  private static readonly FINISHED_METADATA = ['reviewReason', 'playerName', 'timestamp'];
+
+  /** For an upsert over a finished entry: the merged value, or null if it changes its identity. */
+  private finishedUpsert(incoming: any, listed?: any): { have: any; merged: any } | null | 'open' {
+    const have = listed || this.liveJson<any>(`TXREC_${incoming.id}`);
+    if (!have || OPEN_TX_STATUSES.has(String(have.status))) return 'open';
+    const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    for (const f of RocketStateDO.FINISHED_IDENTITY) {
+      if (f in incoming && !same(incoming[f], have[f])) return null;
+    }
+    const merged = { ...have };
+    for (const f of RocketStateDO.FINISHED_METADATA) if (f in incoming) merged[f] = incoming[f];
+    const { _history, ...clean } = merged;
+    void _history;
+    return { have, merged: clean };
   }
 
   /** Apply a status/amount/reason update to an existing transaction. */
@@ -607,8 +825,13 @@ export class RocketStateDO extends DurableObject<Env> {
     let list: any[];
     try { list = JSON.parse(row.v) || []; } catch (_) { return null; }
 
+    if (this.live('LEDGER_CLOSING') !== null) return row.v; // no changes during a reset
     const target = list.find((t) => t && t.id === txId);
     if (!target) return row.v;
+    if (this.finishedConflict(txId, status, actualAmount, target)) {
+      console.warn(`[RocketStateDO] patch refused: ${txId} is finished`);
+      return row.v;
+    }
 
     target.status = status;
     if (typeof actualAmount === 'number' && !Number.isNaN(actualAmount)) {
@@ -618,12 +841,7 @@ export class RocketStateDO extends DurableObject<Env> {
     target.reviewedAt = Date.now();
 
     const serialized = JSON.stringify(list);
-    this.cache.set('TRANSACTIONS_LIST', { v: serialized, exp: 0 });
-    this.ctx.storage.sql.exec(
-      'INSERT INTO state (k, v, exp) VALUES (?, ?, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = 0;',
-      'TRANSACTIONS_LIST',
-      serialized
-    );
+    this.commit([['TRANSACTIONS_LIST', serialized, 0], ...this.txRecordRows([target])]);
     return serialized;
   }
 
@@ -719,6 +937,7 @@ export class RocketStateDO extends DurableObject<Env> {
     const existing = this.resolveProfile(profile.shortId, profile.lineUserId);
     if (existing) {
       profile.balance = existing.balance;
+      if (existing._rev) profile._rev = existing._rev; else delete profile._rev;
       if (entry && typeof entry === 'object') entry.balance = existing.balance;
     }
     profileJson = JSON.stringify(profile);
@@ -831,6 +1050,132 @@ export class RocketStateDO extends DurableObject<Env> {
    * update — which is what previously let the Admin Console and LINE OA show
    * different balances for the same player.
    */
+  // ── Period close (Factory Reset) ──────────────────────────────────────
+
+  /**
+   * Factory Reset, done safely (R6-1). One close at a time, identified by
+   * the closeId that `begin` hands out; every later step must name it.
+   *   begin  → refuse while any entry is open (a payout reserved or being
+   *            sent, a deposit waiting for review) or while another close is
+   *            running. A close that failed earlier is taken over (resumed).
+   *            Sets LEDGER_CLOSING: txn() refuses every money movement and
+   *            new ledger entries are parked under CLOSE_DEFERRED_<id>, a
+   *            prefix the reset never deletes, until the close ends.
+   *   wipe   → delete every permanent record and day index in one SQL
+   *            transaction and start a new coverage period.
+   *   count  → remaining rows per prefix / key, for the final check.
+   *   fail   → the close did not verify: stay frozen, marked failed, so the
+   *            next reset resumes it. Nothing unfreezes on its own.
+   *   end    → only after verification: put the parked entries back (they
+   *            survive for review) and lift the freeze.
+   * Claims (CLAIM_*) are never touched.
+   */
+  async periodClose(action: string, argJson = '[]'): Promise<string> {
+    await this.ready;
+    const sql = this.ctx.storage.sql;
+    let arg: any = null;
+    try { arg = JSON.parse(argJson); } catch (_) { arg = null; }
+    const closing = this.liveJson<any>('LEDGER_CLOSING');
+    const owns = () => closing && typeof arg?.closeId === 'string' && arg.closeId === closing.closeId;
+    if (action === 'begin') {
+      if (closing && closing.state === 'running' && Date.now() - Number(closing.at || 0) < 10 * 60_000) {
+        return JSON.stringify({ ok: false, reason: 'close_in_progress', since: closing.at });
+      }
+      if (!closing) {
+        // A resumed close skips this: its list may already be half deleted.
+        const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
+        const open = list.filter((t) => t && OPEN_TX_STATUSES.has(String(t.status)))
+          .map((t) => ({ id: t.id, status: t.status, playerName: t.playerName || '', amount: Number(t.requestedAmount) || 0, type: t.type || '' }));
+        if (open.length > 0) return JSON.stringify({ ok: false, reason: 'open_entries', open });
+      }
+      const closeId = crypto.randomUUID();
+      this.commit([['LEDGER_CLOSING', JSON.stringify({ closeId, at: Date.now(), state: 'running', resumedFrom: closing?.closeId || null }), 0]]);
+      return JSON.stringify({ ok: true, closeId, resumed: Boolean(closing), rev: Number(this.live('LEDGER_REV')) || 0 });
+    }
+    if (action === 'count') {
+      const names: string[] = Array.isArray(arg) ? arg : Array.isArray(arg?.names) ? arg.names : [];
+      const out: Record<string, number> = {};
+      for (const n of names) {
+        if (n.endsWith('_') || n.endsWith(':')) {
+          const r = sql.exec('SELECT COUNT(*) AS c FROM state WHERE k GLOB ?', `${n}*`).toArray() as any[];
+          out[n] = Number(r[0]?.c) || 0;
+        } else {
+          out[n] = this.live(n) === null ? 0 : 1;
+        }
+      }
+      return JSON.stringify({ ok: true, counts: out });
+    }
+    if (!owns()) return JSON.stringify({ ok: false, reason: 'not_owner' });
+    if (action === 'wipe') {
+      const now = Date.now();
+      const apply = () => {
+        sql.exec("DELETE FROM state WHERE k GLOB 'TXREC_*' OR k GLOB 'TXDAY_*'");
+      };
+      const storage: any = this.ctx.storage;
+      if (typeof storage.transactionSync === 'function') storage.transactionSync(apply);
+      else apply();
+      this.commit([['LEDGER_RECORDS_SINCE', String(now), 0], ['LEDGER_PERIOD_START', String(now), 0]]);
+      return this.periodClose('count', JSON.stringify(['TXREC_', 'TXDAY_']));
+    }
+    if (action === 'fail') {
+      this.commit([['LEDGER_CLOSING', JSON.stringify({ ...closing, state: 'failed', failedAt: Date.now(), why: String(arg?.why || '').slice(0, 300) }), 0]]);
+      return JSON.stringify({ ok: true });
+    }
+    if (action === 'end') {
+      // Parked entries go into the new period, then the freeze is lifted.
+      const parked = (sql.exec("SELECT k, v FROM state WHERE k GLOB 'CLOSE_DEFERRED_*'").toArray() as any[])
+        .map((r) => { try { return { k: String(r.k), v: JSON.parse(String(r.v)) }; } catch (_) { return null; } })
+        .filter((x): x is { k: string; v: any } => Boolean(x && x.v && x.v.id));
+      const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
+      const restored = parked.map((x) => x.v).filter((t) => !list.some((l) => l && l.id === t.id));
+      const rows: Array<[string, string, number]> = [];
+      if (restored.length) {
+        rows.push(['TRANSACTIONS_LIST', JSON.stringify([...restored, ...list]), 0]);
+        rows.push(...this.txRecordRows(restored));
+      }
+      this.commit(rows);
+      for (const x of parked) { sql.exec('DELETE FROM state WHERE k = ?', x.k); this.cache.delete(x.k); }
+      sql.exec("DELETE FROM state WHERE k = 'LEDGER_CLOSING'");
+      this.cache.delete('LEDGER_CLOSING');
+      return JSON.stringify({ ok: true, restored: restored.length });
+    }
+    return JSON.stringify({ ok: false, reason: 'bad_action' });
+  }
+
+  /**
+   * Storage use of this object (R6-5): database bytes against the plan limit,
+   * and the row counts that grow (slip claims survive resets for 400 days).
+   * Saved as STORAGE_STATS for the dashboard; run hourly by the cron.
+   */
+  async storageStats(limitMb = 1024): Promise<string> {
+    await this.ready;
+    const sql: any = this.ctx.storage.sql;
+    const bytes = Number(sql.databaseSize) || 0;
+    const count = (glob: string) => Number((sql.exec('SELECT COUNT(*) AS c FROM state WHERE k GLOB ?', glob).toArray() as any[])[0]?.c) || 0;
+    const limitBytes = limitMb * 1024 * 1024;
+    const stats = {
+      at: Date.now(),
+      bytes,
+      limitBytes,
+      pct: limitBytes ? Math.round((bytes / limitBytes) * 1000) / 10 : 0,
+      counts: {
+        slipClaims: count('CLAIM_SLIP:*'),
+        slipAliases: count('CLAIM_SLIP_ALIAS:*'),
+        payoutClaims: count('CLAIM_PAYOUT*'),
+        records: count('TXREC_*'),
+      },
+    };
+    this.commit([['STORAGE_STATS', JSON.stringify(stats), 0]]);
+    return JSON.stringify(stats);
+  }
+
+  /** Expiry of a stored row (0 = never, null = absent). For diagnostics and checks. */
+  async expiryOf(key: string): Promise<number | null> {
+    await this.ready;
+    const row = this.cache.get(key);
+    return row ? Number(row.exp) || 0 : null;
+  }
+
   async writeMany(entries: Array<[string, string]>, expiresAt = 0): Promise<void> {
     await this.ready;
     for (const [key, value] of entries || []) {
@@ -853,6 +1198,58 @@ export class RocketStateDO extends DurableObject<Env> {
     if (!row) return null;
     if (row.exp && row.exp <= Date.now()) return null;
     return row.v;
+  }
+
+  /**
+   * TXREC_<id> rows for ledger entries, plus their TXDAY_<day> index entries
+   * (the Bangkok day created, and the day paid when there is one).
+   */
+  private lastRev = 0;
+  /** True until the slip alias backfill has completed; slip credits wait. */
+  private aliasBackfillPending = true;
+  private aliasBackfillRetryAt = 0;
+  /**
+   * Ledger revision: increasing across every write of this (single, global)
+   * object, in microseconds so it also orders after any older time-based
+   * version. Stamped on records and profiles; the Sheets copy uses it.
+   */
+  nextRev(): number {
+    if (!this.lastRev) this.lastRev = Number(this.live('LEDGER_REV')) || 0;
+    this.lastRev = Math.max(Date.now() * 1000, this.lastRev + 1);
+    return this.lastRev;
+  }
+
+  private txRecordRows(values: any[]): Array<[string, string, number]> {
+    const rows: Array<[string, string, number]> = [];
+    let rev = 0;
+    const dayAdds = new Map<string, Set<string>>();
+    const addDay = (ms: number, id: string) => {
+      if (!(Number(ms) > 0)) return;
+      const day = bangkokDayOf(ms);
+      if (!dayAdds.has(day)) dayAdds.set(day, new Set());
+      dayAdds.get(day)!.add(id);
+    };
+    for (const v of values) {
+      if (!v || !v.id) continue;
+      rev = this.nextRev();
+      v._rev = rev;
+      // Append-only status history, kept on the permanent record only.
+      const prev = this.liveJson<any>(`TXREC_${v.id}`);
+      const history: any[] = Array.isArray(prev?._history) ? prev._history.slice(-99) : [];
+      if (!prev || prev.status !== v.status || Number(prev.actualAmount) !== Number(v.actualAmount)) {
+        history.push({ at: Date.now(), status: v.status, amount: v.actualAmount ?? v.requestedAmount ?? null, rev });
+      }
+      rows.push([`TXREC_${v.id}`, JSON.stringify({ ...v, _history: history }), 0]);
+      addDay(Number(v.createdAt), String(v.id));
+      if (v.paidAt) addDay(Number(v.paidAt), String(v.id));
+    }
+    for (const [day, ids] of dayAdds) {
+      const existing = this.liveJson<string[]>(`TXDAY_${day}`) || [];
+      const merged = [...existing, ...[...ids].filter((id) => !existing.includes(id))];
+      if (merged.length !== existing.length) rows.push([`TXDAY_${day}`, JSON.stringify(merged), 0]);
+    }
+    if (rev) rows.push(['LEDGER_REV', String(rev), 0]);
+    return rows;
   }
 
   private liveJson<T = any>(key: string): T | null {
@@ -1025,6 +1422,9 @@ export class RocketStateDO extends DurableObject<Env> {
     try {
       const now = Date.now();
 
+      // 0. Factory Reset in progress: no money moves until it has finished.
+      if (this.live('LEDGER_CLOSING') !== null) throw new TxnAbort('closing', 'factory reset in progress');
+
       // 1. Round lock.
       if (spec.round) {
         const round = this.liveJson<any>('ACTIVE_ROUND');
@@ -1043,6 +1443,13 @@ export class RocketStateDO extends DurableObject<Env> {
 
       // 2. Claims (single-use keys — slip refs, legacy refund/settle claims).
       const claimRows: Array<[string, string, number]> = [];
+      if (this.aliasBackfillPending && (spec.claims || []).some((c) => String(c.key).startsWith('SLIP'))) {
+        if (Date.now() >= this.aliasBackfillRetryAt) {
+          this.aliasBackfillRetryAt = Date.now() + 60_000;
+          this.backfillLedgerIndexes();
+        }
+        if (this.aliasBackfillPending) throw new TxnAbort('migration_pending', 'slip alias backfill');
+      }
       for (const c of spec.claims || []) {
         const key = `CLAIM_${c.key}`;
         if (this.live(key) !== null) throw new TxnAbort('claimed', c.key);
@@ -1110,6 +1517,7 @@ export class RocketStateDO extends DurableObject<Env> {
           }
           next.status = 'settled';
           next.finalTime = Number(op.settle.finalSeconds);
+          if (op.settle.roundName) next.settledRoundName = String(op.settle.roundName);
           // The band the result was decided on, so a later correction of the
           // flight time uses the same band for an order with no range of its own.
           next.settleTMin = Number(op.settle.tMin);
@@ -1214,6 +1622,10 @@ export class RocketStateDO extends DurableObject<Env> {
         const idx = txList.findIndex((x) => x && x.id === t.id);
         if (t.insert) {
           if (idx >= 0) throw new TxnAbort('tx_exists', t.id, txList[idx]);
+          // Also against the permanent records: an id that left the recent
+          // list must not be created a second time over its history.
+          const perm = this.liveJson<any>(`TXREC_${t.id}`);
+          if (perm) throw new TxnAbort('tx_exists', t.id, perm);
           txList.unshift({ ...t.insert });
           txResults[t.id] = txList[0];
           continue;
@@ -1226,8 +1638,17 @@ export class RocketStateDO extends DurableObject<Env> {
         if (t.expectStatusNotIn && t.expectStatusNotIn.includes(String(stored.status))) {
           throw new TxnAbort('tx_status', String(stored.status), stored);
         }
+        if (t.expectStatus && !t.expectStatus.includes(String(stored.status))) {
+          throw new TxnAbort('tx_status', String(stored.status), stored);
+        }
+        for (const [field, want] of Object.entries(t.expectFields || {})) {
+          if ((stored as any)[field] !== want) throw new TxnAbort('tx_field', field, stored);
+        }
         const next = { ...stored, ...(t.patch || {}), reviewedAt: now };
-        txList[idx] = next;
+        // To the front: the list keeps the newest 500 final rows, and an entry
+        // finalised in place behind 500 newer ones was dropped at once.
+        txList.splice(idx, 1);
+        txList.unshift(next);
         txResults[t.id] = next;
         if (t.creditRequested) {
           const amt = Number(stored.requestedAmount) || 0;
@@ -1250,6 +1671,21 @@ export class RocketStateDO extends DurableObject<Env> {
           order.push(wkey);
         }
         const prev = Number(w.profile.balance) || 0;
+        if (typeof b.expectBefore === 'number' && Math.abs(prev - b.expectBefore) > 0.001) {
+          throw new TxnAbort('stale_balance', String(prev), { balance: prev });
+        }
+        if (b.expectDestination) {
+          const pr = w.profile;
+          const have = {
+            bankName: String(pr.bankName || ''),
+            accountNumber: String(pr.accountNumber || pr.bankAccount || ''),
+            accountName: String(pr.accountName || ''),
+          };
+          const want = b.expectDestination;
+          if (have.bankName !== String(want.bankName || '') || have.accountNumber !== String(want.accountNumber || '') || have.accountName !== String(want.accountName || '')) {
+            throw new TxnAbort('destination_changed', 'payout account changed', { destination: have });
+          }
+        }
         if (typeof b.set === 'number') {
           if (!Number.isFinite(b.set) || b.set < 0) throw new TxnAbort('bad_amount', String(b.set));
           w.profile.balance = money(b.set);
@@ -1276,6 +1712,7 @@ export class RocketStateDO extends DurableObject<Env> {
         for (const wkey of order) {
           const w = working.get(wkey)!;
           w.profile.updatedAt = now;
+          w.profile._rev = this.nextRev();
           rows.push(...this.profileRows(w.profile));
           const entry = this.directoryEntry(w.profile);
           const i = list.findIndex((p) =>
@@ -1290,9 +1727,43 @@ export class RocketStateDO extends DurableObject<Env> {
             displayName: w.profile.displayName,
             before: w.before,
             after: w.profile.balance,
+            rev: w.profile._rev,
           });
         }
         rows.push(['PLAYERS_LIST', JSON.stringify(list), 0]);
+        rows.push(['LEDGER_REV', String(this.lastRev), 0]);
+      }
+
+      if (spec.journal) {
+        const jr = spec.journal;
+        const moved = balanceResults.filter((b) => Math.round((b.after - b.before) * 100) !== 0);
+        if (moved.length > 0 && txList === null) txList = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
+        moved.forEach((b, n) => {
+          const delta = money(b.after - b.before);
+          let id = '';
+          do {
+            id = `${jr.idPrefix}${now.toString(36).toUpperCase()}${n.toString(36).toUpperCase()}${crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+          } while (txResults[id] || this.live(`TXREC_${id}`) !== null);
+          const entry = {
+            id,
+            playerId: b.shortId,
+            lineUserId: b.lineUserId,
+            playerName: b.displayName,
+            requestedAmount: delta,
+            actualAmount: delta,
+            slipRef: jr.slipRef,
+            status: 'success',
+            reviewReason: jr.reason.replace('{before}', String(b.before)).replace('{after}', String(b.after)).replace('{delta}', String(delta)),
+            balanceBefore: b.before,
+            balanceAfter: b.after,
+            ...(jr.fields || {}),
+            timestamp: jr.timestamp || '',
+            type: jr.type,
+            createdAt: now,
+          };
+          txList!.unshift(entry);
+          txResults[id] = entry;
+        });
       }
 
       if (spec.lists && spec.lists.length > 0) {
@@ -1314,6 +1785,9 @@ export class RocketStateDO extends DurableObject<Env> {
         }
         for (const [key, arr] of lists) rows.push([key, JSON.stringify(arr), 0]);
       }
+
+      // Permanent record of every entry this commit touched, and the day index.
+      rows.push(...this.txRecordRows(Object.values(txResults)));
 
       if (txList !== null) {
         let finals = 0;
@@ -1363,7 +1837,9 @@ export class RocketStateDO extends DurableObject<Env> {
       if (!item || !item.orderNumber) continue;
       const stored = this.liveJson<any>(`ORDER_${item.orderNumber}`) || item;
       if (stored.status !== 'matched') continue;
-      const next = { ...stored, inFlightRoundId: meta.roundId, rocketName: stored.rocketName || meta.name };
+      // The name the rocket has when it launches wins over the name it had
+      // when the bet was placed (it may have been renamed in between).
+      const next = { ...stored, inFlightRoundId: meta.roundId, rocketName: meta.name || stored.rocketName };
       rows.push([`ORDER_${item.orderNumber}`, JSON.stringify(next), 0]);
       stamped.push(next);
     }
