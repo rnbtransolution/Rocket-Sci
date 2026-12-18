@@ -37,6 +37,7 @@ import {
 import { CorrectionPanel, PayoutPanel } from './MoneyPanels.jsx';
 import ChatPanel from './ChatPanel.jsx';
 import SlipReviewModal from './SlipReviewModal.jsx';
+import { storedBankRef } from './slipRefs.js';
 
 // Money leaving a player: the daily payout (PO… ids, slipRef ADMIN_PAYOUT,
 // type 'withdraw') and the old WD… withdrawal requests.
@@ -51,79 +52,9 @@ const isWithdrawalTx = (tx) => {
 
 const INITIAL_PLAYERS = [];
 
-// Presets for the Slip Upload Simulator
-const SLIP_PRESETS = [
-  {
-    id: 'preset_valid_100',
-    name: 'KBANK 100 THB (Match)',
-    bankLogo: '',
-    bankName: 'ธนาคารกสิกรไทย (KBANK)',
-    gradient: 'from-emerald-50 to-emerald-100 border-emerald-200 text-emerald-950',
-    amount: 100,
-    actualAmount: 100,
-    refCode: 'KBNK202606048827',
-    senderName: 'คุณ (You)',
-    isValidQR: true,
-    isDuplicate: false,
-    description: 'ยอดโอนตรงตามสั่ง 100 บาท ระบบอนุมัติออโต้ทันที 1:1'
-  },
-  {
-    id: 'preset_valid_500',
-    name: 'SCB 500 THB (Match)',
-    bankLogo: '',
-    bankName: 'ธนาคารไทยพาณิชย์ (SCB)',
-    gradient: 'from-purple-50 to-purple-100 border-purple-200 text-purple-950',
-    amount: 500,
-    actualAmount: 500,
-    refCode: 'SCB202606045491',
-    senderName: 'คุณ (You)',
-    isValidQR: true,
-    isDuplicate: false,
-    description: 'ยอดโอนตรงตามสั่ง 500 บาท ระบบอนุมัติออโต้ทันที 1:1'
-  },
-  {
-    id: 'preset_mismatch',
-    name: 'BBL 100 THB (Mismatch)',
-    bankLogo: '',
-    bankName: 'ธนาคารกรุงเทพ (BBL)',
-    gradient: 'from-blue-50 to-blue-100 border-blue-200 text-blue-950',
-    amount: 500,
-    actualAmount: 100,
-    refCode: 'BBL202606044820',
-    senderName: 'คุณ (You)',
-    isValidQR: true,
-    isDuplicate: false,
-    description: 'สั่งเติม 500 บาท แต่โอนจริง 100 บาท ระบบจะส่งแอดมินตรวจ'
-  },
-  {
-    id: 'preset_duplicate',
-    name: 'KBANK 100 THB (Duplicate)',
-    bankLogo: '',
-    bankName: 'ธนาคารกสิกรไทย (KBANK)',
-    gradient: 'from-emerald-50 to-emerald-100 border-emerald-200 text-emerald-950',
-    amount: 100,
-    actualAmount: 100,
-    refCode: 'KBNK202606048827',
-    senderName: 'คุณ (You)',
-    isValidQR: true,
-    isDuplicate: true,
-    description: 'สลิปนี้เคยส่งอนุมัติไปแล้ว ระบบเช็ค Ref ซ้ำจะส่งให้แอดมินทันที'
-  },
-  {
-    id: 'preset_no_qr',
-    name: 'KTB 200 THB (No QR)',
-    bankLogo: '',
-    bankName: 'ธนาคารกรุงไทย (KTB)',
-    gradient: 'from-sky-50 to-sky-100 border-sky-200 text-sky-950',
-    amount: 200,
-    actualAmount: 200,
-    refCode: 'KTB202606040000',
-    senderName: 'คุณ (You)',
-    isValidQR: false,
-    isDuplicate: false,
-    description: 'รูปพัง / ไม่มี QR Code สแกนล้มเหลว ส่งเรื่องให้แอดมินมือ'
-  }
-];
+// Toast ids: a plain counter outside the component.
+let toastCounter = 0;
+const nextToastId = () => { toastCounter += 1; return toastCounter; };
 
 // Admin credentials are NEVER read from the frontend environment.
 //
@@ -195,6 +126,9 @@ export default function App() {
     sessionStorage.removeItem('rocket_admin_auth');
     sessionStorage.removeItem('rocket_admin_role');
     sessionStorage.removeItem('rocket_admin_user');
+    // Private dashboard data (players, money, chats) is no longer cached on
+    // disk; remove the copy older versions left behind.
+    try { localStorage.removeItem('rocket_sci_dashboard_cache'); } catch { /* ignore */ }
   };
 
   const runBackendFunction = async (functionName, args = []) => {
@@ -312,20 +246,24 @@ export default function App() {
   const handleAdminLogout = () => {
     // Drops the session token too, so a shared machine keeps nothing usable.
     clearAdminSession();
+    setPlayers(INITIAL_PLAYERS);
+    setTransactions([]);
+    setBets([]);
+    setInFlightRounds([]);
     setAdminAuthenticated(false);
     setAdminRole('admin');
     setPasswordInput('');
     addToast('ออกจากระบบแล้ว', 'info');
   };
 
+  // The dashboard used to be cached in localStorage, which left players,
+  // balances and chats on a shared computer after logout. It now lives in
+  // memory only; any old copy is deleted on load.
   const getInitialCache = () => {
     try {
-      if (typeof window !== 'undefined') {
-        const cached = localStorage.getItem('rocket_sci_dashboard_cache');
-        if (cached) return JSON.parse(cached);
-      }
+      if (typeof window !== 'undefined') localStorage.removeItem('rocket_sci_dashboard_cache');
     } catch {
-      // ignore invalid cache
+      // ignore
     }
     return null;
   };
@@ -389,7 +327,6 @@ export default function App() {
   };
 
   const initialCache = getInitialCache();
-  const lastDashboardCacheRef = useRef('');
 
   const [players, setPlayers] = useState(() => deduplicatePlayersList(initialCache?.players || INITIAL_PLAYERS));
   const [transactions, setTransactions] = useState(initialCache?.transactions || []);
@@ -645,6 +582,9 @@ export default function App() {
 
     const applyData = (data) => {
       if (!data) return;
+      // A poll that was in flight when the admin logged out must not refill
+      // the screen with private data.
+      if (!playerUserId && !getAdminSession()) return;
       if (Array.isArray(data.players)) setPlayers(deduplicatePlayersList(data.players));
       if (Array.isArray(data.transactions)) setTransactions(data.transactions);
       if (Array.isArray(data.bets)) setBets(data.bets);
@@ -684,17 +624,6 @@ export default function App() {
           setTargetMax(prev => (!prev ? String(data.activeRound.targetMax) : prev));
         }
         if (data.activeRound.isChotoy !== undefined) setQuoteIsChotoy(Boolean(data.activeRound.isChotoy));
-      }
-      try {
-        if (typeof window !== 'undefined') {
-          const serialized = JSON.stringify(data);
-          if (serialized !== lastDashboardCacheRef.current) {
-            lastDashboardCacheRef.current = serialized;
-            localStorage.setItem('rocket_sci_dashboard_cache', serialized);
-          }
-        }
-      } catch {
-        // ignore cache write errors
       }
     };
 
@@ -827,7 +756,7 @@ export default function App() {
   // errors stay until clicked so they can be read. At most 3 are shown.
   const TOAST_DURATION = { success: 4000, info: 4000, warning: 6000 };
   const addToast = (msg, type = 'info', duration = TOAST_DURATION[type] ?? 0) => {
-    const id = Date.now() + Math.random();
+    const id = nextToastId();
     setToasts(prev => [...prev, { id, msg, type }].slice(-3));
     if (duration > 0) {
       setTimeout(() => {
@@ -927,7 +856,7 @@ export default function App() {
 
     setSettlementResult(null);
 
-    let resetLoadingToastId = null;
+    let resetLoadingToastId;
     try {
       resetLoadingToastId = addToast('กำลังล้างระเบียนข้อมูลระบบ (Factory Reset)...', 'info');
       const data = await runBackendFunction('resetGoogleSheetsDatabase', [pin]);
@@ -973,9 +902,6 @@ export default function App() {
         if (d.activeRound) setActiveRoundObj(d.activeRound);
         if (d.activeGroupId !== undefined) setActiveGroupId(d.activeGroupId);
         if (d.lineGroups) setLineGroups(d.lineGroups);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('rocket_sci_dashboard_cache', JSON.stringify(d));
-        }
         addToast('ดึงข้อมูลสดสำเร็จ', 'success');
       }
     } catch (e) {
@@ -1166,7 +1092,7 @@ export default function App() {
   };
 
   // Admin Manual Slip Reviews
-  const handleAdminApproveReview = (txId, typedAmount) => {
+  const handleAdminApproveReview = (txId, typedAmount, typedRef) => {
     const targetTx = transactions.find(t => t.id === txId);
     if (!targetTx || targetTx.status !== 'escalated') {
       addToast('รายการนี้ถูกดำเนินการไปแล้วหรือไม่อยู่ในสถานะรอตรวจสอบ', 'warning');
@@ -1177,7 +1103,9 @@ export default function App() {
     const approvedAmount = hasTyped ? typedAmount : (Number(targetTx.requestedAmount) || 0);
     // A deposit with no amount on record cannot be approved blind: open the
     // slip so the admin can rescan it or type the amount they checked.
-    if (!isWd && !(approvedAmount > 0)) {
+    // A deposit with no bank reference on record (unreadable slip) or one
+    // flagged as an already-credited slip also opens the slip first.
+    if (!isWd && (!(approvedAmount > 0) || targetTx.slipDuplicate === true || (!storedBankRef(targetTx) && !typedRef))) {
       setTxDetailModal(targetTx);
       return;
     }
@@ -1190,7 +1118,7 @@ export default function App() {
     addToast(txId.startsWith('WD') ? `แอดมินอนุมัติคำขอถอนเงินยอด ${targetTx.requestedAmount} THB โอนเงินแล้วเรียบร้อย (ส่งข้อความ LINE บอกผู้เล่นแล้ว)` : `แอดมินอนุมัติเครดิตเติมเงินยอด ${approvedAmount} THB แมนนวลเรียบร้อย (ส่งข้อความ LINE บอกผู้เล่นแล้ว)`, 'success');
 
     // Run backend via Cloudflare Worker Edge API
-    runBackendFunction('adminApproveTransaction', hasTyped ? [txId, typedAmount] : [txId])
+    runBackendFunction('adminApproveTransaction', [txId, hasTyped ? typedAmount : null, typedRef || null])
       .then((res) => {
         if (res && res.success === false) throw new Error(res.error || 'อนุมัติไม่สำเร็จ');
         if (typeof window !== 'undefined' && typeof window.forceSyncFreshData === 'function') {
@@ -3093,6 +3021,7 @@ export default function App() {
                                 {tx.status === 'success' && <span className="badge-success px-2 py-0.5 rounded-lg text-[12px] font-bold">อนุมัติแล้ว</span>}
                                 {tx.status === 'escalated' && <span className="badge-warning px-2 py-0.5 rounded-lg text-[12px] font-bold">รออนุมัติ</span>}
                                 {tx.status === 'rejected' && <span className="badge-high px-2 py-0.5 rounded-lg text-[12px] font-bold">✕ ปฏิเสธ</span>}
+                                {tx.status === 'reserved' && <span className="badge-warning px-2 py-0.5 rounded-lg text-[12px] font-bold">จองยอด รอโอน</span>}
                               </td>
 
                               <td className="py-2.5 px-3 max-w-[220px]">
@@ -4013,7 +3942,9 @@ export default function App() {
                         let lastData = null;
                         if (nameChanged) lastData = await runBackendFunction('adminUpdatePlayerName', [p.id, playerEditForm.name.trim()]);
                         if (balChanged) {
-                          lastData = await runBackendFunction('adminSetPlayerBalance', [p.id, playerEditForm.balance, playerEditForm.name.trim()]);
+                          // p.balance = what the admin saw; the server refuses if it moved since.
+                          lastData = await runBackendFunction('adminSetPlayerBalance', [p.id, playerEditForm.balance, playerEditForm.name.trim(), p.balance]);
+                          if (lastData && lastData.success === false) throw new Error(lastData.error || 'ปรับยอดไม่สำเร็จ');
                         }
                         if (!nameChanged && !balChanged) lastData = await runBackendFunction('getDashboardData', []);
                         
@@ -4283,7 +4214,7 @@ export default function App() {
               tx={txDetailModal}
               run={runBackendFunction}
               onClose={() => setTxDetailModal(null)}
-              onApprove={(id, amount) => { handleAdminApproveReview(id, amount); setTxDetailModal(null); }}
+              onApprove={(id, amount, ref) => { handleAdminApproveReview(id, amount, ref); setTxDetailModal(null); }}
               onReject={(id, reason) => { handleAdminRejectReview(id, reason); setTxDetailModal(null); }}
               onRescanned={(res) => {
                 setTxDetailModal(null);
@@ -4496,7 +4427,8 @@ function PlayerDashboard({ player, transactions, bets, playerUserId, players }) 
                           }`}>
                             {t.status === 'success' ? 'สแกนผ่าน' :
                              t.status === 'escalated' ? 'รอรีวิวมือ' :
-                             t.status === 'rejected' ? 'ปฏิเสธ' : t.status}
+                             t.status === 'rejected' ? 'ปฏิเสธ' :
+                             t.status === 'reserved' ? 'จองยอด รอโอน' : t.status}
                           </span>
                         </div>
                       </div>

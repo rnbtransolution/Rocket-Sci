@@ -135,14 +135,21 @@ await dm(P2, 'ชล500', true);
 row = await payRow(P2);
 check('the flag survives a bet (ledger rewrite of the player list)', row?.bankFlag === 'changed' && row?.balance === 2500, JSON.stringify(row));
 
-const first = await call('adminRecordPayout', [P2.shortId, 1000, 'reqAAAAAA1']);
+const first = await call('adminReservePayout', [P2.shortId, 1000, 'reqAAAAAA1']);
 row = await payRow(P2);
 check('paying to a fresh account needs confirmation; nothing deducted',
   first.body?.success === false && first.body?.needsConfirm === 'recent_bank_change' && row?.balance === 2500,
   JSON.stringify(first.body).slice(0, 160));
-const second = await call('adminRecordPayout', [P2.shortId, 1000, 'reqAAAAAA2', true]);
+const second = await call('adminReservePayout', [P2.shortId, 1000, 'reqAAAAAA2', true]);
 row = await payRow(P2);
-check('confirmed payout is recorded once', second.body?.success === true && row?.balance === 1500, JSON.stringify(second.body).slice(0, 160));
+check('confirmed payout is reserved once, points held', second.body?.success === true && second.body?.payout?.status === 'reserved' && row?.balance === 1500, JSON.stringify(second.body).slice(0, 160));
+check('  reservation keeps the account it was approved for',
+  second.body?.payout?.destination?.accountNumber?.replace(/\D/g, '') === '2222222222', JSON.stringify(second.body?.payout?.destination));
+const done = await call('adminCompletePayout', [second.body?.payout?.id, 'BANKREF1']);
+row = await payRow(P2);
+check('  completing it changes no balance', done.body?.success === true && row?.balance === 1500, JSON.stringify(done.body).slice(0, 160));
+const again = await call('adminCompletePayout', [second.body?.payout?.id, 'BANKREF1']);
+check('  a second complete is refused', again.body?.success === false, JSON.stringify(again.body).slice(0, 160));
 
 await call('adminSetPlayerBank', [P2.shortId, 'ไทยพาณิชย์', '222-2-22222-2', 'คนอื่น']);
 row = await payRow(P2);
@@ -162,7 +169,7 @@ const list2 = list.map((x) => (x.shortId === P1.shortId ? { ...x, bankUpdatedAt:
 await stub.writeMany([[`USER_${P1.lineUserId}`, JSON.stringify(u)], [`USER_${P1.shortId}`, JSON.stringify(u)], ['PLAYERS_LIST', JSON.stringify(list2)]]);
 row = await payRow(P1);
 check('after 24 hours the account is no longer flagged', row?.hasAccount && !row?.bankFlag, JSON.stringify(row));
-const plain = await call('adminRecordPayout', [P1.shortId, 100, 'reqBBBBBB1']);
+const plain = await call('adminReservePayout', [P1.shortId, 100, 'reqBBBBBB1']);
 check('  and a payout needs no extra confirmation', plain.body?.success === true, JSON.stringify(plain.body).slice(0, 120));
 
 await mf.dispose();

@@ -1,4 +1,5 @@
 import { Env } from './types.js';
+import { getBankSettings } from './paymentBank.js';
 
 /**
  * ─────────────────────────────────────────────────────────────────────────────
@@ -20,7 +21,10 @@ import { Env } from './types.js';
  *      here with an exclusive Durable Object claim rather than GAS's
  *      `checkIfRefExists` + ScriptLock, which is the same guarantee but also
  *      holds across regions and deployments.
- *   4. Slip older than 24 hours    → stale slip replay.
+ *   4. Slip older than 24 hours    → stale slip replay. A missing, unreadable
+ *      or future transfer time is held for an admin too.
+ *   5. Receiver not one of our deposit accounts (added 18 Dec 2026) → a real
+ *      transfer that went somewhere else. Held for an admin.
  *
  * If the API itself is unreachable or the subscription has lapsed, this returns
  * a failure with `escalate: true` so the deposit lands in the Admin Console for
@@ -40,6 +44,8 @@ export type SlipScanResult =
       amount: number;
       dateTime?: string;
       sender?: SlipSender;
+      /** The receiving account as the slip shows it (masked). */
+      receiver?: string;
     }
   | {
       ok: false;
@@ -51,6 +57,12 @@ export type SlipScanResult =
       escalate: true;
       /** True when the API was the problem rather than the slip. */
       apiFailure?: boolean;
+      /**
+       * The bank's reference, when the slip was read but failed a later guard.
+       * Kept on the review entry so an approval still takes the one claim per
+       * transfer and cannot credit the same slip twice.
+       */
+      refCode?: string;
       /**
        * The same image may pass a few minutes later: the bank had not published
        * the transfer yet (Bangkok Bank is often minutes behind), the image could
@@ -67,21 +79,6 @@ const SLIP_MAX_AGE_HOURS = 24;
 
 function asRecord(v: any): any | null {
   return v && typeof v === 'object' ? v : null;
-}
-
-/** Pull the transaction reference out of Slip2Go's several response shapes. */
-function extractRefCode(data: any): string {
-  if (!data) return '';
-  const d = asRecord(data);
-  const raw = asRecord(d?.rawSlip);
-  return String(
-    d?.transRef ||
-    raw?.transRef ||
-    d?.referenceId ||
-    d?.transactionId ||
-    raw?.referenceId ||
-    ''
-  ).trim();
 }
 
 /** Slip2Go returns the amount as a number, a string, or `{ amount: n }`. */
@@ -128,6 +125,50 @@ function extractSender(data: any): SlipSender | undefined {
   };
   return out.bank || out.account ? out : undefined;
 }
+
+/** The receiving account off the slip: masked number ("xxx-x-x1234-x") and name. */
+function extractReceiver(data: any): { account: string; name: string } {
+  const d = asRecord(data);
+  const raw = asRecord(d?.rawSlip);
+  const receiver = asRecord(d?.receiver) || asRecord(raw?.receiver);
+  const account = asRecord(receiver?.account);
+  return {
+    account: String(asRecord(account?.bank)?.account || '').trim(),
+    name: String(account?.name || '').trim(),
+  };
+}
+
+/**
+ * Does the masked receiver number on a slip fit one of our deposit accounts?
+ * Banks mask most digits ("xxx-x-x1234-x"); every digit that IS shown must
+ * agree with the configured number, and at least 4 must be shown. Same length
+ * after removing dashes: compared position by position. Otherwise the shown
+ * digits must sit, in order, at the end or inside the configured number.
+ */
+export function receiverMatches(masked: string, configured: string): boolean {
+  const m = String(masked || '').toLowerCase().replace(/[^0-9x]/g, '');
+  const c = String(configured || '').replace(/\D/g, '');
+  const shown = m.replace(/x/g, '');
+  if (!m || !c || shown.length < 4) return false;
+  if (m.length === c.length) {
+    for (let i = 0; i < m.length; i++) if (m[i] !== 'x' && m[i] !== c[i]) return false;
+    return true;
+  }
+  // Different masking width: each run of shown digits must appear in the
+  // configured number, in the same order.
+  let from = 0;
+  for (const run of m.split(/x+/).filter(Boolean)) {
+    const at = c.indexOf(run, from);
+    if (at < 0) return false;
+    from = at + run.length;
+  }
+  return true;
+}
+
+/** Slip2Go answers 200000 "Slip found." or 200200 "Slip is valid." for a real transfer. */
+const SLIP_OK_CODES = new Set(['200000', '200200']);
+/** A slip time this far ahead of when it reached us is not trusted. */
+const SLIP_MAX_FUTURE_MINUTES = 10;
 
 /**
  * Download the slip image from LINE's content endpoint.
@@ -255,10 +296,10 @@ export async function scanSlipImage(
   }
 
   const data = asRecord(payload?.data);
-  const isSuccess =
-    payload?.code === '200000' ||
-    payload?.success === true ||
-    Boolean(data && (data.transRef || data.referenceId || data.transactionId));
+  // Only the provider's own success codes count. Slip2Go also returns a data
+  // object (with a referenceId) for "Slip not found" and "Slip is fraud", so
+  // the presence of data proves nothing on its own.
+  const isSuccess = SLIP_OK_CODES.has(String(payload?.code ?? '')) && Boolean(data);
 
   if (!isSuccess) {
     const apiMessage = String(payload?.message || payload?.error?.message || '').trim();
@@ -277,8 +318,10 @@ export async function scanSlipImage(
     };
   }
 
-  // GUARD 1 — a genuine bank slip always carries a transaction reference.
-  const refCode = extractRefCode(data);
+  // GUARD 1 — a genuine bank slip always carries the bank's own transaction
+  // reference (transRef). Slip2Go's referenceId is its lookup id, not the
+  // bank's, so it cannot stand in for it in the one-credit-per-transfer claim.
+  const refCode = String(data?.transRef || asRecord(data?.rawSlip)?.transRef || '').trim();
   if (!refCode) {
     return {
       ok: false,
@@ -295,29 +338,74 @@ export async function scanSlipImage(
     return {
       ok: false,
       escalate: true,
+      refCode,
       message: 'ไม่พบยอดเงินในสลิป\nส่งให้แอดมินตรวจเป็นกรณีพิเศษ',
       detail: `Slip ${refCode} has no verifiable amount`,
     };
   }
 
-  // GUARD 4 — a slip from last week is a replay, not a deposit.
+  // GUARD 4 — the transfer time must be readable, within the last 24 hours
+  // and not in the future. A slip without a usable time used to pass.
   const dateTime = extractDateTime(data);
-  if (dateTime) {
-    const slipDate = new Date(dateTime);
-    if (!Number.isNaN(slipDate.getTime())) {
-      const ageHours = (receivedAt - slipDate.getTime()) / (60 * 60 * 1000);
-      if (ageHours > SLIP_MAX_AGE_HOURS) {
-        return {
-          ok: false,
-          escalate: true,
-          message: `สลิปหมดอายุ (วันที่ ${dateTime})\nรับเฉพาะสลิปที่โอนภายใน ${SLIP_MAX_AGE_HOURS} ชั่วโมง`,
-          detail: `Stale slip rejected: ${dateTime} is older than ${SLIP_MAX_AGE_HOURS}h`,
-        };
-      }
-    }
+  const slipMs = dateTime ? new Date(dateTime).getTime() : NaN;
+  if (!dateTime || Number.isNaN(slipMs)) {
+    return {
+      ok: false,
+      escalate: true,
+      refCode,
+      message: 'อ่านเวลาโอนในสลิปไม่ได้\nส่งให้แอดมินตรวจแล้ว',
+      detail: `Slip ${refCode} has no readable transfer time (${dateTime || 'missing'})`,
+    };
+  }
+  const ageHours = (receivedAt - slipMs) / (60 * 60 * 1000);
+  if (ageHours > SLIP_MAX_AGE_HOURS) {
+    return {
+      ok: false,
+      escalate: true,
+      refCode,
+      message: `สลิปหมดอายุ (วันที่ ${dateTime})\nรับเฉพาะสลิปที่โอนภายใน ${SLIP_MAX_AGE_HOURS} ชั่วโมง`,
+      detail: `Stale slip rejected: ${dateTime} is older than ${SLIP_MAX_AGE_HOURS}h`,
+    };
+  }
+  if (-ageHours * 60 > SLIP_MAX_FUTURE_MINUTES) {
+    return {
+      ok: false,
+      escalate: true,
+      refCode,
+      message: 'เวลาโอนในสลิปไม่ถูกต้อง\nส่งให้แอดมินตรวจแล้ว',
+      detail: `Slip ${refCode} time ${dateTime} is in the future`,
+    };
   }
 
-  return { ok: true, refCode, amount, dateTime: dateTime || undefined, sender: extractSender(data) };
+  // GUARD 5 — the money must have gone to one of OUR deposit accounts. The
+  // provider confirms a transfer happened, not where it went: a genuine slip
+  // paid to anyone else used to be credited.
+  const receiver = extractReceiver(data);
+  const bank = await getBankSettings(env).catch(() => null);
+  const ours = bank && bank.configured
+    ? (bank.accounts || []).filter(Boolean).map((a: any) => String(a.accountNumber || ''))
+    : [];
+  const shownAs = receiver.account || '(ไม่มีเลขบัญชี)';
+  if (ours.length === 0) {
+    return {
+      ok: false,
+      escalate: true,
+      refCode,
+      message: 'ได้รับสลิปแล้ว\nแอดมินจะตรวจและเติมเครดิตให้',
+      detail: `Slip ${refCode}: no deposit account is configured, receiver ${shownAs} ${receiver.name} not checked`,
+    };
+  }
+  if (!ours.some((acc) => receiverMatches(receiver.account, acc))) {
+    return {
+      ok: false,
+      escalate: true,
+      refCode,
+      message: 'บัญชีปลายทางในสลิปไม่ตรงกับบัญชีรับฝาก\nส่งให้แอดมินตรวจแล้ว',
+      detail: `Slip ${refCode}: receiver ${shownAs} ${receiver.name} does not match a deposit account`,
+    };
+  }
+
+  return { ok: true, refCode, amount, dateTime, sender: extractSender(data), receiver: receiver.account };
 }
 
 export const SLIP_GUARD_MAX_AGE_HOURS = SLIP_MAX_AGE_HOURS;

@@ -1483,7 +1483,8 @@ async function handleSlipUpload(
     slipRef = '',
     verifiedAmount = 0,
     slipRetry?: Transaction['slipRetry'],
-    title = 'ได้รับสลิปแล้ว · รอแอดมินตรวจ'
+    title = 'ได้รับสลิปแล้ว · รอแอดมินตรวจ',
+    extra: Partial<Transaction> = {}
   ) => {
     const tx: Transaction = {
       id: txId,
@@ -1498,6 +1499,7 @@ async function handleSlipUpload(
       ...(verifiedAmount > 0 && slipRef ? { slipVerified: true } : {}),
       ...(messageId ? { messageId } : {}),
       ...(slipRetry ? { slipRetry } : {}),
+      ...extra,
       timestamp: nowStr,
       type: 'deposit',
       createdAt: Date.now(),
@@ -1550,7 +1552,7 @@ async function handleSlipUpload(
       );
       return;
     }
-    await escalate(scan.detail, scan.message);
+    await escalate(scan.detail, scan.message, scan.refCode || '');
     return;
   }
 
@@ -1597,7 +1599,11 @@ async function handleSlipUpload(
       await escalate(
         `Duplicate slip reference ${scan.refCode} — already submitted before`,
         `สลิปนี้เคยใช้แล้ว จึงไม่เติมเครดิตซ้ำ\nเลขอ้างอิง ${scan.refCode}\nหากไม่ถูกต้อง แจ้งแอดมิน`,
-        scan.refCode
+        scan.refCode,
+        0,
+        undefined,
+        undefined,
+        { slipDuplicate: true }
       );
     } else {
       // Nothing was credited and the slip was not consumed; hand it to an admin.
@@ -1703,6 +1709,7 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
             ? `${label} failed, needs admin: ${scan.detail}`
             : `${label} failed, next at ${new Date(nextAt!).toLocaleTimeString('th-TH', { hour12: false, timeZone: 'Asia/Bangkok' })}: ${scan.detail}`,
           slipRetry: { attempts, ...(stop ? {} : { nextAt }) },
+          ...(scan.refCode ? { slipRef: scan.refCode } : {}),
         },
       }],
     }, ctx);
@@ -1743,7 +1750,7 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
           expectStatusNotIn: ['success', 'rejected'],
           patch: {
             slipRetry: { attempts },
-            ...(res.reason === 'claimed' ? { slipRef: scan.refCode } : {}),
+            ...(res.reason === 'claimed' ? { slipRef: scan.refCode, slipDuplicate: true } : {}),
             reviewReason: res.reason === 'claimed'
               ? `${label}: duplicate slip reference ${scan.refCode} — already credited from another submission; check who before approving`
               : `${label}: slip ${scan.refCode} verified (${scan.amount}) but credit failed: ${res.reason} — approve manually`,
@@ -3155,6 +3162,17 @@ async function isGasSyncThrottled(scope: string, userId: string, env: Env): Prom
     return false;
   } catch (_) {
     return false;
+  }
+}
+
+/** Like getTransactionsList, but null when the read fails instead of an empty list. */
+export async function getTransactionsListStrict(env: Env): Promise<Transaction[] | null> {
+  try {
+    const cached = await state(env).get('TRANSACTIONS_LIST');
+    return cached ? JSON.parse(cached) : [];
+  } catch (err) {
+    console.error('[Worker] getTransactionsListStrict error:', err);
+    return null;
   }
 }
 

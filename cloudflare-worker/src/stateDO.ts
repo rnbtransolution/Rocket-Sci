@@ -140,8 +140,11 @@ const TERMINAL_ORDER_STATUSES = new Set(['cancelled', 'settled', 'resolved', 'vo
 /** Index lists that hold live orders. They are never capped: dropping an entry strands its stake. */
 const UNCAPPED_LISTS = new Set(['PENDING_ORDERS_LIST', 'MATCHED_ORDERS_LIST']);
 
-/** Transactions still awaiting an admin decision are never trimmed out of the ledger. */
-const OPEN_TX_STATUSES = new Set(['pending', 'escalated']);
+/**
+ * Transactions still awaiting an admin decision are never trimmed out of the
+ * ledger. 'reserved' = a payout whose points are held while the money is sent.
+ */
+const OPEN_TX_STATUSES = new Set(['pending', 'escalated', 'reserved']);
 const TX_LIST_KEEP_FINAL = 500;
 
 export interface TxnBalanceOp {
@@ -154,6 +157,11 @@ export interface TxnBalanceOp {
   /** Refuse the whole transaction if the result would be negative. */
   requireSufficient?: boolean;
   displayName?: string;
+  /**
+   * The balance the admin was looking at. If the stored balance differs, the
+   * commit is refused ('stale_balance') instead of overwriting a newer value.
+   */
+  expectBefore?: number;
 }
 
 export interface TxnSettleSpec {
@@ -205,6 +213,23 @@ export interface TxnListOp {
   cap?: number;
 }
 
+/**
+ * An audit entry per balance this commit moves, written in the SAME commit
+ * with the real before/after. Used where the change is only known inside the
+ * transaction (an absolute balance set, a result correction). Writing the
+ * entry afterwards could fail and leave a balance change nobody can explain.
+ * `reason` may use {before}, {after} and {delta}.
+ */
+export interface TxnJournalSpec {
+  idPrefix: string;
+  slipRef: string;
+  type: string;
+  reason: string;
+  /** Extra fields stored on every entry (operator, round, ...). */
+  fields?: Record<string, unknown>;
+  timestamp?: string;
+}
+
 export interface TxnClaimOp {
   key: string;
   payload: unknown;
@@ -236,6 +261,7 @@ export interface TxnSpec {
   balances?: TxnBalanceOp[];
   lists?: TxnListOp[];
   transactions?: TxnTransactionOp[];
+  journal?: TxnJournalSpec;
 }
 
 export interface TxnBalanceResult {
@@ -1250,6 +1276,9 @@ export class RocketStateDO extends DurableObject<Env> {
           order.push(wkey);
         }
         const prev = Number(w.profile.balance) || 0;
+        if (typeof b.expectBefore === 'number' && Math.abs(prev - b.expectBefore) > 0.001) {
+          throw new TxnAbort('stale_balance', String(prev), { balance: prev });
+        }
         if (typeof b.set === 'number') {
           if (!Number.isFinite(b.set) || b.set < 0) throw new TxnAbort('bad_amount', String(b.set));
           w.profile.balance = money(b.set);
@@ -1293,6 +1322,35 @@ export class RocketStateDO extends DurableObject<Env> {
           });
         }
         rows.push(['PLAYERS_LIST', JSON.stringify(list), 0]);
+      }
+
+      if (spec.journal) {
+        const jr = spec.journal;
+        const moved = balanceResults.filter((b) => Math.round((b.after - b.before) * 100) !== 0);
+        if (moved.length > 0 && txList === null) txList = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
+        moved.forEach((b, n) => {
+          const delta = money(b.after - b.before);
+          const id = `${jr.idPrefix}${now.toString(36).toUpperCase()}${n.toString(36).toUpperCase()}${Math.floor(Math.random() * 36 ** 2).toString(36).toUpperCase()}`;
+          const entry = {
+            id,
+            playerId: b.shortId,
+            lineUserId: b.lineUserId,
+            playerName: b.displayName,
+            requestedAmount: delta,
+            actualAmount: delta,
+            slipRef: jr.slipRef,
+            status: 'success',
+            reviewReason: jr.reason.replace('{before}', String(b.before)).replace('{after}', String(b.after)).replace('{delta}', String(delta)),
+            balanceBefore: b.before,
+            balanceAfter: b.after,
+            ...(jr.fields || {}),
+            timestamp: jr.timestamp || '',
+            type: jr.type,
+            createdAt: now,
+          };
+          txList!.unshift(entry);
+          txResults[id] = entry;
+        });
       }
 
       if (spec.lists && spec.lists.length > 0) {

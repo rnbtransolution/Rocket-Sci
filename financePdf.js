@@ -23,7 +23,7 @@ function typeLabel(t, isWithdrawal) {
   if (t.slipRef === 'ADMIN_ADJUST') return 'ปรับยอด';
   return isWithdrawal(t) ? 'จ่ายเงิน' : 'ฝากเงิน';
 }
-const STATUS = { success: 'อนุมัติแล้ว', escalated: 'รออนุมัติ', rejected: 'ปฏิเสธ' };
+const STATUS = { success: 'อนุมัติแล้ว', escalated: 'รออนุมัติ', rejected: 'ปฏิเสธ', reserved: 'จองยอด รอโอน' };
 
 export function financeReportHtml({ rows, from, to, fees, days, partial, historyOk, isWithdrawal, now = Date.now() }) {
   const { deposits, payouts, depositCount, payoutCount } = financeTotals(rows, isWithdrawal);

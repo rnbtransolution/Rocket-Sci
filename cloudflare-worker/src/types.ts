@@ -203,7 +203,7 @@ export interface Transaction {
   requestedAmount: number;
   actualAmount: number;
   slipRef?: string;
-  status: 'pending' | 'success' | 'escalated' | 'rejected';
+  status: 'pending' | 'success' | 'escalated' | 'rejected' | 'reserved';
   reviewReason?: string;
   /**
    * The slip scanner verified this slip, but the credit could not be written.
@@ -211,6 +211,11 @@ export interface Transaction {
    * takes the claim on `slipRef` so the same slip cannot be credited again.
    */
   slipVerified?: boolean;
+  /**
+   * The slip's bank reference was already credited from another submission.
+   * Such an entry can only be rejected; approving it would pay twice.
+   */
+  slipDuplicate?: boolean;
   /** LINE message id of the slip image, so the console can show it and rescan it. */
   messageId?: string;
   /**

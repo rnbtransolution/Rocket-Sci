@@ -79,7 +79,8 @@ const mf = new Miniflare({
         return Response.json({ message: 'Bangkok Bank transaction is pending, please try again later' }, { status: 400 });
       }
       return Response.json({ code: '200000', message: 'Slip found', data: {
-        transRef: s.ref, amount: s.amount, dateTime: s.dateTime || new Date().toISOString(),
+        transRef: s.ref, amount: s.amount, dateTime: s.noTime ? undefined : (s.dateTime || new Date().toISOString()),
+        receiver: { account: { name: 'บจก. ทดสอบ', bank: { account: s.receiver || 'xxx-x-x0107-x' } }, bank: { id: '004' } },
         sender: { bank: { abbr: 'BBL' }, account: { name: 'Test Payer', bank: { account: '000-0-xxx000' } } },
       } });
     }
@@ -123,6 +124,10 @@ const U2 = 'U0123456789abcdef0123456789abcde2';
 const U3 = 'U0123456789abcdef0123456789abcde3';
 
 try {
+  // The deposit account slips must be paid into (masked on the slip as xxx-x-x0107-x).
+  const bankSet = await rpc('adminSetBankDetails', ['กสิกรไทย', '179-3-00107-5', 'บจก. ทดสอบ', '', 0]);
+  check('deposit account configured', bankSet?.success === true, JSON.stringify(bankSet));
+
   // ── 1–3: Bangkok Bank slip, published a few minutes late ──
   console.log('\n1–3. Slip passes on the first re-check');
   const m1 = '700000000000000001';
@@ -177,6 +182,11 @@ try {
   check('re-check does not credit again', (await balanceOf(U3)) === 500, `balance=${await balanceOf(U3)}`);
   check('marked as duplicate for the admin, retries stopped',
     t3b?.status === 'escalated' && /duplicate/.test(t3b.reviewReason || '') && t3b.slipRetry?.nextAt === undefined, JSON.stringify(t3b));
+  check('  flagged slipDuplicate', t3b?.slipDuplicate === true && t3b?.slipRef === ref3, JSON.stringify(t3b));
+  const dupAppr = await rpc('adminApproveTransaction', [t3b.id, 500]);
+  check('  approving the duplicate entry is refused, nothing credited', dupAppr?.success === false && (await balanceOf(U3)) === 500, JSON.stringify(dupAppr));
+  const dupAppr2 = await rpc('adminApproveTransaction', [t3b.id, 500, 'OTHERREF12345']);
+  check('  even with another typed reference', dupAppr2?.success === false && (await balanceOf(U3)) === 500, JSON.stringify(dupAppr2));
 
   // ── 6: admin approved by typing the amount before the re-check ──
   console.log('\n6. Admin settles it first');
@@ -184,12 +194,19 @@ try {
   const U4 = 'U0123456789abcdef0123456789abcde4';
   await sendSlip(U4, m4);
   const t4 = await txOf(m4);
-  const appr = await rpc('adminApproveTransaction', [t4.id, 100]);
-  check('admin approve ok', appr?.success === true, JSON.stringify(appr));
+  const noRef = await rpc('adminApproveTransaction', [t4.id, 100]);
+  check('approve without the slip reference is refused', noRef?.success === false && (await balanceOf(U4)) === 0, JSON.stringify(noRef));
+  const appr = await rpc('adminApproveTransaction', [t4.id, 100, '2026112400040000000000004']);
+  check('admin approve ok with the typed reference', appr?.success === true, JSON.stringify(appr));
   slips.set(m4, { mode: 'ok', ref: '2026112400040000000000004', amount: 100 });
   await cronAt(t4.createdAt + 2 * MIN);
   check('re-check leaves an approved entry alone', (await balanceOf(U4)) === 100 && slipCalls.get(m4) === 1,
     `balance=${await balanceOf(U4)} calls=${slipCalls.get(m4)}`);
+  // The same transfer sent again later is caught by the reference the admin typed.
+  const m4b = '641930000000000044';
+  slips.set(m4b, { mode: 'ok', ref: '2026112400040000000000004', amount: 100 });
+  await sendSlip(U4, m4b);
+  check('the admin-approved transfer cannot be credited again by a resend', (await balanceOf(U4)) === 100, `balance=${await balanceOf(U4)}`);
 
   // ── 7: guard failure is final ──
   console.log('\n7. Old slip is not retried');
@@ -211,6 +228,37 @@ try {
   slips.set(m6, { mode: 'ok', ref: '2026112400060000000000006', amount: 500 });
   await cronAt(t6.createdAt + 2 * MIN);
   check('credited on re-check', (await balanceOf(U6)) === 500);
+
+  // ── 9: paid to someone else's account ──
+  console.log('\n9. Slip paid to another account is held, not credited');
+  const m7 = '641930000000000007';
+  const U7 = 'U0123456789abcdef0123456789abcde7';
+  slips.set(m7, { mode: 'ok', ref: '2026112400070000000000007', amount: 900, receiver: 'xxx-x-x9999-x' });
+  await sendSlip(U7, m7);
+  const t7 = await txOf(m7);
+  check('not credited', (await balanceOf(U7)) === 0, `balance=${await balanceOf(U7)}`);
+  check('held for the admin with the receiver shown, no retry',
+    t7?.status === 'escalated' && /does not match a deposit account/.test(t7.reviewReason || '') && !t7.slipRetry, JSON.stringify(t7));
+  check('  bank reference kept on the entry', t7?.slipRef === '2026112400070000000000007', t7?.slipRef);
+  const m7b = '641930000000000077';
+  slips.set(m7b, { mode: 'ok', ref: '2026112400070000000000077', amount: 300, receiver: 'xxx-x-x0107-x' });
+  await sendSlip(U7, m7b);
+  check('a slip to our account still credits', (await balanceOf(U7)) === 300, `balance=${await balanceOf(U7)}`);
+
+  // ── 10: no transfer time ──
+  console.log('\n10. Slip without a transfer time is held');
+  const m8 = '641930000000000008';
+  const U8 = 'U0123456789abcdef0123456789abcde8';
+  slips.set(m8, { mode: 'ok', ref: '2026112400080000000000008', amount: 100, noTime: true });
+  await sendSlip(U8, m8);
+  check('not credited', (await balanceOf(U8)) === 0);
+  check('held for the admin', /no readable transfer time/.test((await txOf(m8))?.reviewReason || ''), (await txOf(m8))?.reviewReason);
+
+  // ── 11: future time ──
+  const m9 = '641930000000000009';
+  slips.set(m9, { mode: 'ok', ref: '2026112400090000000000009', amount: 100, dateTime: new Date(Date.now() + 3 * 3600_000).toISOString() });
+  await sendSlip(U8, m9);
+  check('slip dated 3 h ahead is held', (await balanceOf(U8)) === 0 && /in the future/.test((await txOf(m9))?.reviewReason || ''));
 } catch (err) {
   fail++;
   console.error('harness error:', err);

@@ -155,6 +155,13 @@ const fix1 = await rpc('adminCorrectFlightTime', ['R_FIX', 395, '0000']);
 check('correction 345 → 395 succeeds', fix1?.success === true && fix1?.correctedCount === 6, JSON.stringify(fix1));
 const b395 = await balances();
 const e395 = expectedOn(395);
+{
+  const cor = ((await rpc('getDashboardData', []))?.transactions || []).filter((t) => t.slipRef === 'RESULT_CORRECTION');
+  const moved = (fix1?.changes || []).filter((c) => Math.round(c.delta * 100) !== 0);
+  check('one correction audit entry per moved balance, with before/after',
+    cor.length === moved.length && moved.every((c) => cor.some((t) => t.playerId === c.playerId && t.balanceBefore === c.before && t.balanceAfter === c.after && t.newTime === 395)),
+    `${cor.length} entries vs ${moved.length} moved`);
+}
 check('balances equal settling once on 395', sameAs(b395, e395.bal), `${show(b395)} vs ${show(e395.bal)}`);
 const total = (m) => [...m.values()].reduce((a, b) => a + b, 0);
 const stakes = orders.reduce((a, o) => a + o.amount * 2, 0);
@@ -194,17 +201,42 @@ const lateFix = await rpc('adminCorrectFlightTime', ['R_OLD', 300, PIN]);
 check('correcting it is refused', lateFix?.success === false, JSON.stringify(lateFix));
 
 // ── Payout ──
+// Payouts use the second player: the bank-capture checks below need p1 without an account.
 const p1 = players[0];
-const bal1 = (await balances()).get(p1.shortId);
-const pay = await rpc('adminRecordPayout', [p1.shortId, 1000, 'req_abc123']);
-check('payout recorded', pay?.success === true && pay?.balance === bal1 - 1000, JSON.stringify(pay));
-const dup = await rpc('adminRecordPayout', [p1.shortId, 1000, 'req_abc123']);
-check('same request id does not deduct twice', dup?.success === true && dup?.duplicate === true && (await balances()).get(p1.shortId) === bal1 - 1000, JSON.stringify(dup));
-const tooMuch = await rpc('adminRecordPayout', [p1.shortId, 10_000_000, 'req_big999']);
+const pp = players[1];
+const before0 = (await balances()).get(pp.shortId);
+const stale = await rpc('adminSetPlayerBalance', [pp.shortId, 5000, '', before0 + 123]);
+check('balance edit from a stale view is refused', stale?.success === false && (await balances()).get(pp.shortId) === before0, JSON.stringify(stale));
+const setOk = await rpc('adminSetPlayerBalance', [pp.shortId, 5000, '', before0]);
+const adj = ((await rpc('getDashboardData', []))?.transactions || []).find((t) => t.slipRef === 'ADMIN_ADJUST' && t.playerId === pp.shortId);
+check('balance edit writes its audit entry in the same commit, with before/after',
+  setOk?.success !== false && adj && adj.balanceBefore === before0 && adj.balanceAfter === 5000 && adj.actualAmount === 5000 - before0, JSON.stringify(adj));
+const bal1 = (await balances()).get(pp.shortId);
+await rpc('adminSetPlayerBank', [pp.shortId, 'กสิกรไทย', '123-4-56789-0', 'P2']);
+const old1 = await rpc('adminRecordPayout', [pp.shortId, 1000, 'req_old111']);
+check('old one-step payout is refused (reserve first)', old1?.success === false && (await balances()).get(pp.shortId) === bal1, JSON.stringify(old1));
+const pay = await rpc('adminReservePayout', [pp.shortId, 1000, 'req_abc123', true]);
+check('payout reserved before the transfer', pay?.success === true && pay?.balance === bal1 - 1000 && pay?.payout?.status === 'reserved', JSON.stringify(pay));
+const dup = await rpc('adminReservePayout', [pp.shortId, 1000, 'req_abc123', true]);
+check('same request id does not deduct twice', dup?.success === true && dup?.duplicate === true && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(dup));
+const tooMuch = await rpc('adminReservePayout', [pp.shortId, 10_000_000, 'req_big999', true]);
 check('payout above the balance is refused', tooMuch?.success === false, JSON.stringify(tooMuch));
+const frac = await rpc('adminReservePayout', [pp.shortId, 10.5, 'req_frac99', true]);
+check('fractional payout is refused, not rounded', frac?.success === false, JSON.stringify(frac));
+const sheet0 = await rpc('adminListPayouts', []);
+check('reserved payout is listed as reserved, not paid', (sheet0?.reserved || []).some((t) => t.id === pay?.payout?.id) && !(sheet0?.paidToday || []).some((t) => t.id === pay?.payout?.id), JSON.stringify(sheet0?.reserved));
+const viaReject = await rpc('adminRejectTransaction', [pay?.payout?.id, 'x']);
+check('generic reject cannot close a reservation', viaReject?.success === false && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(viaReject));
+const fin = await rpc('adminCompletePayout', [pay?.payout?.id, 'KB123456']);
+check('completing the transfer keeps the balance', fin?.success === true && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(fin));
+const res2 = await rpc('adminReservePayout', [pp.shortId, 200, 'req_cancel1', true]);
+const can = await rpc('adminCancelPayout', [res2?.payout?.id, 'ยังไม่โอน']);
+check('cancelling a reservation returns the points once', can?.success === true && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(can));
+const can2 = await rpc('adminCancelPayout', [res2?.payout?.id, 'ยังไม่โอน']);
+check('  a second cancel is refused', can2?.success === false && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(can2));
 const sheet = await rpc('adminListPayouts', []);
-check('payout sheet lists today\'s payout', (sheet?.paidToday || []).some((t) => t.playerId === p1.shortId && t.amount === 1000), JSON.stringify(sheet?.paidToday));
-check('payout sheet lists players with points', (sheet?.players || []).some((r) => r.playerId === p1.shortId), JSON.stringify(sheet?.players));
+check('payout sheet lists today\'s payout', (sheet?.paidToday || []).some((t) => t.playerId === pp.shortId && t.amount === 1000), JSON.stringify(sheet?.paidToday));
+check('payout sheet lists players with points', (sheet?.players || []).some((r) => r.playerId === pp.shortId), JSON.stringify(sheet?.players));
 
 // ── LINE: no withdrawal, bank account capture ──
 const dm = async (text) => rpc('adminSimulatePrivateUserMessage', [text, p1.lineUserId]);

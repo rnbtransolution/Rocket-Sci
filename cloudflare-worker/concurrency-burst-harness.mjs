@@ -234,9 +234,13 @@ console.log('\nADMIN DOUBLE-CLICKS APPROVE ON A DEPOSIT');
     requestedAmount: 1000, actualAmount: 0, status: 'escalated', type: 'deposit',
     timestamp: '00:00', createdAt: CREATED_AT,
   }]));
+  // No reference on record, so the admin types the slip's bank reference.
+  const noRef = await env.rpc('adminApproveTransaction', ['TX123456']);
+  const noRefBody = noRef?.data ?? noRef;
+  check('approval without a bank reference is refused', noRefBody?.success === false && (await env.balanceOf(P)) === 0, JSON.stringify(noRef));
   await Promise.all([
-    env.rpc('adminApproveTransaction', ['TX123456']),
-    env.rpc('adminApproveTransaction', ['TX123456']),
+    env.rpc('adminApproveTransaction', ['TX123456', null, 'KB0000001234']),
+    env.rpc('adminApproveTransaction', ['TX123456', null, 'KB0000001234']),
   ]);
   await settle();
   const b = await env.balanceOf(P);
@@ -293,9 +297,10 @@ console.log('\nTWO SIMULTANEOUS PAYOUTS, CREDIT FOR ONE');
 {
   const P = player(701);
   const env = await freshEnv([P], 1000);
+  await env.rpc('adminSetPlayerBank', [P.shortId, 'กสิกรไทย', '123-4-56789-0', 'P701']);
   await Promise.all([
-    env.rpc('adminRecordPayout', [P.shortId, 800, 'burst_aaaaaa']),
-    env.rpc('adminRecordPayout', [P.shortId, 800, 'burst_bbbbbb']),
+    env.rpc('adminReservePayout', [P.shortId, 800, 'burst_aaaaaa', true]),
+    env.rpc('adminReservePayout', [P.shortId, 800, 'burst_bbbbbb', true]),
   ]);
   await settle();
   const d = await env.dashboard();
@@ -305,8 +310,8 @@ console.log('\nTWO SIMULTANEOUS PAYOUTS, CREDIT FOR ONE');
 
   // The admin double-clicks "โอนแล้ว": same request id, deducted once.
   await Promise.all([
-    env.rpc('adminRecordPayout', [P.shortId, 100, 'burst_cccccc']),
-    env.rpc('adminRecordPayout', [P.shortId, 100, 'burst_cccccc']),
+    env.rpc('adminReservePayout', [P.shortId, 100, 'burst_cccccc', true]),
+    env.rpc('adminReservePayout', [P.shortId, 100, 'burst_cccccc', true]),
   ]);
   await settle();
   check('double-clicked payout deducted once (100)', (await env.balanceOf(P)) === 100, `balance=${await env.balanceOf(P)}`);

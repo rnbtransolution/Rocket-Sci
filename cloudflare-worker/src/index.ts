@@ -50,6 +50,7 @@ import {
   getOrCreatePlayerProfile,
   savePlayerProfile,
   getTransactionsList,
+  getTransactionsListStrict,
   addTransaction,
   pushToLine,
   logUserMessage,
@@ -1247,7 +1248,25 @@ if (
             const hasTyped = !isWithdrawal && args[1] !== undefined && args[1] !== null && args[1] !== '';
             const verified = (targetTx as any).slipVerified === true && stored > 0;
             let amountError = '';
-            if (hasTyped && (!Number.isFinite(typed) || typed <= 0 || typed > 1_000_000 || Math.round(typed * 100) !== typed * 100)) {
+            // The slip's bank reference. Every deposit approval takes the one
+            // SLIP:<ref> claim per bank transfer, in the same step as the
+            // credit, so one transfer can never be credited twice across two
+            // review entries. When the scanner could not read the slip, the
+            // admin types the reference printed on it.
+            const rowMessageId = String(targetTx.messageId || (/^\d{10,25}$/.test(String(targetTx.slipRef || '')) ? targetTx.slipRef : ''));
+            const storedRef = targetTx.slipRef && targetTx.slipRef !== rowMessageId ? String(targetTx.slipRef) : '';
+            const typedRef = String(args[2] ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+            const bankRef = storedRef || typedRef;
+            // Two decimal places at most; 1.15 * 100 is 114.99999999999999 in
+            // floating point, so compare with a tolerance, not exactly.
+            const twoDp = (n: number) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6;
+            if (!isWithdrawal && (targetTx as any).slipDuplicate === true) {
+              amountError = `สลิปนี้ (เลขอ้างอิง ${targetTx.slipRef}) ถูกเติมเครดิตไปแล้ว อนุมัติซ้ำไม่ได้ กรุณากดปฏิเสธรายการนี้`;
+            } else if (!isWithdrawal && !bankRef) {
+              amountError = 'กรอกเลขอ้างอิงจากสลิปก่อนอนุมัติ (ใช้กันเติมซ้ำ)';
+            } else if (!isWithdrawal && !storedRef && typedRef.length < 8) {
+              amountError = 'เลขอ้างอิงสั้นเกินไป กรอกให้ครบตามสลิป';
+            } else if (hasTyped && (!Number.isFinite(typed) || typed <= 0 || typed > 1_000_000 || !twoDp(typed))) {
               amountError = 'ยอดที่ระบุไม่ถูกต้อง';
             } else if (hasTyped && verified && typed !== stored) {
               amountError = `สลิปนี้ตรวจแล้วว่าโอน ${stored.toLocaleString()} บาท แก้ยอดไม่ได้`;
@@ -1265,10 +1284,10 @@ if (
             // uses the slip up in the same step, so the player sending it
             // again cannot be credited a second time. If it was already
             // credited that way meanwhile, the approval is refused.
-            const slipClaim = !isWithdrawal && (targetTx as any).slipVerified === true && targetTx.slipRef && requested > 0
+            const slipClaim = !isWithdrawal && bankRef && requested > 0
               ? [{
-                  key: `SLIP:${targetTx.slipRef}`,
-                  payload: { refCode: targetTx.slipRef, amount: requested, playerId: targetTx.playerId, lineUserId: targetTx.lineUserId, txId, at: Date.now() },
+                  key: `SLIP:${bankRef}`,
+                  payload: { refCode: bankRef, amount: requested, playerId: targetTx.playerId, lineUserId: targetTx.lineUserId, txId, at: Date.now(), by: 'admin' },
                   ttlMs: 90 * 24 * 60 * 60 * 1000,
                 }]
               : undefined;
@@ -1278,10 +1297,13 @@ if (
               transactions: [{
                 id: txId,
                 mustExist: true,
-                expectStatusNotIn: ['success', 'rejected'],
-                patch: typedCredit
-                  ? { status: 'success', requestedAmount: requested, actualAmount: requested, reviewReason: `Manually approved: ${requested} THB entered by admin` }
-                  : { status: 'success', actualAmount: requested },
+                expectStatusNotIn: ['success', 'rejected', 'reserved'],
+                patch: {
+                  ...(typedCredit
+                    ? { status: 'success', requestedAmount: requested, actualAmount: requested, reviewReason: `Manually approved: ${requested} THB entered by admin` }
+                    : { status: 'success', actualAmount: requested }),
+                  ...(!isWithdrawal && bankRef && !storedRef ? { slipRef: bankRef, ...(rowMessageId ? { messageId: rowMessageId } : {}) } : {}),
+                },
                 creditRequested: !typedCredit && !isWithdrawal && requested > 0,
               }],
               ...(typedCredit
@@ -1293,7 +1315,7 @@ if (
               result = res.reason === 'tx_status'
                 ? { success: false, error: 'รายการนี้ได้รับการดำเนินการไปแล้ว', txId }
                 : res.reason === 'claimed'
-                ? { success: false, error: `สลิป ${targetTx.slipRef} ถูกเติมเครดิตไปแล้ว (ผู้เล่นส่งซ้ำ) — ไม่ได้เติมซ้ำ กรุณากดปฏิเสธรายการนี้`, txId }
+                ? { success: false, duplicate: true, error: `สลิป ${bankRef} ถูกเติมเครดิตไปแล้ว — ไม่ได้เติมซ้ำ กรุณากดปฏิเสธรายการนี้`, txId }
                 : { success: false, error: `อนุมัติไม่สำเร็จ (${res.reason}) — ไม่มีการเปลี่ยนแปลงยอดเงิน`, txId, ledgerFailure: true };
             } else {
               const tx = res.transactions[txId] || targetTx;
@@ -1402,7 +1424,8 @@ if (
               transactions: [{
                 id: txId,
                 mustExist: true,
-                expectStatusNotIn: ['success', 'rejected'],
+                // A reserved payout is closed only from the payout page.
+                expectStatusNotIn: ['success', 'rejected', 'reserved'],
                 patch: { status: 'rejected', reviewReason: reason },
                 creditRequested: isWithdrawal && requested > 0,
               }],
@@ -1578,27 +1601,36 @@ if (
           // landing at the same moment is not silently overwritten by a value
           // computed from an earlier read.
           await savePlayerProfile(updatedProfile, env, ctx); // name / bank fields; never the balance
+          // The audit entry is written in the same commit as the balance, with
+          // the real before/after. args[3] is the balance the admin was looking
+          // at: if a bet or payout changed it meanwhile, the edit is refused
+          // rather than overwriting the newer balance.
+          const seenRaw = args[3] === '' || args[3] === null || args[3] === undefined ? NaN : Number(args[3]);
           const setRes = await ledger(env, {
-            balances: [{ shortId: updatedProfile.shortId, lineUserId: updatedProfile.lineUserId, set: newBal, displayName: updatedProfile.displayName }],
+            balances: [{
+              shortId: updatedProfile.shortId,
+              lineUserId: updatedProfile.lineUserId,
+              set: newBal,
+              displayName: updatedProfile.displayName,
+              ...(Number.isFinite(seenRaw) ? { expectBefore: seenRaw } : {}),
+            }],
+            journal: {
+              idPrefix: 'ADJ',
+              slipRef: 'ADMIN_ADJUST',
+              type: 'deposit',
+              reason: 'Admin set balance: {before} → {after}',
+              fields: { operator: String((sessionClaims as any)?.username || (sessionClaims as any)?.sub || adminRole) },
+              timestamp: formatTime(),
+            },
           }, ctx);
           if (!setRes.ok) {
-            result = { success: false, error: `ปรับยอดไม่สำเร็จ (${setRes.reason}) — ยอดเงินไม่เปลี่ยนแปลง`, ledgerFailure: true };
+            result = setRes.reason === 'stale_balance'
+              ? { success: false, error: `ยอดของผู้เล่นเปลี่ยนไประหว่างนี้ (ตอนนี้ ${Number(setRes.current?.balance) || 0} pt) — ยังไม่ได้ปรับ เปิดใหม่แล้วตรวจอีกครั้ง`, staleBalance: true }
+              : { success: false, error: `ปรับยอดไม่สำเร็จ (${setRes.reason}) — ยอดเงินไม่เปลี่ยนแปลง`, ledgerFailure: true };
           } else {
             oldBal = setRes.balances[0]?.before ?? oldBal;
-            await addTransaction({
-              id: `ADJ${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 90)}`,
-              playerId: updatedProfile.shortId,
-              lineUserId: updatedProfile.lineUserId,
-              playerName: updatedProfile.displayName,
-              requestedAmount: newBal - oldBal,
-              actualAmount: newBal - oldBal,
-              slipRef: 'ADMIN_ADJUST',
-              status: 'success',
-              reviewReason: `Admin set balance: ${oldBal} → ${newBal}`,
-              timestamp: formatTime(),
-              type: 'deposit',
-              createdAt: Date.now(),
-            }, env, ctx);
+            const entry = Object.values(setRes.transactions || {})[0];
+            if (entry) mirrorTransactionToSheets(entry as any, env, ctx);
           }
 
           // Push DM to LINE user so they are immediately aware of their updated credit amount
@@ -2878,6 +2910,15 @@ if (
                 expectFields: { finalTime: Number(o.finalTime) },
                 resettle: { finalSeconds: newTime, tMin: fallbackMin, tMax: fallbackMax, commissionRate: PLATFORM_COMMISSION_RATE },
               })),
+              // One audit line per player whose balance moved, in this commit.
+              journal: {
+                idPrefix: 'COR',
+                slipRef: 'RESULT_CORRECTION',
+                type: 'transfer',
+                reason: `แก้ผล ${target.name}: เวลาบิน ${oldTime} → ${newTime} วิ ({before} → {after})`,
+                fields: { roundKey, oldTime, newTime },
+                timestamp: formatTime(),
+              },
               lists: target.orders.flatMap((o: any) => [
                 { key: 'SETTLED_ORDERS_LIST', op: 'upsert' as const, orderNumber: o.orderNumber, cap: 100 },
                 { key: dailySettledKey(bangkokDay(Number(o.settledAt) || Date.now())), op: 'append' as const, orderNumber: o.orderNumber, cap: 1000 },
@@ -2906,25 +2947,9 @@ if (
                 await state(env).put('ACTIVE_ROUND', JSON.stringify(ar));
               }
 
-              // One audit line per player whose balance moved.
+              // The audit lines were written in the ledger commit (journal).
               const moved = (res.balances || []).filter((b) => Math.round((b.after - b.before) * 100) !== 0);
-              for (const b of moved) {
-                const delta = b.after - b.before;
-                await addTransaction({
-                  id: `COR${Date.now().toString(36).toUpperCase()}${Math.floor(100 + Math.random() * 900)}`,
-                  playerId: b.shortId,
-                  lineUserId: b.lineUserId,
-                  playerName: b.displayName,
-                  requestedAmount: delta,
-                  actualAmount: delta,
-                  slipRef: 'RESULT_CORRECTION',
-                  status: 'success',
-                  reviewReason: `แก้ผล ${target.name}: เวลาบิน ${oldTime} → ${newTime} วิ (${b.before} → ${b.after})`,
-                  timestamp: formatTime(),
-                  type: 'transfer',
-                  createdAt: Date.now(),
-                }, env, ctx);
-              }
+              for (const entry of Object.values(res.transactions || {})) mirrorTransactionToSheets(entry as any, env, ctx);
 
               // Group: corrected result, winners and losers only (no amounts).
               const targets = await resolveTargetGroupIds('ALL', env);
@@ -2952,10 +2977,11 @@ if (
         } else if (functionName === 'adminListPayouts') {
           // Evening payout sheet: every player holding points, with the account
           // the admin transfers to. Negative balances (after a result correction)
-          // are listed so the admin can follow them up.
+          // are listed so the admin can follow them up. Any balance of 0.01 or
+          // more counts: rounding hid a 0.25 balance from the sheet.
           const players = await getPlayersList(env);
           const rows = players
-            .filter((p: any) => p && Math.round(Number(p.balance) || 0) !== 0)
+            .filter((p: any) => p && Math.abs(Number(p.balance) || 0) >= 0.01)
             .map((p: any) => ({
               playerId: p.shortId || p.id,
               name: p.displayName || p.name || 'ผู้เล่น',
@@ -2968,36 +2994,65 @@ if (
             }))
             .sort((a, b) => b.balance - a.balance);
           const today = bangkokDay();
-          const paidToday = (await getTransactionsList(env))
-            .filter((t: any) => t && t.slipRef === 'ADMIN_PAYOUT' && bangkokDay(Number(t.createdAt) || 0) === today)
-            .map((t: any) => ({ id: t.id, playerId: t.playerId, name: t.playerName, amount: Number(t.actualAmount) || 0, at: t.createdAt, timestamp: t.timestamp }));
-          result = { success: true, day: today, players: rows, paidToday };
+          // A failed read must not look like "nothing paid today".
+          const txs = await getTransactionsListStrict(env);
+          if (txs === null) {
+            result = { success: false, error: 'อ่านรายการโอนไม่สำเร็จ ลองรีเฟรชอีกครั้ง' };
+          } else {
+            const view = (t: any) => ({
+              id: t.id, playerId: t.playerId, name: t.playerName, amount: Number(t.actualAmount) || 0,
+              at: Number(t.paidAt) || t.createdAt, timestamp: t.timestamp,
+              destination: t.destination || null, receiptRef: t.receiptRef || '',
+            });
+            const payouts = txs.filter((t: any) => t && t.slipRef === 'ADMIN_PAYOUT');
+            const paidToday = payouts
+              .filter((t: any) => t.status === 'success' && bangkokDay(Number(t.paidAt) || Number(t.createdAt) || 0) === today)
+              .map(view);
+            // Reserved and not yet confirmed: points already held back, money
+            // maybe not sent. Kept until someone confirms or cancels.
+            const reserved = payouts.filter((t: any) => t.status === 'reserved').map(view);
+            result = { success: true, day: today, players: rows, paidToday, reserved };
+          }
         } else if (functionName === 'adminRecordPayout') {
-          // args: [playerId, amount, requestId]
-          // The admin has transferred `amount` baht by hand; take the same
-          // points off the player. requestId comes from the console dialog, so
-          // a double click or a retried request records the payout once.
+          // Replaced by reserve → transfer → confirm. The old one-step record
+          // took the points only after the money had left, so a stake placed
+          // in between (or a second admin) could leave the transfer unbacked.
+          result = { success: false, error: 'หน้านี้เป็นรุ่นเก่า กรุณารีเฟรชหน้าแล้วใช้ปุ่ม "จองยอด" ก่อนโอน' };
+        } else if (functionName === 'adminReservePayout') {
+          // args: [playerId, amount, requestId, confirmedRecentBank]
+          // Step 1, BEFORE any money is sent: hold the points back and record
+          // the exact account approved for this transfer. The request id is
+          // claimed for good (not looked up in the rolling transaction list),
+          // so a retry or a double click never reserves twice.
           const playerId = String(args[0] || '');
-          const amount = Math.round(Number(args[1]));
+          const amount = Number(args[1]);
           const requestId = String(args[2] || '');
           const confirmedRecentBank = args[3] === true;
           const players = await getPlayersList(env);
           const p: any = players.find((x: any) => x && (x.shortId === playerId || x.id === playerId || x.lineUserId === playerId));
           const bankFlag = p ? recentBankChange(p) : null;
+          const destination = p ? {
+            bankName: String(p.bankName || ''),
+            accountNumber: String(p.accountNumber || p.bankAccount || ''),
+            accountName: String(p.accountName || ''),
+          } : null;
           if (!p) {
             result = { success: false, error: 'ไม่พบผู้เล่น' };
+          } else if (!hasPayoutAccount({ ...p, accountNumber: destination!.accountNumber } as PlayerProfile)) {
+            result = { success: false, error: 'ผู้เล่นยังไม่ได้แจ้งบัญชีรับเงิน' };
           } else if (bankFlag?.bankFlag && !confirmedRecentBank) {
             // Second layer: money is about to leave to an account set in the
             // last 24 hours. The admin confirms it with the player first.
             result = { success: false, needsConfirm: 'recent_bank_change', ...bankFlag, error: 'บัญชีรับเงินนี้เพิ่งตั้ง/เปลี่ยนภายใน 24 ชม. — ยืนยันกับผู้เล่นก่อนโอน' };
-          } else if (!Number.isFinite(amount) || amount <= 0) {
-            result = { success: false, error: 'ยอดโอนต้องมากกว่า 0' };
+          } else if (!Number.isInteger(amount) || amount <= 0) {
+            result = { success: false, error: 'ยอดโอนต้องเป็นจำนวนเต็มมากกว่า 0' };
           } else if (!/^[A-Za-z0-9_-]{6,40}$/.test(requestId)) {
             result = { success: false, error: 'คำขอไม่ถูกต้อง รีเฟรชหน้าแล้วลองใหม่' };
           } else {
             const txId = `PO${requestId}`;
-            const bankLine = `${p.bankName || '-'} ${p.accountNumber || p.bankAccount || '-'}`;
+            const bankLine = `${destination!.bankName || '-'} ${destination!.accountNumber || '-'}`;
             const res = await ledger(env, {
+              claims: [{ key: `PAYOUT:${requestId}`, payload: { txId, playerId: p.shortId || p.id, amount, destination, at: Date.now() }, ttlMs: 400 * 24 * 60 * 60 * 1000 }],
               balances: [{ shortId: p.shortId || p.id, lineUserId: p.lineUserId, delta: -amount, requireSufficient: true }],
               transactions: [{
                 id: txId,
@@ -3009,32 +3064,79 @@ if (
                   requestedAmount: amount,
                   actualAmount: amount,
                   slipRef: 'ADMIN_PAYOUT',
-                  status: 'success',
-                  reviewReason: `แอดมินโอนจ่าย ${amount.toLocaleString()} บาท เข้า ${bankLine}`,
+                  status: 'reserved',
+                  destination,
+                  reviewReason: `จองยอดโอน ${amount.toLocaleString()} บาท เข้า ${bankLine} (รอโอน)`,
                   timestamp: formatTime(),
                   type: 'withdraw',
                   createdAt: Date.now(),
                 },
               }],
             }, ctx);
-            if (!res.ok && res.reason === 'tx_exists') {
-              result = { success: true, duplicate: true };
+            if (!res.ok && (res.reason === 'claimed' || res.reason === 'tx_exists')) {
+              // The same request again: answer with what it already did.
+              const all = (await getTransactionsListStrict(env)) || [];
+              const prev: any = all.find((t: any) => t && t.id === txId);
+              result = prev
+                ? { success: true, duplicate: true, payout: prev }
+                : { success: false, error: 'คำขอนี้ถูกใช้ไปแล้ว รีเฟรชหน้าแล้วตรวจรายการรอโอน' };
             } else if (!res.ok) {
               result = {
                 success: false,
                 ledgerFailure: true,
                 error: res.reason === 'insufficient'
                   ? `ยอดคงเหลือไม่พอ (มี ${Number(res.current?.balance) || 0} pt)`
-                  : `บันทึกไม่สำเร็จ (${res.reason}) ยอดไม่เปลี่ยนแปลง`,
+                  : `จองยอดไม่สำเร็จ (${res.reason}) ยอดไม่เปลี่ยนแปลง`,
               };
             } else {
-              const after = res.balances[0]?.after ?? 0;
               const tx = res.transactions[txId];
               if (tx) mirrorTransactionToSheets(tx, env, ctx);
-              if (String(p.lineUserId || '').startsWith('U')) {
-                ctx.waitUntil(pushToLine(p.lineUserId, generatePayoutSentFlex(amount, p.bankName, p.accountNumber || p.bankAccount, after), env).catch(() => null));
+              result = { success: true, payout: tx, balance: res.balances[0]?.after ?? 0 };
+            }
+          }
+        } else if (functionName === 'adminCompletePayout' || functionName === 'adminCancelPayout') {
+          // Step 2: the money was sent (complete) or will not be (cancel, the
+          // held points go back). Each reserved payout closes exactly once.
+          const complete = functionName === 'adminCompletePayout';
+          const txId = String(args[0] || '');
+          const note = String(args[1] || '').trim().slice(0, 80);
+          const all = await getTransactionsListStrict(env);
+          const target: any = all ? all.find((t: any) => t && t.id === txId) : null;
+          if (all === null) {
+            result = { success: false, error: 'อ่านรายการไม่สำเร็จ ลองใหม่' };
+          } else if (!target || target.slipRef !== 'ADMIN_PAYOUT') {
+            result = { success: false, error: 'ไม่พบรายการจองยอดนี้' };
+          } else if (target.status !== 'reserved') {
+            result = { success: false, error: target.status === 'success' ? 'รายการนี้ยืนยันโอนไปแล้ว' : 'รายการนี้ยกเลิกไปแล้ว' };
+          } else {
+            const amount = Number(target.requestedAmount) || 0;
+            const dest = target.destination || {};
+            const res = await ledger(env, {
+              transactions: [{
+                id: txId,
+                mustExist: true,
+                expectStatusNotIn: ['success', 'rejected'],
+                patch: complete
+                  ? { status: 'success', paidAt: Date.now(), receiptRef: note, reviewReason: `แอดมินโอนจ่าย ${amount.toLocaleString()} บาท เข้า ${dest.bankName || '-'} ${dest.accountNumber || '-'}${note ? ` · อ้างอิง ${note}` : ''}` }
+                  : { status: 'rejected', cancelledAt: Date.now(), reviewReason: `ยกเลิกการจองยอด ${amount.toLocaleString()} บาท คืนแต้มแล้ว${note ? ` · ${note}` : ''}` },
+                // Cancel returns the held points in the same step.
+                creditRequested: !complete,
+              }],
+            }, ctx);
+            if (!res.ok) {
+              result = res.reason === 'tx_status'
+                ? { success: false, error: 'รายการนี้ถูกดำเนินการไปแล้ว' }
+                : { success: false, ledgerFailure: true, error: `บันทึกไม่สำเร็จ (${res.reason}) ไม่มีการเปลี่ยนแปลง` };
+            } else {
+              const tx = res.transactions[txId];
+              if (tx) mirrorTransactionToSheets(tx, env, ctx);
+              const line = String(target.lineUserId || '');
+              if (complete && line.startsWith('U')) {
+                const players = await getPlayersList(env);
+                const p: any = players.find((x: any) => x && x.lineUserId === line);
+                ctx.waitUntil(pushToLine(line, generatePayoutSentFlex(amount, dest.bankName, dest.accountNumber, Number(p?.balance) || 0), env).catch(() => null));
               }
-              result = { success: true, balance: after };
+              result = { success: true, ...(res.balances[0] ? { balance: res.balances[0].after } : {}) };
             }
           }
         } else if (functionName === 'adminResolveBets') {
