@@ -1,6 +1,6 @@
 {
- "deposit": "<path d='M4 14v5h16v-5'/><path d='M12 3v11'/><path d='M7.5 9.5 12 14l4.5-4.5'/>",
- "withdraw": "<path d='M4 14v5h16v-5'/><path d='M12 14V3'/><path d='M7.5 7.5 12 3l4.5 4.5'/>",
+ "deposit": "<path d='M20 9v11H9'/><path d='M4 4l12 12'/><path d='M16 8.5V16H8.5'/>",
+ "withdraw": "<path d='M4 15V4h11'/><path d='M20 20 8 8'/><path d='M8 15.5V8h7.5'/>",
  "refund": "<path d='M4.5 12a7.5 7.5 0 1 0 2.2-5.3'/><path d='M4.5 3.5v4h4'/>",
  "check": "<circle cx='12' cy='12' r='9'/><path d='m8 12.5 2.7 2.7L16 10'/>",
  "alert": "<circle cx='12' cy='12' r='9'/><path d='M12 7.5v5.5'/><path d='M12 16.5h.01'/>",
