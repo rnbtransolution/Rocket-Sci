@@ -244,7 +244,8 @@ async function settleOrdersAtomically(
   env: Env,
   ctx: ExecutionContext | undefined,
   skip: Set<string> = new Set(),
-  roundName = ''
+  roundName = '',
+  quoteLine?: string
 ): Promise<{ settled: Order[]; failed: Array<{ orderNumber: string; reason: string }> }> {
   const settled: Order[] = [];
   const failed: Array<{ orderNumber: string; reason: string }> = [];
@@ -263,7 +264,7 @@ async function settleOrdersAtomically(
       orderNumber: item.orderNumber,
       ...(item.createdAt ? { expectCreatedAt: Number(item.createdAt) } : {}),
       expectStatus: ['matched'],
-      settle: { finalSeconds, tMin, tMax, commissionRate: PLATFORM_COMMISSION_RATE, ...(roundName ? { roundName } : {}) },
+      settle: { finalSeconds, tMin, tMax, quoteLine, commissionRate: PLATFORM_COMMISSION_RATE, ...(roundName ? { roundName } : {}) },
     })),
     lists: items.flatMap((item) => [
       { key: 'MATCHED_ORDERS_LIST', op: 'remove' as const, orderNumber: item.orderNumber },
@@ -3202,9 +3203,7 @@ if (
 
               // Group: corrected result, winners and losers only (no amounts).
               const targets = await resolveTargetGroupIds('ALL', env);
-              const tMinShown = Number((corrected[0] as any)?.settleTMin) || fallbackMin;
-              const tMaxShown = Number((corrected[0] as any)?.settleTMax) || fallbackMax;
-              const groupFlex = generateCorrectedSettlementFlex(target.name, oldTime, newTime, tMinShown, tMaxShown, corrected);
+              const groupFlex = generateCorrectedSettlementFlex(target.name, oldTime, newTime, corrected);
               await Promise.all(targets.map((to) => pushToLine(to, groupFlex, env)));
 
               // Each player whose money moved hears it privately, with the amount.
@@ -3631,8 +3630,9 @@ if (
           const activeRoundStr = await state(env).get('ACTIVE_ROUND');
           const activeRound = activeRoundStr ? JSON.parse(activeRoundStr) : { name: 'บั้งไฟสด' };
 
+          const quoteLine = launchQuoteLine(activeRound) ?? undefined;
           const { settled: resolvedOrders, failed: settleFailures } = await settleOrdersAtomically(
-            matchedOrders, finalSeconds, tMin, tMax, env, ctx, voidedThisSettlement, activeRound.name || 'บั้งไฟสด'
+            matchedOrders, finalSeconds, tMin, tMax, env, ctx, voidedThisSettlement, activeRound.name || 'บั้งไฟสด', quoteLine
           );
 
           // A partly-failed settlement stays CLOSED, not RESOLVED: a RESOLVED
@@ -3671,7 +3671,7 @@ if (
               : resolvedOrders;
             if (targets.length > 0) {
               // Flight time and every pair's winner and loser, in one card.
-              const settleFlex = generateSettlementFlex(roundName, finalSeconds, tMin, tMax, cardOrders);
+              const settleFlex = generateSettlementFlex(roundName, finalSeconds, quoteLine, cardOrders);
               await Promise.all(targets.map((to) => pushToLine(to, settleFlex, env)));
             }
             // Then each player privately, with amounts.
@@ -3770,8 +3770,9 @@ if (
               }
             }
 
+            const quoteLine = launchQuoteLine(targetRound) ?? undefined;
             const { settled: resolvedOrders, failed: settleFailures } = await settleOrdersAtomically(
-              targetRound.matchedOrders || [], finalSeconds, tMin, tMax, env, ctx, unquoted, targetRound.name || 'บั้งไฟสด'
+              targetRound.matchedOrders || [], finalSeconds, tMin, tMax, env, ctx, unquoted, targetRound.name || 'บั้งไฟสด', quoteLine
             );
 
             // Remove the parked round only once every order is settled. Doing
@@ -3794,7 +3795,7 @@ if (
               const cardOrders = await roundSettledOrders(roundOrders, resolvedOrders, env);
               if (targets.length > 0) {
                 // Flight time and every pair's winner and loser, in one card.
-                const settleFlex = generateSettlementFlex(roundName, finalSeconds, tMin, tMax, cardOrders);
+                const settleFlex = generateSettlementFlex(roundName, finalSeconds, quoteLine, cardOrders);
                 await Promise.all(targets.map((to) => pushToLine(to, settleFlex, env)));
               }
               // Then each player privately, with amounts.

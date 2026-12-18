@@ -186,6 +186,7 @@ export interface TxnSettleSpec {
    * even when bets were placed before the rocket was renamed.
    */
   roundName?: string;
+  quoteLine?: string;
 }
 
 export interface TxnOrderOp {
@@ -1579,6 +1580,7 @@ export class RocketStateDO extends DurableObject<Env> {
           next.status = 'settled';
           next.finalTime = Number(op.settle.finalSeconds);
           if (op.settle.roundName) next.settledRoundName = String(op.settle.roundName);
+          if (op.settle.quoteLine) next.settledQuoteLine = op.settle.quoteLine;
           // The band the result was decided on, so a later correction of the
           // flight time uses the same band for an order with no range of its own.
           next.settleTMin = Number(op.settle.tMin);

@@ -52,6 +52,19 @@ console.log('LAUNCH CARD — price or ช่างไม่ต่อย');
   check('priced card alt text shows the price', priced.altText.includes('330–380'), priced.altText);
   const unpriced = fx.generateRocketLaunchedFlex('ลำ 3', 'ช่างไม่ต่อย');
   check('unpriced card shows ช่างไม่ต่อย', texts(unpriced).includes('ช่างไม่ต่อย'));
+  const band = { targetMin: 330, targetMax: 380 };
+  const duel = { orderNumber: '1234', creatorName: 'A', matcherName: 'B', winnerSide: 'draw' };
+  for (const [quoteReleased, expected] of [[false, 'ช่างไม่ต่อย'], [true, 'ราคาช่าง 330–380 วิ']]) {
+    const line = L({ ...band, quoteReleased });
+    const result = fx.generateSettlementFlex('บั้งไฟสด', 374, line, []);
+    check('374-second result shows ' + expected, texts(result).includes('เวลาบิน 374 วิ') &&
+      texts(result).includes(expected) && JSON.stringify(result).includes('330–380') === quoteReleased);
+    const corrected = fx.generateCorrectedSettlementFlex('บั้งไฟสด', 374, 375, [{ ...duel, settledQuoteLine: line }]);
+    check('correction retains ' + expected, texts(corrected).includes(expected + ' · ตัดสินผล 1 คู่'));
+  }
+  const legacy = fx.generateCorrectedSettlementFlex('บั้งไฟสด', 374, 375, [{ ...duel, settleTMin: 330, settleTMax: 380 }]);
+  check('older correction avoids guessing a quote', texts(legacy).includes('ตัดสินผล 1 คู่') && !JSON.stringify(legacy).includes('330–380'));
+
   const bare = fx.generateRocketLaunchedFlex();
   check('no-arg card unchanged (no price line)', texts(bare).length === 3 && !texts(bare).some((t) => /ราคาช่าง|ช่างไม่ต่อย/.test(t)), texts(bare).join(' | '));
 

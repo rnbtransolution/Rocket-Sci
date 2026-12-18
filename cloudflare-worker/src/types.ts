@@ -104,6 +104,8 @@ export interface Order {
   rocketName?: string | null;
   /** Rocket name on the result card when this order was settled. */
   settledRoundName?: string;
+  /** Public launch text for corrected results. Older orders lack this snapshot. */
+  settledQuoteLine?: string;
   offset?: number;
   createdAt: number;
   matchedAt?: number | null;
