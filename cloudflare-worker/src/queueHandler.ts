@@ -1,5 +1,6 @@
 import { Env, InFlightRound, LineEvent, Order, PlayerProfile, RocketRound, Transaction } from './types.js';
 import { state, TxnSpec, TxnResult } from './state.js';
+import { slipClaims } from './slipRef.js';
 import { scanSlipImage } from './slipScanner.js';
 import { isUsableGroupId } from './lineGroups.js';
 import { getPaymentBank } from './paymentBank.js';
@@ -1578,18 +1579,14 @@ async function handleSlipUpload(
     createdAt: Date.now(),
   };
   const credit = await ledger(env, {
-    claims: [{
-      key: `SLIP:${scan.refCode}`,
-      payload: {
-        refCode: scan.refCode,
-        amount: scan.amount,
-        playerId: profile.shortId,
-        lineUserId: profile.lineUserId,
-        messageId,
-        at: Date.now(),
-      },
-      ttlMs: 90 * 24 * 60 * 60 * 1000, // 90 days — comfortably past any dispute window
-    }],
+    // 90 days — comfortably past any dispute window (see slipRef.ts).
+    claims: slipClaims(scan.refCode, {
+      amount: scan.amount,
+      playerId: profile.shortId,
+      lineUserId: profile.lineUserId,
+      messageId,
+      at: Date.now(),
+    }),
     balances: [{ shortId: profile.shortId, lineUserId: profile.lineUserId, delta: scan.amount }],
     transactions: [{ id: txId, insert: tx }],
   }, ctx);
@@ -1717,11 +1714,7 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
   }
 
   const res = await ledger(env, {
-    claims: [{
-      key: `SLIP:${scan.refCode}`,
-      payload: { refCode: scan.refCode, amount: scan.amount, playerId: tx.playerId, lineUserId: tx.lineUserId, txId: tx.id, messageId: tx.messageId, at: now },
-      ttlMs: 90 * 24 * 60 * 60 * 1000,
-    }],
+    claims: slipClaims(scan.refCode, { amount: scan.amount, playerId: tx.playerId, lineUserId: tx.lineUserId, txId: tx.id, messageId: tx.messageId, at: now }),
     transactions: [{
       id: tx.id,
       mustExist: true,
@@ -3165,15 +3158,33 @@ async function isGasSyncThrottled(scope: string, userId: string, env: Env): Prom
   }
 }
 
-/** Like getTransactionsList, but null when the read fails instead of an empty list. */
+/** Like getTransactionsList, but from the Durable Object only, and null when it cannot be read. */
 export async function getTransactionsListStrict(env: Env): Promise<Transaction[] | null> {
   try {
-    const cached = await state(env).get('TRANSACTIONS_LIST');
+    const cached = await state(env).getStrict('TRANSACTIONS_LIST');
     return cached ? JSON.parse(cached) : [];
   } catch (err) {
     console.error('[Worker] getTransactionsListStrict error:', err);
     return null;
   }
+}
+
+/** The permanent record of one ledger entry (null = none). Throws if the ledger cannot be read. */
+export async function getTxRecord(id: string, env: Env): Promise<Transaction | null> {
+  const raw = await state(env).getStrict(`TXREC_${id}`);
+  return raw ? JSON.parse(raw) : null;
+}
+
+/** Every ledger entry created or paid on these Bangkok days, from the permanent records. */
+export async function getTxRecordsForDays(days: string[], env: Env): Promise<Transaction[]> {
+  const lists = await state(env).multiStrict(days.map((d) => `TXDAY_${d}`));
+  const ids = [...new Set(lists.flatMap((raw) => (raw ? (JSON.parse(raw) as string[]) : [])))];
+  const out: Transaction[] = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = await state(env).multiStrict(ids.slice(i, i + 200).map((id) => `TXREC_${id}`));
+    for (const raw of chunk) if (raw) out.push(JSON.parse(raw));
+  }
+  return out;
 }
 
 export async function getTransactionsList(env: Env): Promise<Transaction[]> {

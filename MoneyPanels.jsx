@@ -6,12 +6,12 @@ import { useState, useEffect, useCallback, useRef } from 'react';
  *   CorrectionPanel  re-settles a round whose flight time was typed wrong.
  *                    Allowed until the first 20:00 (ICT) after it was settled,
  *                    the hour the admin starts transferring money by hand.
- *   PayoutPanel      the evening payout sheet: who holds points and where to
- *                    send them. "จองยอด" holds the points back BEFORE the
- *                    money is sent; "ยืนยันโอนแล้ว" closes it after, or
- *                    "ยกเลิก" returns the points. Points used to be taken
- *                    only after the transfer, when a stake placed in between
- *                    could leave the money already sent with no points behind it.
+ *   PayoutPanel      the evening payout sheet. Each payout goes
+ *                    จองยอด (points held) → เริ่มโอน (one console takes it and
+ *                    only that console sees the account) → ยืนยันโอนแล้ว with
+ *                    the bank's transfer reference. "ยังไม่ได้โอน" hands it
+ *                    back; "ยกเลิก" (only before anyone starts) returns the
+ *                    points. Two staff can no longer both send the same payout.
  *
  * Both take the console's own helpers as props so they look and behave like
  * the rest of App.jsx.
@@ -30,7 +30,41 @@ function useLatest(value) {
   return ref;
 }
 
-const fmt = (n) => Number(n || 0).toLocaleString('th-TH');
+const fmt = (n) => Number(n || 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
+
+/** This console tab, so a payout taken here is not sent from another screen too. */
+function consoleDeviceId() {
+  try {
+    let id = sessionStorage.getItem('rocket_console_device');
+    if (!id) {
+      id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      sessionStorage.setItem('rocket_console_device', id);
+    }
+    return id;
+  } catch {
+    return 'nostorage';
+  }
+}
+
+/**
+ * The request id for a reservation is kept until the server gives a clear
+ * answer, so a timeout followed by a retry (or a page refresh) asks about the
+ * same reservation instead of making a second one.
+ */
+const REQ_KEY = (playerId) => `rocket_payout_req_${playerId}`;
+function payoutRequestId(playerId, amount) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(REQ_KEY(playerId)) || 'null');
+    if (saved && saved.amount === amount && saved.id) return saved.id;
+    const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    sessionStorage.setItem(REQ_KEY(playerId), JSON.stringify({ id, amount }));
+    return id;
+  } catch {
+    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  }
+}
+const clearPayoutRequest = (playerId) => { try { sessionStorage.removeItem(REQ_KEY(playerId)); } catch { /* ignore */ } };
+const hoursSince = (ts) => (Number(ts) > 0 ? (Date.now() - Number(ts)) / 3600000 : 0);
 /** "14 ธ.ค. 16:05" in Bangkok time, for when a payout account was set. */
 const when = (ts) => (Number(ts) > 0
   ? new Date(Number(ts)).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
@@ -142,7 +176,8 @@ export function CorrectionPanel({ run, ask, addToast, ui, onDone, refreshKey }) 
   );
 }
 
-export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
+export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false }) {
+  const device = consoleDeviceId();
   const [sheet, setSheet] = useState({ players: [], paidToday: [], reserved: [] });
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState(null);
@@ -153,7 +188,7 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await runRef.current('adminListPayouts', []);
+      const res = await runRef.current('adminListPayouts', [device]);
       if (res?.success) setSheet({ players: res.players || [], paidToday: res.paidToday || [], reserved: res.reserved || [], day: res.day });
       else if (res?.error) toastRef.current(res.error, 'danger');
     } catch (err) {
@@ -161,7 +196,7 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
     } finally {
       setLoading(false);
     }
-  }, [runRef, toastRef]);
+  }, [runRef, toastRef, device]);
 
   useEffect(() => { Promise.resolve().then(load); }, [load]);
 
@@ -189,45 +224,104 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
       ? [`บัญชีนี้เพิ่งแจ้งครั้งแรกเมื่อ ${when(p.bankUpdatedAt)}`, 'ตรวจชื่อบัญชีให้ตรงกับผู้เล่นก่อนโอน']
       : []);
 
-  // Step 2: after the transfer. Or cancel, which returns the held points.
-  const closePayout = async (t) => {
-    const dest = t.destination || {};
+  const call = async (fn, args, okText) => {
+    try {
+      const res = await run(fn, args);
+      if (!res || res.success === false) {
+        addToast(res?.error || 'เกิดข้อผิดพลาด', 'danger');
+        return null;
+      }
+      if (okText) addToast(okText, 'success');
+      return res;
+    } catch (err) {
+      addToast(`ติดต่อระบบไม่สำเร็จ: ${err.message || err} — รีเฟรชแล้วตรวจสถานะก่อนทำซ้ำ`, 'danger');
+      return null;
+    }
+  };
+
+  // The transfer itself. Only the console that took the payout gets here.
+  const transferDialog = async (t, dest) => {
     const ok = await ask({
       title: `โอน ${fmt(t.amount)} บาท ให้ ${t.name}`,
-      body: `${dest.bankName || ''} ${dest.accountNumber || ''} · ${dest.accountName || ''}`,
+      body: `${dest.bankName || ''} ${dest.accountNumber || ''}\n${dest.accountName || ''}`,
       items: [
-        'แต้มถูกจองไว้แล้ว ผู้เล่นใช้ยอดนี้เล่นไม่ได้',
-        'โอนเงินเข้าบัญชีนี้ตามยอด แล้วกด "ยืนยันโอนแล้ว" ระบบแจ้งผู้เล่นทาง DM',
-        'ถ้าไม่โอน กด "ยกเลิก คืนแต้ม" (ปิดหน้าต่างนี้ = ยังจองไว้)',
+        'รายการนี้ล็อกไว้ที่หน้าจอนี้ คนอื่นโอนซ้ำไม่ได้',
+        'โอนตามบัญชีนี้ แล้วกรอกเลขอ้างอิงจากแอปธนาคาร',
+        'ถ้ายังไม่ได้โอน กด "ยังไม่ได้โอน" เพื่อปล่อยรายการ',
       ],
-      fields: [{ name: 'ref', label: 'เลขอ้างอิงการโอน (ถ้ามี)', type: 'text', placeholder: 'จากแอปธนาคาร', validate: () => null }],
+      fields: [{
+        name: 'ref',
+        label: 'เลขอ้างอิงการโอน',
+        type: 'text',
+        placeholder: 'จากสลิปของแอปธนาคาร',
+        validate: (v) => (String(v).replace(/[^0-9A-Za-z]/g, '').length >= 6 ? null : 'กรอกเลขอ้างอิงอย่างน้อย 6 ตัว'),
+      }],
       confirmLabel: 'ยืนยันโอนแล้ว',
-      extraAction: { label: 'ยกเลิก คืนแต้ม', value: 'cancel', tone: 'danger' },
-      cancelLabel: 'ปิด (ยังจองไว้)',
+      extraAction: { label: 'ยังไม่ได้โอน', value: 'release' },
+      cancelLabel: 'ปิด (ยังล็อกไว้)',
     });
     if (!ok) return;
-    const cancel = ok.action === 'cancel';
-    if (cancel) {
-      const sure = await ask({
-        title: `ยกเลิกการจอง ${fmt(t.amount)} บาท ของ ${t.name}?`,
-        tone: 'danger',
-        items: ['ยกเลิกเฉพาะเมื่อยังไม่ได้โอนเงิน แต้มจะคืนเข้ายอดผู้เล่นทันที'],
-        typeToConfirm: 'ยังไม่ได้โอน',
-        confirmLabel: 'ยกเลิก คืนแต้ม',
-      });
-      if (!sure) return;
-    }
     setBusyId(t.id);
     try {
-      const res = await run(cancel ? 'adminCancelPayout' : 'adminCompletePayout', [t.id, ok.values?.ref || '']);
-      if (!res || res.success === false) {
-        addToast(`บันทึกไม่สำเร็จ: ${res?.error || 'เกิดข้อผิดพลาด'}`, 'danger');
+      if (ok.action === 'release') {
+        await call('adminReleasePayout', [t.id, device], 'ปล่อยรายการแล้ว ยังจองยอดไว้');
       } else {
-        addToast(cancel ? `ยกเลิกแล้ว คืน ${fmt(t.amount)} pt ให้ ${t.name}` : `ยืนยันโอน ${fmt(t.amount)} บาท ให้ ${t.name} แล้ว`, 'success');
+        await call('adminCompletePayout', [t.id, device, ok.values.ref], `ยืนยันโอน ${fmt(t.amount)} บาท ให้ ${t.name} แล้ว`);
         await onDone?.();
       }
-    } catch (err) {
-      addToast(`บันทึกไม่สำเร็จ: ${err.message || err}`, 'danger');
+    } finally {
+      setBusyId(null);
+      await load();
+    }
+  };
+
+  // Take a reserved payout for this console, then show where to send it.
+  const startPayout = async (t) => {
+    setBusyId(t.id);
+    let res;
+    try {
+      res = await call('adminStartPayout', [t.id, device]);
+    } finally {
+      setBusyId(null);
+    }
+    await load();
+    if (res?.destination) await transferDialog(t, res.destination);
+  };
+
+  const cancelPayout = async (t) => {
+    const sure = await ask({
+      title: `ยกเลิกการจอง ${fmt(t.amount)} บาท ของ ${t.name}?`,
+      tone: 'danger',
+      items: ['ยกเลิกได้เฉพาะรายการที่ยังไม่มีใครเริ่มโอน แต้มคืนเข้ายอดผู้เล่นทันที'],
+      typeToConfirm: 'ยังไม่ได้โอน',
+      confirmLabel: 'ยกเลิก คืนแต้ม',
+    });
+    if (!sure) return;
+    setBusyId(t.id);
+    try {
+      if (await call('adminCancelPayout', [t.id, device, 'ยกเลิกจากหน้าจ่ายเงิน'], `ยกเลิกแล้ว คืน ${fmt(t.amount)} pt ให้ ${t.name}`)) await onDone?.();
+    } finally {
+      setBusyId(null);
+      await load();
+    }
+  };
+
+  // Super Admin only: free a payout another console took, after checking the bank.
+  const forceRelease = async (t) => {
+    const sure = await ask({
+      title: `ปลดล็อกรายการที่ ${t.sendingBy} กำลังโอน?`,
+      tone: 'danger',
+      items: [
+        'ตรวจรายการเงินออกในบัญชีธนาคารก่อน ว่ายังไม่ได้โอนจริง',
+        'ถ้าโอนไปแล้ว ห้ามปลดล็อก ให้ผู้โอนกรอกเลขอ้างอิงแทน',
+      ],
+      typeToConfirm: 'ตรวจบัญชีแล้ว ยังไม่ได้โอน',
+      confirmLabel: 'ปลดล็อก',
+    });
+    if (!sure) return;
+    setBusyId(t.id);
+    try {
+      await call('adminReleasePayout', [t.id, device, '', true], 'ปลดล็อกแล้ว');
     } finally {
       setBusyId(null);
       await load();
@@ -236,8 +330,6 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
 
   // Step 1, before any money moves: hold the points and fix the account.
   const reservePayout = async (p) => {
-    // One id per dialog: a double click or a retried request reserves once.
-    const requestId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     const warn = bankWarning(p);
     const ok = await ask({
       title: `จองยอดโอนให้ ${p.name}`,
@@ -245,30 +337,31 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
       items: [
         ...warn,
         `ยอดคงเหลือ ${fmt(p.balance)} pt`,
-        'กดจองยอดก่อนโอน ระบบหักแต้มไว้ก่อน แล้วค่อยโอนเงินเข้าบัญชีนี้',
+        'จองยอดก่อนโอน ระบบหักแต้มไว้ แล้วหน้าจอนี้จะได้สิทธิ์โอนรายการนี้คนเดียว',
       ],
       ...(warn.length > 0 ? { tone: 'danger', typeToConfirm: 'ยืนยันบัญชี' } : {}),
       fields: [{
         name: 'amount',
         label: 'ยอดที่จะโอน (บาท)',
         type: 'number',
-        inputMode: 'numeric',
-        defaultValue: String(Math.floor(p.balance)),
+        inputMode: 'decimal',
+        defaultValue: String(Math.round(p.balance * 100) / 100),
         validate: (v) => {
           const n = Number(v);
-          if (!(n > 0) || !Number.isInteger(n)) return 'กรอกจำนวนเต็มมากกว่า 0';
-          if (n > p.balance) return 'มากกว่ายอดคงเหลือ';
+          if (!(n > 0) || Math.abs(Math.round(n * 100) - n * 100) > 1e-6) return 'กรอกยอดมากกว่า 0 ทศนิยมไม่เกิน 2 ตำแหน่ง';
+          if (n > p.balance + 1e-9) return 'มากกว่ายอดคงเหลือ';
           return null;
         },
       }],
       confirmLabel: 'จองยอด',
     });
     if (!ok) return;
+    const amount = Number(ok.values.amount);
+    const requestId = payoutRequestId(p.playerId, amount);
     setBusyId(p.playerId);
-    let reserved;
+    let payout;
     try {
-      let res = await run('adminReservePayout', [p.playerId, Number(ok.values.amount), requestId, warn.length > 0]);
-      // The account changed after this page was loaded: confirm again.
+      let res = await run('adminReservePayout', [p.playerId, amount, requestId, warn.length > 0]);
       if (res && res.needsConfirm === 'recent_bank_change') {
         const again = await ask({
           title: `บัญชีของ ${p.name} เพิ่งเปลี่ยน`,
@@ -277,27 +370,36 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
           typeToConfirm: 'ยืนยันบัญชี',
           confirmLabel: 'จองยอด',
         });
-        if (!again) { await load(); return; }
-        res = await run('adminReservePayout', [p.playerId, Number(ok.values.amount), requestId, true]);
+        if (!again) { clearPayoutRequest(p.playerId); return; }
+        res = await run('adminReservePayout', [p.playerId, amount, requestId, true]);
       }
+      // A clear answer from the server: the saved request id is done with.
+      clearPayoutRequest(p.playerId);
       if (!res || res.success === false) {
         addToast(`จองยอดไม่สำเร็จ: ${res?.error || 'เกิดข้อผิดพลาด'}`, 'danger');
         return;
       }
-      reserved = res.payout;
+      payout = res.payout;
       await onDone?.();
     } catch (err) {
-      addToast(`จองยอดไม่สำเร็จ: ${err.message || err}`, 'danger');
+      // No answer: keep the request id so a retry finds this reservation.
+      addToast(`ติดต่อระบบไม่สำเร็จ: ${err.message || err} — กดจองยอดอีกครั้งด้วยยอดเดิม ระบบจะไม่จองซ้ำ`, 'danger');
       return;
     } finally {
       setBusyId(null);
       await load();
     }
-    if (reserved) {
-      await closePayout({
-        id: reserved.id, name: reserved.playerName, amount: Number(reserved.requestedAmount) || 0,
-        destination: reserved.destination,
-      });
+    if (!payout) return;
+    const view = { id: payout.id, name: payout.playerName, amount: Number(payout.requestedAmount) || 0 };
+    // A retried request may find a reservation that is already finished.
+    if (payout.status === 'success') {
+      addToast(`รายการนี้โอนเสร็จแล้ว (อ้างอิง ${payout.receiptRef || '-'})`, 'info');
+    } else if (payout.status === 'rejected') {
+      addToast('รายการนี้ถูกยกเลิกไปแล้ว', 'info');
+    } else if (payout.status === 'sending') {
+      addToast('รายการนี้มีคนเริ่มโอนอยู่แล้ว ดูในรายการรอโอน', 'warning');
+    } else {
+      await startPayout(view);
     }
   };
 
@@ -389,24 +491,47 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
       {sheet.reserved.length > 0 && (
         <section aria-labelledby="reserved-title" className={`${ui.panel} border-[#E8C48F]`}>
           <div className={ui.panelHead}>
-            <h2 id="reserved-title" className={ui.h2}>จองยอดแล้ว รอยืนยันโอน</h2>
-            <span className={ui.sub}>แต้มถูกหักไว้แล้ว โอนตามบัญชีนี้ แล้วกดยืนยัน</span>
+            <h2 id="reserved-title" className={ui.h2}>จองยอดแล้ว รอโอน</h2>
+            <span className={ui.sub}>แต้มหักไว้แล้ว รายการที่ค้างเกิน 24 ชม. ต้องตรวจกับบัญชีธนาคาร</span>
           </div>
           <div className="divide-y divide-[#E6E9ED]">
-            {sheet.reserved.map((t) => (
-              <div key={t.id} className="px-4 py-2.5 flex flex-wrap items-center gap-3 text-sm">
-                <span className="flex-1 min-w-[160px]">
-                  <span className="font-medium">{t.name}</span>
-                  <span className="block text-[12px] text-[#5B636E]">
-                    {t.destination?.bankName} <span className="font-mono">{t.destination?.accountNumber}</span> · {t.destination?.accountName}
+            {sheet.reserved.map((t) => {
+              const age = hoursSince(t.sendingAt || t.createdAt);
+              const old = age >= 24;
+              return (
+                <div key={t.id} className="px-4 py-2.5 flex flex-wrap items-center gap-3 text-sm">
+                  <span className="flex-1 min-w-[180px]">
+                    <span className="font-medium">{t.name}</span>
+                    <span className="block text-[12px] text-[#5B636E]">
+                      {t.destination?.bankName} <span className="font-mono">{t.destination?.accountNumber}</span>
+                    </span>
+                    <span className={`block text-[12px] ${old ? 'text-[#B42318] font-semibold' : age >= 12 ? 'text-[#8A4B00]' : 'text-[#5B636E]'}`}>
+                      {t.status === 'sending'
+                        ? `กำลังโอนโดย ${t.mine ? 'หน้าจอนี้' : t.sendingBy} · ${when(t.sendingAt)}`
+                        : `จองเมื่อ ${when(t.createdAt)}`}
+                      {old ? ' · ค้างเกิน 24 ชม.' : ''}
+                    </span>
                   </span>
-                </span>
-                <span className="font-mono tabular-nums font-semibold">{fmt(t.amount)} บาท</span>
-                <button type="button" onClick={() => closePayout(t)} disabled={busyId === t.id} className={ui.primary}>
-                  {busyId === t.id ? 'กำลังบันทึก' : 'โอนแล้ว / ยกเลิก'}
-                </button>
-              </div>
-            ))}
+                  <span className="font-mono tabular-nums font-semibold">{fmt(t.amount)} บาท</span>
+                  {t.status === 'reserved' && (
+                    <>
+                      <button type="button" onClick={() => startPayout(t)} disabled={busyId === t.id} className={ui.primary}>
+                        {busyId === t.id ? 'กำลังบันทึก' : 'เริ่มโอน'}
+                      </button>
+                      <button type="button" onClick={() => cancelPayout(t)} disabled={busyId === t.id} className={ui.secondary}>ยกเลิก</button>
+                    </>
+                  )}
+                  {t.status === 'sending' && t.mine && (
+                    <button type="button" onClick={() => startPayout(t)} disabled={busyId === t.id} className={ui.primary}>
+                      {busyId === t.id ? 'กำลังบันทึก' : 'โอนต่อ / ยืนยัน'}
+                    </button>
+                  )}
+                  {t.status === 'sending' && !t.mine && isSuper && (
+                    <button type="button" onClick={() => forceRelease(t)} disabled={busyId === t.id} className={ui.secondary}>ปลดล็อก</button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
@@ -436,8 +561,8 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone }) {
           <div className="divide-y divide-[#E6E9ED]">
             {sheet.paidToday.map((t) => (
               <div key={t.id} className="px-4 py-2.5 flex items-center justify-between text-sm">
-                <span className="text-[#8A929D] font-mono">{t.timestamp}</span>
-                <span className="flex-1 px-3">{t.name}</span>
+                <span className="text-[#8A929D] font-mono">{t.paidAt ? clock(t.paidAt) : t.timestamp}</span>
+                <span className="flex-1 px-3">{t.name}{t.receiptRef ? <span className="ml-2 text-[12px] text-[#8A929D] font-mono">อ้างอิง {t.receiptRef}</span> : null}</span>
                 <span className="font-mono tabular-nums">{fmt(t.amount)} บาท</span>
               </div>
             ))}

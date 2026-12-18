@@ -30,15 +30,23 @@ check('KBank mask with our digits', receiverMatches('xxx-x-x0107-x', ours));
 check('upper-case X mask', receiverMatches('XXX-X-X0107-X', ours));
 check('different digits refused', !receiverMatches('xxx-x-x9999-x', ours));
 check('right digits, wrong position refused', !receiverMatches('xxx-x-0107x-x', ours));
-check('last-4-only mask with our tail', receiverMatches('xxxx1075', ours));
+check('mask of another width is not guessed at (last 4 only)', !receiverMatches('xxxx1075', ours));
+check('digit runs found "somewhere" no longer count', !receiverMatches('x0107xxx', ours));
 check('fewer than 4 digits shown refused', !receiverMatches('xxx-x-xx107-x', ours));
 check('empty receiver refused', !receiverMatches('', ours));
 check('nothing configured refused', !receiverMatches('xxx-x-x0107-x', ''));
 check('second account', receiverMatches('xxx-x-x7406-x', '309-0-07406-7'));
 
+const bankSrc = scanner.match(/const RECEIVER_BANKS[\s\S]*?\n\];/);
+check('KBank and Krungthai have Slip2Go codes 01004 / 01006 and bank ids 004 / 006',
+  bankSrc && /กสิกร[^\n]*'01004'[^\n]*'004'/.test(bankSrc[0]) && /กรุงไทย[^\n]*'01006'[^\n]*'006'/.test(bankSrc[0]));
+check('the scan sends checkReceiver to Slip2Go', /checkCondition \? \{ checkCondition \} : \{\}/.test(scanner));
+check('auto credit needs the provider\'s 200200 for the condition', /if \(code !== '200200'\)/.test(scanner));
+check('and the slip\'s own bank id must match', /a\.bankId === receiver\.bankId && receiverMatches/.test(scanner));
+
 console.log('\nC1 — SUCCESS CODES AND REFERENCE');
 check('only 200000 / 200200 count as success', /SLIP_OK_CODES = new Set\(\['200000', '200200'\]\)/.test(scanner)
-  && /const isSuccess = SLIP_OK_CODES\.has\(String\(payload\?\.code \?\? ''\)\) && Boolean\(data\)/.test(scanner));
+  && /const isSuccess = SLIP_OK_CODES\.has\(code\) && Boolean\(data\)/.test(scanner));
 check('referenceId is no longer accepted as the bank reference', !/referenceId \|\|/.test(scanner) && /data\?\.transRef \|\| asRecord\(data\?\.rawSlip\)\?\.transRef/.test(scanner));
 check('missing or unreadable time is held', /has no readable transfer time/.test(scanner));
 check('future time is held', /is in the future/.test(scanner));
@@ -52,13 +60,36 @@ check('0.25 accepted', twoDp(0.25));
 check('1.155 refused', !twoDp(1.155));
 check('payout sheet keeps a 0.25 balance', /Math\.abs\(Number\(p\.balance\) \|\| 0\) >= 0\.01/.test(idx));
 
-console.log('\nH4 — NO DASHBOARD ON DISK');
+console.log('\nH4 — NO DASHBOARD ON DISK, NO CROSS-SESSION DATA');
 const app = readFileSync('../App.jsx', 'utf8');
 check('dashboard never written to localStorage', !/localStorage\.setItem\('rocket_sci_dashboard_cache'/.test(app));
 check('old copy removed on load and on logout', (app.match(/localStorage\.removeItem\('rocket_sci_dashboard_cache'\)/g) || []).length >= 2);
-check('logout clears players and transactions in memory',
-  /clearAdminSession\(\);\n\s+setPlayers\(INITIAL_PLAYERS\);\n\s+setTransactions\(\[\]\);/.test(app));
-check('late poll after logout is ignored', /if \(!playerUserId && !getAdminSession\(\)\) return;/.test(app));
+check('every session end (logout, expiry, 401) wipes the private lists', /wipePrivateState\(\);\n\s+\};/.test(app) && /setWipePrivateState\(\(\) => \{\n\s+setPlayers\(INITIAL_PLAYERS\);/.test(app));
+check('a poll answered under another session is dropped', /if \(cancelled \|\| getAdminSession\(\) !== session\) return 'unchanged';/.test(app));
+check('force refresh checks the session too', /if \(d && getAdminSession\(\) !== sessionAtStart\) return;/.test(app));
+
+console.log('\nC2 — ONE TRANSFER IDENTITY');
+const refSrc = readFileSync('src/slipRef.ts', 'utf8');
+const refMod = await import('data:text/javascript;base64,' + Buffer.from(ts.transpileModule(refSrc, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText).toString('base64'));
+const keys = (r) => refMod.slipClaims(r, {}).map((c) => c.key);
+check('exact + alias claims', JSON.stringify(keys(' 0150ATF-99 ')) === JSON.stringify(['SLIP:0150ATF-99', 'SLIP_ALIAS:0150ATF99']));
+check('case/dash variants share the alias', keys('0150atf99')[1] === keys('0150-ATF-99')[1]);
+const sites = ['src/index.ts', 'src/queueHandler.ts'].map((f) => readFileSync(f, 'utf8')).join('\n');
+check('no credit path claims SLIP: on its own any more', !/key: `SLIP:\$\{/.test(sites) && (sites.match(/slipClaims\(/g) || []).length >= 4);
+
+console.log('\nREPORTS');
+const fin = readFileSync('../useFinanceReport.js', 'utf8');
+check('one effective time: paidAt, else createdAt', /export const txTime = tx => Number\(tx\.paidAt\) \|\| Number\(tx\.createdAt\) \|\| 0;/.test(fin));
+check('PDF sorts by the same time', /sort\(\(a, b\) => txTime\(a\) - txTime\(b\)\)/.test(readFileSync('../financePdf.js', 'utf8')));
+const wdSrc = app.match(/const isWithdrawalTx = \(tx\) => \{[\s\S]*?\n\};/)[0];
+const isWithdrawalTx = eval('(' + wdSrc.replace('const isWithdrawalTx = ', '').replace(/;$/, '') + ')');
+check('a typed deposit whose reference contains "WD" stays a deposit', isWithdrawalTx({ type: 'deposit', slipRef: 'ABCWD123' }) === false);
+check('a payout is money out', isWithdrawalTx({ type: 'withdraw', slipRef: 'ADMIN_PAYOUT' }) === true);
+check('legacy untyped WD row still money out', isWithdrawalTx({ id: 'WD123' }) === true);
+
+console.log('\nBUNDLER');
+const bundler = readFileSync('../bundle_gas.py', 'utf8');
+check('assets taken from the built page, extra chunks refused', /js_refs = re\.findall/.test(bundler) && /chunks cannot be inlined/.test(bundler) && !/js_files\[0\]/.test(bundler));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

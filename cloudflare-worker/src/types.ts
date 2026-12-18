@@ -203,7 +203,7 @@ export interface Transaction {
   requestedAmount: number;
   actualAmount: number;
   slipRef?: string;
-  status: 'pending' | 'success' | 'escalated' | 'rejected' | 'reserved';
+  status: 'pending' | 'success' | 'escalated' | 'rejected' | 'reserved' | 'sending';
   reviewReason?: string;
   /**
    * The slip scanner verified this slip, but the credit could not be written.

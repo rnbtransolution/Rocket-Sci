@@ -127,7 +127,7 @@ function extractSender(data: any): SlipSender | undefined {
 }
 
 /** The receiving account off the slip: masked number ("xxx-x-x1234-x") and name. */
-function extractReceiver(data: any): { account: string; name: string } {
+function extractReceiver(data: any): { account: string; name: string; bankId: string } {
   const d = asRecord(data);
   const raw = asRecord(d?.rawSlip);
   const receiver = asRecord(d?.receiver) || asRecord(raw?.receiver);
@@ -135,34 +135,52 @@ function extractReceiver(data: any): { account: string; name: string } {
   return {
     account: String(asRecord(account?.bank)?.account || '').trim(),
     name: String(account?.name || '').trim(),
+    bankId: String(asRecord(receiver?.bank)?.id || '').trim(),
   };
 }
 
 /**
  * Does the masked receiver number on a slip fit one of our deposit accounts?
- * Banks mask most digits ("xxx-x-x1234-x"); every digit that IS shown must
- * agree with the configured number, and at least 4 must be shown. Same length
- * after removing dashes: compared position by position. Otherwise the shown
- * digits must sit, in order, at the end or inside the configured number.
+ * Banks mask most digits ("xxx-x-x1234-x"). The mask must have exactly as many
+ * places as the configured number, every digit shown must sit in the same
+ * place, and at least 4 must be shown. A mask of another width is not judged
+ * here at all (it goes to an admin): "these digits appear somewhere in the
+ * number" does not identify a payee.
  */
 export function receiverMatches(masked: string, configured: string): boolean {
   const m = String(masked || '').toLowerCase().replace(/[^0-9x]/g, '');
   const c = String(configured || '').replace(/\D/g, '');
   const shown = m.replace(/x/g, '');
-  if (!m || !c || shown.length < 4) return false;
-  if (m.length === c.length) {
-    for (let i = 0; i < m.length; i++) if (m[i] !== 'x' && m[i] !== c[i]) return false;
-    return true;
-  }
-  // Different masking width: each run of shown digits must appear in the
-  // configured number, in the same order.
-  let from = 0;
-  for (const run of m.split(/x+/).filter(Boolean)) {
-    const at = c.indexOf(run, from);
-    if (at < 0) return false;
-    from = at + run.length;
-  }
+  if (!m || !c || shown.length < 4 || m.length !== c.length) return false;
+  for (let i = 0; i < m.length; i++) if (m[i] !== 'x' && m[i] !== c[i]) return false;
   return true;
+}
+
+/**
+ * Banks we can check a receiver for: Slip2Go's accountType code for its
+ * checkReceiver condition, and the bank id slips carry (receiver.bank.id).
+ * A deposit account at a bank not listed here is never auto-credited.
+ */
+const RECEIVER_BANKS: Array<{ match: RegExp; accountType: string; bankId: string }> = [
+  { match: /กสิกร|kbank|kasikorn/i, accountType: '01004', bankId: '004' },
+  { match: /กรุงไทย|ktb|krungthai/i, accountType: '01006', bankId: '006' },
+  { match: /ไทยพาณิชย์|scb|siam commercial/i, accountType: '01014', bankId: '014' },
+  { match: /กรุงเทพ|bbl|bangkok bank/i, accountType: '01002', bankId: '002' },
+];
+export function receiverBankOf(bankName: string): { accountType: string; bankId: string } | null {
+  const hit = RECEIVER_BANKS.find((b) => b.match.test(String(bankName || '')));
+  return hit ? { accountType: hit.accountType, bankId: hit.bankId } : null;
+}
+
+/** Our deposit accounts that can be checked: digits, bank code and bank id. */
+async function checkableAccounts(env: Env): Promise<Array<{ accountNumber: string; accountType: string; bankId: string }>> {
+  const bank = await getBankSettings(env).catch(() => null);
+  if (!bank || !bank.configured) return [];
+  return (bank.accounts || [])
+    .filter(Boolean)
+    .map((a: any) => ({ a, b: receiverBankOf(a.bankName) }))
+    .filter(({ a, b }) => b && String(a.accountNumber || '').replace(/\D/g, '').length >= 6)
+    .map(({ a, b }) => ({ accountNumber: String(a.accountNumber).replace(/\D/g, ''), accountType: b!.accountType, bankId: b!.bankId }));
 }
 
 /** Slip2Go answers 200000 "Slip found." or 200200 "Slip is valid." for a real transfer. */
@@ -229,6 +247,14 @@ export async function scanSlipImage(
 
   const endpoint = env.SLIP_API_URL || SLIP_API_URL;
   const dataUri = `data:${image.mimeType};base64,${image.base64}`;
+  // Ask Slip2Go itself to confirm the money went to one of our accounts. It
+  // answers 200200 "Slip is valid" only when a listed receiver matched, and
+  // 200401 when none did. Without a checkable account nothing is sent and
+  // the slip cannot be auto-credited (guard 5 below).
+  const ours = await checkableAccounts(env);
+  const checkCondition = ours.length > 0
+    ? { checkReceiver: ours.map((a) => ({ accountType: a.accountType, accountNumber: a.accountNumber })) }
+    : undefined;
 
   let response: Response;
   try {
@@ -238,7 +264,7 @@ export async function scanSlipImage(
         Authorization: `Bearer ${env.SLIP_API_KEY}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ payload: { imageBase64: dataUri } }),
+      body: JSON.stringify({ payload: { imageBase64: dataUri, ...(checkCondition ? { checkCondition } : {}) } }),
     });
   } catch (err: any) {
     return {
@@ -299,7 +325,22 @@ export async function scanSlipImage(
   // Only the provider's own success codes count. Slip2Go also returns a data
   // object (with a referenceId) for "Slip not found" and "Slip is fraud", so
   // the presence of data proves nothing on its own.
-  const isSuccess = SLIP_OK_CODES.has(String(payload?.code ?? '')) && Boolean(data);
+  const code = String(payload?.code ?? '');
+  const isSuccess = SLIP_OK_CODES.has(code) && Boolean(data);
+
+  // The provider says the receiver is not one of ours. A real transfer, but
+  // to someone else: held for an admin, never retried.
+  if (code === '200401') {
+    const ref = String(data?.transRef || '').trim();
+    const rc = extractReceiver(data);
+    return {
+      ok: false,
+      escalate: true,
+      ...(ref ? { refCode: ref } : {}),
+      message: 'บัญชีปลายทางในสลิปไม่ตรงกับบัญชีรับฝาก\nส่งให้แอดมินตรวจแล้ว',
+      detail: `Slip ${ref || '(no ref)'}: provider says the receiver does not match (${rc.account || 'no account'} bank ${rc.bankId || '?'} ${rc.name})`,
+    };
+  }
 
   if (!isSuccess) {
     const apiMessage = String(payload?.message || payload?.error?.message || '').trim();
@@ -377,31 +418,39 @@ export async function scanSlipImage(
     };
   }
 
-  // GUARD 5 — the money must have gone to one of OUR deposit accounts. The
-  // provider confirms a transfer happened, not where it went: a genuine slip
-  // paid to anyone else used to be credited.
+  // GUARD 5 — the money must have gone to one of OUR deposit accounts, as
+  // confirmed by BOTH the provider (200200 for our checkReceiver condition)
+  // and the slip itself (same bank, masked number of the same width with the
+  // shown digits in the same places). Anything less goes to an admin, who
+  // checks it against the incoming entries on the bank statement.
   const receiver = extractReceiver(data);
-  const bank = await getBankSettings(env).catch(() => null);
-  const ours = bank && bank.configured
-    ? (bank.accounts || []).filter(Boolean).map((a: any) => String(a.accountNumber || ''))
-    : [];
-  const shownAs = receiver.account || '(ไม่มีเลขบัญชี)';
+  const shownAs = `${receiver.account || '(no account number)'} bank ${receiver.bankId || '?'} ${receiver.name}`.trim();
   if (ours.length === 0) {
     return {
       ok: false,
       escalate: true,
       refCode,
       message: 'ได้รับสลิปแล้ว\nแอดมินจะตรวจและเติมเครดิตให้',
-      detail: `Slip ${refCode}: no deposit account is configured, receiver ${shownAs} ${receiver.name} not checked`,
+      detail: `Slip ${refCode}: no deposit account at a supported bank is configured, receiver ${shownAs} not checked`,
     };
   }
-  if (!ours.some((acc) => receiverMatches(receiver.account, acc))) {
+  if (code !== '200200') {
+    return {
+      ok: false,
+      escalate: true,
+      refCode,
+      message: 'ระบบยืนยันบัญชีปลายทางไม่ได้\nส่งให้แอดมินตรวจแล้ว',
+      detail: `Slip ${refCode}: provider answered ${code} without confirming the receiver condition (${shownAs})`,
+    };
+  }
+  const localMatch = ours.some((a) => a.bankId === receiver.bankId && receiverMatches(receiver.account, a.accountNumber));
+  if (!localMatch) {
     return {
       ok: false,
       escalate: true,
       refCode,
       message: 'บัญชีปลายทางในสลิปไม่ตรงกับบัญชีรับฝาก\nส่งให้แอดมินตรวจแล้ว',
-      detail: `Slip ${refCode}: receiver ${shownAs} ${receiver.name} does not match a deposit account`,
+      detail: `Slip ${refCode}: receiver ${shownAs} does not match a deposit account`,
     };
   }
 

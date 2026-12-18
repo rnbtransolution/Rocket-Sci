@@ -145,10 +145,11 @@ row = await payRow(P2);
 check('confirmed payout is reserved once, points held', second.body?.success === true && second.body?.payout?.status === 'reserved' && row?.balance === 1500, JSON.stringify(second.body).slice(0, 160));
 check('  reservation keeps the account it was approved for',
   second.body?.payout?.destination?.accountNumber?.replace(/\D/g, '') === '2222222222', JSON.stringify(second.body?.payout?.destination));
-const done = await call('adminCompletePayout', [second.body?.payout?.id, 'BANKREF1']);
+await call('adminStartPayout', [second.body?.payout?.id, 'devBank1']);
+const done = await call('adminCompletePayout', [second.body?.payout?.id, 'devBank1', 'BANKREF1']);
 row = await payRow(P2);
 check('  completing it changes no balance', done.body?.success === true && row?.balance === 1500, JSON.stringify(done.body).slice(0, 160));
-const again = await call('adminCompletePayout', [second.body?.payout?.id, 'BANKREF1']);
+const again = await call('adminCompletePayout', [second.body?.payout?.id, 'devBank1', 'BANKREF1']);
 check('  a second complete is refused', again.body?.success === false, JSON.stringify(again.body).slice(0, 160));
 
 await call('adminSetPlayerBank', [P2.shortId, 'ไทยพาณิชย์', '222-2-22222-2', 'คนอื่น']);

@@ -51,6 +51,7 @@ await build({
  */
 const slips = new Map(); // messageId -> { mode: 'pending'|'bblPending'|'ok', ref, amount, dateTime }
 const slipCalls = new Map();
+let lastCondition = null;
 const pushes = []; // pushes and replies
 const mf = new Miniflare({
   modules: true, scriptPath: bundlePath, modulesRoot: outDir,
@@ -78,9 +79,18 @@ const mf = new Miniflare({
       if (s.mode === 'bblPending') {
         return Response.json({ message: 'Bangkok Bank transaction is pending, please try again later' }, { status: 400 });
       }
-      return Response.json({ code: '200000', message: 'Slip found', data: {
+      // Like Slip2Go: with a checkReceiver condition it answers 200200 when a
+      // listed account (bank code + full number) is the real receiver, 200401
+      // when none is; without one, 200000.
+      const realReceiver = s.receiverFull || '1793001075';
+      const realType = s.receiverType || '01004';
+      const cond = body.payload.checkCondition?.checkReceiver;
+      lastCondition = cond || null;
+      const code = s.forceCode || (!cond ? '200000'
+        : cond.some((c) => c.accountType === realType && String(c.accountNumber).replace(/\D/g, '') === realReceiver) ? '200200' : '200401');
+      return Response.json({ code, message: 'slip', data: {
         transRef: s.ref, amount: s.amount, dateTime: s.noTime ? undefined : (s.dateTime || new Date().toISOString()),
-        receiver: { account: { name: 'บจก. ทดสอบ', bank: { account: s.receiver || 'xxx-x-x0107-x' } }, bank: { id: '004' } },
+        receiver: { account: { name: 'บจก. ทดสอบ', bank: { account: s.receiver || 'xxx-x-x0107-x' } }, bank: { id: s.receiverBankId || '004' } },
         sender: { bank: { abbr: 'BBL' }, account: { name: 'Test Payer', bank: { account: '000-0-xxx000' } } },
       } });
     }
@@ -233,17 +243,45 @@ try {
   console.log('\n9. Slip paid to another account is held, not credited');
   const m7 = '641930000000000007';
   const U7 = 'U0123456789abcdef0123456789abcde7';
-  slips.set(m7, { mode: 'ok', ref: '2026112400070000000000007', amount: 900, receiver: 'xxx-x-x9999-x' });
+  slips.set(m7, { mode: 'ok', ref: '2026112400070000000000007', amount: 900, receiver: 'xxx-x-x9999-x', receiverFull: '1110009999' });
   await sendSlip(U7, m7);
   const t7 = await txOf(m7);
+  check('the scan asked Slip2Go to check our account (KBank 01004, digits only)',
+    Array.isArray(lastCondition) && lastCondition.some((c) => c.accountType === '01004' && c.accountNumber === '1793001075'), JSON.stringify(lastCondition));
   check('not credited', (await balanceOf(U7)) === 0, `balance=${await balanceOf(U7)}`);
   check('held for the admin with the receiver shown, no retry',
-    t7?.status === 'escalated' && /does not match a deposit account/.test(t7.reviewReason || '') && !t7.slipRetry, JSON.stringify(t7));
+    t7?.status === 'escalated' && /receiver does not match/.test(t7.reviewReason || '') && !t7.slipRetry, JSON.stringify(t7));
   check('  bank reference kept on the entry', t7?.slipRef === '2026112400070000000000007', t7?.slipRef);
   const m7b = '641930000000000077';
   slips.set(m7b, { mode: 'ok', ref: '2026112400070000000000077', amount: 300, receiver: 'xxx-x-x0107-x' });
   await sendSlip(U7, m7b);
   check('a slip to our account still credits', (await balanceOf(U7)) === 300, `balance=${await balanceOf(U7)}`);
+
+  // Provider confirms, but the slip shows another bank: held.
+  const m7c = '641930000000000078';
+  slips.set(m7c, { mode: 'ok', ref: '2026112400070000000000078', amount: 200, receiverBankId: '014' });
+  await sendSlip(U7, m7c);
+  check('provider OK but slip shows another bank → held', (await balanceOf(U7)) === 300 && /does not match a deposit account/.test((await txOf(m7c))?.reviewReason || ''), (await txOf(m7c))?.reviewReason);
+  // Provider answers plain 200000 (condition not evaluated): held.
+  const m7d = '641930000000000079';
+  slips.set(m7d, { mode: 'ok', ref: '2026112400070000000000079', amount: 200, forceCode: '200000' });
+  await sendSlip(U7, m7d);
+  check('200000 without the condition result → held', (await balanceOf(U7)) === 300 && /without confirming the receiver/.test((await txOf(m7d))?.reviewReason || ''), (await txOf(m7d))?.reviewReason);
+  // A mask of another width is not guessed at.
+  const m7e = '641930000000000080';
+  slips.set(m7e, { mode: 'ok', ref: '2026112400070000000000080', amount: 200, receiver: 'xxxx1075' });
+  await sendSlip(U7, m7e);
+  check('mask of a different width → held', (await balanceOf(U7)) === 300, `balance=${await balanceOf(U7)}`);
+
+  // Same transfer, reference typed in another case/with dashes, cannot be credited twice.
+  const m7f = '641930000000000081';
+  const U9 = 'U0123456789abcdef0123456789abcde9';
+  slips.set(m7f, { mode: 'pending' });
+  await sendSlip(U9, m7f);
+  const t7f = await txOf(m7f);
+  const nearDup = await rpc('adminApproveTransaction', [t7f.id, 300, '2026112400070000000000077'.toLowerCase().replace(/(\d{4})/, '$1-')]);
+  check('typed reference that differs only by case/dash from a credited slip is refused',
+    nearDup?.success === false && (await balanceOf(U9)) === 0, JSON.stringify(nearDup));
 
   // ── 10: no transfer time ──
   console.log('\n10. Slip without a transfer time is held');
@@ -259,6 +297,33 @@ try {
   slips.set(m9, { mode: 'ok', ref: '2026112400090000000000009', amount: 100, dateTime: new Date(Date.now() + 3 * 3600_000).toISOString() });
   await sendSlip(U8, m9);
   check('slip dated 3 h ahead is held', (await balanceOf(U8)) === 0 && /in the future/.test((await txOf(m9))?.reviewReason || ''));
+
+  // ── 12: one-time backfills for data from before the change ──
+  console.log('\n12. Backfill: aliases for old slip claims, permanent records for old entries');
+  {
+    const ns = await mf.getDurableObjectNamespace('ROCKET_STATE');
+    const stub = ns.get(ns.idFromName('rocket-global-state'));
+    const list = JSON.parse((await stub.multi(['TRANSACTIONS_LIST']))[0] || '[]');
+    await stub.writeMany([
+      ['CLAIM_SLIP:old-ref-777', JSON.stringify({ refCode: 'old-ref-777', amount: 100 })],
+      ['CLAIM_SLIP:OLDREF777', JSON.stringify({ refCode: 'OLDREF777', amount: 100 })],
+      ['CLAIM_SLIP:SOLO888ABC', JSON.stringify({ refCode: 'SOLO888ABC', amount: 50 })],
+      ['TRANSACTIONS_LIST', JSON.stringify([{ id: 'OLDTX0001', playerId: 'PLOLD', status: 'success', type: 'deposit', requestedAmount: 5, actualAmount: 5, createdAt: Date.now() }, ...list])],
+    ]);
+    const out = await stub.backfillLedgerIndexes(true);
+    const [solo, coll, rep, rec] = (await stub.multi(['CLAIM_SLIP_ALIAS:SOLO888ABC', 'CLAIM_SLIP_ALIAS:OLDREF777', 'SLIP_ALIAS_BACKFILL_REPORT', 'TXREC_OLDTX0001'])).map((v) => (v ? JSON.parse(v) : null));
+    check('old claim gets its alias', solo?.refCode === 'SOLO888ABC', JSON.stringify(solo));
+    check('two old spellings of one reference are quarantined under the alias', coll?.quarantined === true && coll.refs.length === 2, JSON.stringify(coll));
+    check('  the collision is in the report', (rep?.collisions || []).some((c) => c.alias === 'OLDREF777'), JSON.stringify(rep));
+    check('old list entry gets a permanent record', rec?.id === 'OLDTX0001' && out.txrec >= 1, JSON.stringify(out));
+    const m10 = '641930000000000010';
+    const U10 = 'U0123456789abcdef0123456789abcd10';
+    slips.set(m10, { mode: 'pending' });
+    await sendSlip(U10, m10);
+    const t10 = await txOf(m10);
+    const viaOld = await rpc('adminApproveTransaction', [t10.id, 100, 'SOLO-888-abc']);
+    check('a typed variant of an old (pre-change) credited reference is refused', viaOld?.success === false && (await balanceOf(U10)) === 0, JSON.stringify(viaOld));
+  }
 } catch (err) {
   fail++;
   console.error('harness error:', err);

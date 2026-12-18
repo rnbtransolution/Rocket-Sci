@@ -1,7 +1,7 @@
 import { financeTotals, printFinanceReport } from './financePdf.js';
 
 export function FinanceReport({ report, isWithdrawal }) {
-  const { rows, period, setPeriod, from, to, setCustom, fees, partial, invalid, history, days } = report;
+  const { rows, period, setPeriod, from, to, setCustom, fees, partial, invalid, history, days, complete } = report;
   const { deposits, payouts } = financeTotals(rows, isWithdrawal);
   const exportPdf = () => printFinanceReport({ rows, from, to, fees, days, partial, historyOk: Boolean(history), isWithdrawal });
   const feeText = history === null ? 'กำลังโหลด…' : history === false ? 'โหลดไม่สำเร็จ' : fees.toLocaleString('th-TH') + ' pt';
@@ -29,6 +29,6 @@ export function FinanceReport({ report, isWithdrawal }) {
             <strong className="block mt-1 text-xl tabular-nums">{value}</strong>
           </div>)}
       </div>}
-    <p>ยอดรวมตามช่วงวันที่ ก่อนกรองตาราง · ธุรกรรมที่สิ้นสุดล่าสุด 500 รายการ · ค่าธรรมเนียมตามวันตัดสินที่ระบบเก็บไว้ ข้อมูลก่อนอัปเดตอาจไม่ครบ {partial && ' (พบวันที่ถึงขีดจำกัด 1,000 คู่)'}</p>
+    <p>ยอดรวมตามช่วงวันที่ ก่อนกรองตาราง · {complete ? 'ธุรกรรมจากบันทึกถาวร ครบตั้งแต่วันที่เปิดใช้ (นับรายการจ่ายตามวันที่ยืนยันโอน)' : 'กำลังโหลดบันทึกถาวร ตอนนี้แสดงเฉพาะ 500 รายการล่าสุด'} · ค่าธรรมเนียมตามวันตัดสินที่ระบบเก็บไว้ ข้อมูลก่อนอัปเดตอาจไม่ครบ {partial && ' (พบวันที่ถึงขีดจำกัด 1,000 คู่)'}</p>
   </section>;
 }

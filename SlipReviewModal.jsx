@@ -189,7 +189,7 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
                     placeholder="เช่น 015073144041ATF00999"
                     className="w-full min-h-[38px] px-3 rounded-lg border border-[#C3C9D1] font-mono text-[14px]"
                   />
-                  <p className="text-[12px] text-[#5B636E]">ใช้กันเติมซ้ำ สลิปเดียวกันอนุมัติได้ครั้งเดียว</p>
+                  <p className="text-[12px] text-[#5B636E]">พิมพ์ให้ตรงกับสลิป และตรวจว่ามีรายการเงินเข้าในบัญชีธนาคารจริงก่อนอนุมัติ สลิปเดียวกันอนุมัติได้ครั้งเดียว</p>
                 </div>
               )}
 
@@ -229,7 +229,7 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
               <button
                 type="button"
                 disabled={!!busy || !amountOk}
-                onClick={() => onApprove(tx.id, isWithdrawal || verified ? undefined : typed, needsRef ? cleanRef : undefined)}
+                onClick={() => onApprove(tx.id, isWithdrawal || verified ? undefined : typed, needsRef ? bankRef.trim() : undefined)}
                 className="px-5 py-2 bg-[#1B6E43] hover:bg-[#155a36] text-white rounded-lg text-xs font-semibold disabled:opacity-40"
               >
                 {duplicate ? 'อนุมัติไม่ได้ (สลิปซ้ำ)' : !refOk ? 'กรอกเลขอ้างอิงก่อนอนุมัติ' : amountOk ? `อนุมัติ ${fmt(approveAmount)} THB` : 'กรอกยอดก่อนอนุมัติ'}

@@ -105,6 +105,8 @@ const mf = new Miniflare({
 const kvO = await mf.getKVNamespace('KV_ORDERS');
 const kvC = await mf.getKVNamespace('KV_CACHE');
 const call = async (functionName, args) => {
+  // The console sends the balance it showed; absolute edits need it now.
+  if (functionName === 'adminSetPlayerBalance' && args.length < 4) { const __d = (await call('getDashboardData', [])).data; const __pl = (__d?.players || []).find((p) => p && [p.id, p.shortId, p.lineUserId].includes(args[0])); args = [...args.slice(0, 3), Number(__pl?.balance) || 0]; }
   const r = await mf.dispatchFetch('http://localhost/api/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },
@@ -221,22 +223,89 @@ const dup = await rpc('adminReservePayout', [pp.shortId, 1000, 'req_abc123', tru
 check('same request id does not deduct twice', dup?.success === true && dup?.duplicate === true && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(dup));
 const tooMuch = await rpc('adminReservePayout', [pp.shortId, 10_000_000, 'req_big999', true]);
 check('payout above the balance is refused', tooMuch?.success === false, JSON.stringify(tooMuch));
-const frac = await rpc('adminReservePayout', [pp.shortId, 10.5, 'req_frac99', true]);
-check('fractional payout is refused, not rounded', frac?.success === false, JSON.stringify(frac));
-const sheet0 = await rpc('adminListPayouts', []);
-check('reserved payout is listed as reserved, not paid', (sheet0?.reserved || []).some((t) => t.id === pay?.payout?.id) && !(sheet0?.paidToday || []).some((t) => t.id === pay?.payout?.id), JSON.stringify(sheet0?.reserved));
+const frac = await rpc('adminReservePayout', [pp.shortId, 10.555, 'req_frac99', true]);
+check('payout with more than 2 decimals is refused, not rounded', frac?.success === false && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(frac));
+const conflict = await rpc('adminReservePayout', [pp.shortId, 999, 'req_abc123', true]);
+check('reusing a request id for another amount is refused', conflict?.success === false && conflict?.conflict === true && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(conflict));
+
+const A = 'devAAAA1', B = 'devBBBB2';
+const sheetA = await rpc('adminListPayouts', [A]);
+const rowA = (sheetA?.reserved || []).find((t) => t.id === pay?.payout?.id);
+check('reserved payout is listed as reserved, not paid', rowA?.status === 'reserved' && !(sheetA?.paidToday || []).some((t) => t.id === pay?.payout?.id), JSON.stringify(sheetA?.reserved));
+check('  account is masked until someone takes it', rowA && !/56789/.test(rowA.destination?.accountNumber || ''), JSON.stringify(rowA?.destination));
 const viaReject = await rpc('adminRejectTransaction', [pay?.payout?.id, 'x']);
 check('generic reject cannot close a reservation', viaReject?.success === false && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(viaReject));
-const fin = await rpc('adminCompletePayout', [pay?.payout?.id, 'KB123456']);
-check('completing the transfer keeps the balance', fin?.success === true && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(fin));
+const early = await rpc('adminCompletePayout', [pay?.payout?.id, A, 'KB123456']);
+check('cannot confirm a transfer nobody started', early?.success === false, JSON.stringify(early));
+
+const [startA, startB] = await Promise.all([
+  rpc('adminStartPayout', [pay?.payout?.id, A]),
+  rpc('adminStartPayout', [pay?.payout?.id, B]),
+]);
+check('two consoles start the same payout at once: exactly one gets it',
+  [startA, startB].filter((r) => r?.success === true).length === 1, JSON.stringify([startA?.success, startB?.success]));
+const winner = startA?.success ? A : B, loser = startA?.success ? B : A;
+const win = startA?.success ? startA : startB;
+check('  only the winner is given the full account', /56789/.test(win?.destination?.accountNumber || '') && !(startA?.success && startB?.success), JSON.stringify(win?.destination));
+const sheetL = await rpc('adminListPayouts', [loser]);
+const rowL = (sheetL?.reserved || []).find((t) => t.id === pay?.payout?.id);
+check('  the other console sees "sending" with the account masked', rowL?.status === 'sending' && !rowL.mine && !/56789/.test(rowL.destination?.accountNumber || ''), JSON.stringify(rowL));
+const cancelWhileSending = await rpc('adminCancelPayout', [pay?.payout?.id, loser, 'x']);
+check('a payout being sent cannot be cancelled', cancelWhileSending?.success === false && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(cancelWhileSending));
+const otherDone = await rpc('adminCompletePayout', [pay?.payout?.id, loser, 'KB123456']);
+check('the other console cannot confirm it', otherDone?.success === false, JSON.stringify(otherDone));
+const noRef = await rpc('adminCompletePayout', [pay?.payout?.id, winner, '']);
+check('confirming needs the bank transfer reference', noRef?.success === false, JSON.stringify(noRef));
+const fin = await rpc('adminCompletePayout', [pay?.payout?.id, winner, 'KB-123456']);
+check('the sender confirms with the reference; balance unchanged', fin?.success === true && fin?.payout?.receiptRef === 'KB-123456' && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(fin));
+const again = await rpc('adminCompletePayout', [pay?.payout?.id, winner, 'KB-123456']);
+check('  confirming twice is refused', again?.success === false, JSON.stringify(again));
+const retryDone = await rpc('adminReservePayout', [pp.shortId, 1000, 'req_abc123', true]);
+check('a late retry of the reservation returns the finished payout, nothing new',
+  retryDone?.success === true && retryDone?.duplicate === true && retryDone?.payout?.status === 'success' && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(retryDone?.payout?.status));
+
 const res2 = await rpc('adminReservePayout', [pp.shortId, 200, 'req_cancel1', true]);
-const can = await rpc('adminCancelPayout', [res2?.payout?.id, 'ยังไม่โอน']);
+await rpc('adminStartPayout', [res2?.payout?.id, A]);
+const reuse = await rpc('adminCompletePayout', [res2?.payout?.id, A, 'kb123456']);
+check('a bank reference already used (any case/dashes) is refused', reuse?.success === false, JSON.stringify(reuse));
+const rel = await rpc('adminReleasePayout', [res2?.payout?.id, A]);
+check('the sender can hand it back ("not sent")', rel?.success === true, JSON.stringify(rel));
+const can = await rpc('adminCancelPayout', [res2?.payout?.id, A, 'ยังไม่โอน']);
 check('cancelling a reservation returns the points once', can?.success === true && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(can));
-const can2 = await rpc('adminCancelPayout', [res2?.payout?.id, 'ยังไม่โอน']);
+const can2 = await rpc('adminCancelPayout', [res2?.payout?.id, A, 'ยังไม่โอน']);
 check('  a second cancel is refused', can2?.success === false && (await balances()).get(pp.shortId) === bal1 - 1000, JSON.stringify(can2));
-const sheet = await rpc('adminListPayouts', []);
+
+const quarter = await rpc('adminReservePayout', [pp.shortId, 0.25, 'req_quarter1', true]);
+check('a satang amount can be paid out (clears a balance below one baht)', quarter?.success === true, JSON.stringify(quarter));
+
+// A reservation finished in place behind 500 newer entries must not vanish.
+{
+  const res3 = await rpc('adminReservePayout', [pp.shortId, 100, 'req_roll500', true]);
+  const ns = await mf.getDurableObjectNamespace('ROCKET_STATE');
+  const stub = ns.get(ns.idFromName('rocket-global-state'));
+  const list = JSON.parse((await stub.multi(['TRANSACTIONS_LIST']))[0] || '[]');
+  const filler = Array.from({ length: 520 }, (_, n) => ({ id: `FILL${n}`, playerId: 'PLX', status: 'success', type: 'deposit', requestedAmount: 1, actualAmount: 1, createdAt: Date.now() }));
+  await stub.writeMany([['TRANSACTIONS_LIST', JSON.stringify([...filler, ...list])]]);
+  await rpc('adminStartPayout', [res3?.payout?.id, A]);
+  const done3 = await rpc('adminCompletePayout', [res3?.payout?.id, A, 'KB-ROLL-500']);
+  const dash3 = await rpc('getDashboardData', []);
+  check('a payout completed behind 500 newer entries stays in the list', done3?.success === true && (dash3?.transactions || []).some((t) => t.id === res3?.payout?.id), JSON.stringify(done3));
+  const sheet3 = await rpc('adminListPayouts', [A]);
+  check('  and in "paid today" (from the permanent records)', (sheet3?.paidToday || []).some((t) => t.id === res3?.payout?.id), JSON.stringify((sheet3?.paidToday || []).map((t) => t.id)));
+  const rec = JSON.parse((await stub.multi([`TXREC_${res3?.payout?.id}`]))[0] || 'null');
+  check('  its permanent record holds the receipt', rec?.status === 'success' && rec?.receiptRef === 'KB-ROLL-500', JSON.stringify(rec));
+  const day = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+  const range = await rpc('adminTransactionsForRange', [day, day]);
+  check('  and the finance range read finds it', range?.success === true && (range.transactions || []).some((t) => t.id === res3?.payout?.id), JSON.stringify(range?.error));
+  check('  balance edits and corrections are in the permanent records too',
+    (range.transactions || []).some((t) => t.slipRef === 'ADMIN_ADJUST') && (range.transactions || []).some((t) => t.slipRef === 'RESULT_CORRECTION'));
+}
+
+const sheet = await rpc('adminListPayouts', [A]);
 check('payout sheet lists today\'s payout', (sheet?.paidToday || []).some((t) => t.playerId === pp.shortId && t.amount === 1000), JSON.stringify(sheet?.paidToday));
 check('payout sheet lists players with points', (sheet?.players || []).some((r) => r.playerId === pp.shortId), JSON.stringify(sheet?.players));
+const noSeen = await rpc('adminSetPlayerBalance', [pp.shortId, 1, '', undefined]);
+check('a balance edit without the balance it was made from is refused', noSeen?.success === false, JSON.stringify(noSeen));
 
 // ── LINE: no withdrawal, bank account capture ──
 const dm = async (text) => rpc('adminSimulatePrivateUserMessage', [text, p1.lineUserId]);

@@ -1,7 +1,7 @@
 // Printable finance report for the selected period. Opens the browser print
 // dialog on a hidden page; "Save as PDF" there gives the file. The document
 // title becomes the suggested file name.
-import { txStamp } from './useFinanceReport.js';
+import { txStamp, txTime } from './useFinanceReport.js';
 
 const SKIP = ['ADMIN_ADJUST', 'RESULT_CORRECTION'];
 const money = n => (Number(n) || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -28,7 +28,7 @@ const STATUS = { success: 'อนุมัติแล้ว', escalated: 'ร�
 export function financeReportHtml({ rows, from, to, fees, days, partial, historyOk, isWithdrawal, now = Date.now() }) {
   const { deposits, payouts, depositCount, payoutCount } = financeTotals(rows, isWithdrawal);
   const range = !from && !to ? 'ทั้งหมด' : from === to ? dayLabel(from) : `${dayLabel(from)} – ${dayLabel(to)}`;
-  const sorted = [...rows].sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+  const sorted = [...rows].sort((a, b) => txTime(a) - txTime(b));
   const feeDays = [...days].sort(([a], [b]) => a.localeCompare(b)).filter(([, d]) => d.fees);
   const txRows = sorted.map(t => {
     const out = isWithdrawal(t);

@@ -231,6 +231,21 @@ export class StateStore {
   }
 
   /**
+   * Reads for money decisions: the Durable Object or an error. Never the KV
+   * mirror, which can be stale or missing and would look like "no record".
+   */
+  async multiStrict(keys: string[]): Promise<Array<string | null>> {
+    const stub = this.stub();
+    if (!stub) throw new Error('ledger unavailable');
+    if (keys.length === 0) return [];
+    return stub.multi(keys);
+  }
+
+  async getStrict(key: string): Promise<string | null> {
+    return (await this.multiStrict([key]))[0] ?? null;
+  }
+
+  /**
    * Batched read. One RPC for the whole key set instead of N round-trips —
    * used by the dashboard hot path where every millisecond counts.
    * Falls back to per-key reads if the DO cannot serve the batch.
@@ -527,7 +542,9 @@ export class StateStore {
     for (const [key, value] of writes || []) {
       if (key.startsWith('ORDER_')) {
         orderPuts.push(this.env.KV_ORDERS.put(key, value).catch(() => {}));
-      } else if (!isEphemeral(key)) {
+      } else if (!isEphemeral(key) && !key.startsWith('TXREC_') && !key.startsWith('TXDAY_')) {
+        // The permanent ledger records stay in the Durable Object only: one
+        // KV write per entry would spend the KV write quota for no reader.
         this.env.KV_CACHE.put(key, value).catch(() => {});
       }
     }
