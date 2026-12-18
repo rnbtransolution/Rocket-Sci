@@ -2964,7 +2964,7 @@ if (
           round.updatedAt = Date.now();
           await state(env).put('ACTIVE_ROUND', JSON.stringify(round));
 
-          const voidFlex = generateVoidRoundFlex();
+          const voidFlex = generateVoidRoundFlex(round.name || 'บั้งไฟสด');
 
           const voidOutcome = await voidAllRoundOrders(env, ctx);
 
