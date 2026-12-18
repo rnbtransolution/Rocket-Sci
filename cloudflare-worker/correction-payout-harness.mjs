@@ -105,6 +105,11 @@ const mf = new Miniflare({
 const kvO = await mf.getKVNamespace('KV_ORDERS');
 const kvC = await mf.getKVNamespace('KV_CACHE');
 const call = async (functionName, args) => {
+  // As the console: a reservation carries the account version the list showed.
+  if (functionName === 'adminReservePayout' && args.length < 5) {
+    const l = (await call('adminListPayouts', ['devListdevListdevList'])).data;
+    args = [args[0], args[1], args[2], args[3] === true, (l?.players || []).find((r) => r.playerId === args[0])?.destRev || 'none'];
+  }
   // The console sends the balance it showed; absolute edits need it now.
   if (functionName === 'adminSetPlayerBalance' && args.length < 4) { const __d = (await call('getDashboardData', [])).data; const __pl = (__d?.players || []).find((p) => p && [p.id, p.shortId, p.lineUserId].includes(args[0])); args = [...args.slice(0, 3), Number(__pl?.balance) || 0]; }
   const r = await mf.dispatchFetch('http://localhost/api/run', {
@@ -344,11 +349,77 @@ check('a satang amount can be paid out (clears a balance below one baht)', quart
   const day = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
   const range = await rpc('adminTransactionsForRange', [day, day]);
   check('finance range rows mask it too', !(range?.transactions || []).some((t) => t.slipRef === 'ADMIN_PAYOUT' && /56789/.test(JSON.stringify(t))));
-  check('range says whether it is complete', range?.complete === true && range?.missing === 0 && /^\d{4}-\d{2}-\d{2}$/.test(range?.coverageFrom || ''), JSON.stringify({ c: range?.complete, m: range?.missing, f: range?.coverageFrom }));
+  check('records began today, so today is a partial day, not complete', range?.complete === false && range?.missing === 0 && range?.coverageFrom === day, JSON.stringify({ c: range?.complete, m: range?.missing, f: range?.coverageFrom }));
+  {
+    const ns2 = await mf.getDurableObjectNamespace('ROCKET_STATE');
+    const stub2 = ns2.get(ns2.idFromName('rocket-global-state'));
+    const realSince = (await stub2.multi(['LEDGER_RECORDS_SINCE']))[0];
+    await stub2.writeMany([['LEDGER_RECORDS_SINCE', String(Date.parse(`${day}T00:00:00+07:00`) - 1000)]]);
+    const whole = await rpc('adminTransactionsForRange', [day, day]);
+    check('  with records since before midnight the day is complete', whole?.complete === true, JSON.stringify({ c: whole?.complete, m: whole?.missing }));
+    await stub2.writeMany([['LEDGER_RECORDS_SINCE', realSince]]);
+  }
   const st = await rpc('adminStartPayout', [r?.payout?.id, A]);
   check('the started transfer gets the full account', /56789/.test(st?.destination?.accountNumber || ''), JSON.stringify(st?.destination));
   await rpc('adminReleasePayout', [r?.payout?.id, A, st?.attemptId]);
   await rpc('adminCancelPayout', [r?.payout?.id, A, 'test']);
+}
+
+// ── R6-3: the reservation is for the account staff confirmed ──
+{
+  const DEVL = 'devListdevListdevList';
+  const seen = ((await rpc('adminListPayouts', [DEVL]))?.players || []).find((r) => r.playerId === pp.shortId);
+  const bal0 = (await balances()).get(pp.shortId);
+  // Two edits after the dialog was opened.
+  await rpc('adminSetPlayerBank', [pp.shortId, 'กรุงไทย', '999-9-99999-9', 'Someone']);
+  await rpc('adminSetPlayerBank', [pp.shortId, 'กสิกรไทย', '888-8-88888-8', 'Someone Else']);
+  const stale = await call('adminReservePayout', [pp.shortId, 10, 'req_dest_01', true, seen?.destRev]);
+  const list2 = await rpc('adminListPayouts', [DEVL]);
+  check('a reservation for an account that changed since it was shown is refused, nothing held',
+    stale.data?.success === false && stale.data?.needsConfirm === 'destination_changed' && (await balances()).get(pp.shortId) === bal0
+      && !(list2?.reserved || []).some((t) => t.amount === 10), JSON.stringify(stale.data).slice(0, 200));
+  check('  and the answer shows the new account masked', stale.data?.destination?.accountNumber === 'xxx-8888', JSON.stringify(stale.data?.destination));
+  // The same check inside the ledger commit (account changes between read and commit).
+  const ns = await mf.getDurableObjectNamespace('ROCKET_STATE');
+  const stub = ns.get(ns.idFromName('rocket-global-state'));
+  const raced = JSON.parse(await stub.txn(JSON.stringify({
+    balances: [{ shortId: pp.shortId, delta: -10, requireSufficient: true, expectDestination: { bankName: 'กรุงไทย', accountNumber: '999-9-99999-9', accountName: 'Someone' } }],
+  })));
+  check('  the ledger refuses a hold whose account no longer matches', raced.ok === false && raced.reason === 'destination_changed' && (await balances()).get(pp.shortId) === bal0, JSON.stringify(raced.reason));
+  // Put the original account back for the remaining checks.
+  await rpc('adminSetPlayerBank', [pp.shortId, 'กสิกรไทย', '123-4-56789-0', 'P2']);
+}
+
+// ── R6-4: a finished entry keeps its identity ──
+{
+  const ns = await mf.getDurableObjectNamespace('ROCKET_STATE');
+  const stub = ns.get(ns.idFromName('rocket-global-state'));
+  const id = fin?.payout?.id;
+  const rec0 = JSON.parse((await stub.multi([`TXREC_${id}`]))[0]);
+  await stub.upsertTransaction(JSON.stringify({ ...rec0, _history: undefined, playerId: 'PLOTHER', createdAt: rec0.createdAt - 86400_000 * 3 }));
+  const rec1 = JSON.parse((await stub.multi([`TXREC_${id}`]))[0]);
+  check('an equal-amount upsert cannot move a finished entry to another player or date', rec1.playerId === rec0.playerId && rec1.createdAt === rec0.createdAt, JSON.stringify({ p: rec1.playerId, c: rec1.createdAt }));
+  const { _history: _h0, ...plain } = rec0; void _h0;
+  await stub.upsertTransaction(JSON.stringify(plain));
+  const rec2 = JSON.parse((await stub.multi([`TXREC_${id}`]))[0]);
+  check('  an identical retry writes nothing', rec2._rev === rec0._rev, `${rec0._rev} → ${rec2._rev}`);
+  await stub.upsertTransaction(JSON.stringify({ ...plain, reviewReason: 'note added later' }));
+  const rec3 = JSON.parse((await stub.multi([`TXREC_${id}`]))[0]);
+  check('  a metadata change (reason) is still allowed', rec3.reviewReason === 'note added later' && rec3.playerId === rec0.playerId && rec3.actualAmount === rec0.actualAmount);
+}
+
+// ── R6-5: storage is measured and warned about ──
+{
+  const ns = await mf.getDurableObjectNamespace('ROCKET_STATE');
+  const stub = ns.get(ns.idFromName('rocket-global-state'));
+  const st = JSON.parse(await stub.storageStats(1024));
+  check('storage stats report bytes and growing row counts', st.bytes > 0 && st.counts.slipClaims >= 0 && st.counts.records > 0 && st.pct >= 0, JSON.stringify(st));
+  const quiet = await rpc('getDashboardData', []);
+  check('  no warning far below the limit', !quiet?.storageWarning, quiet?.storageWarning);
+  await stub.storageStats(0.01); // a tiny limit: well over 70%
+  const loud = await rpc('getDashboardData', []);
+  check('  the console is warned from 70%', /พื้นที่ฐานข้อมูลใช้ไป/.test(loud?.storageWarning || ''), loud?.storageWarning);
+  await stub.storageStats(1024);
 }
 
 // ── R4-2: a permanent record is never created twice or reopened ──

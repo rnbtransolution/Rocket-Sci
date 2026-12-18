@@ -199,7 +199,7 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
     setLoading(true);
     try {
       const res = await runRef.current('adminListPayouts', [device]);
-      if (res?.success) setSheet({ players: res.players || [], paidToday: res.paidToday || [], reserved: res.reserved || [], day: res.day });
+      if (res?.success) setSheet({ players: res.players || [], paidToday: res.paidToday || [], paidTodayComplete: res.paidTodayComplete !== false, reserved: res.reserved || [], day: res.day });
       else if (res?.error) toastRef.current(res.error, 'danger');
     } catch (err) {
       toastRef.current(`โหลดรายการจ่ายเงินไม่สำเร็จ: ${err.message || err}`, 'danger');
@@ -389,7 +389,15 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
     setBusyId(p.playerId);
     let payout;
     try {
-      let res = await run('adminReservePayout', [p.playerId, amount, requestId, warn.length > 0]);
+      // p.destRev = the account version shown in this dialog; the server
+      // refuses if the player's account has changed since.
+      let res = await run('adminReservePayout', [p.playerId, amount, requestId, warn.length > 0, p.destRev]);
+      if (res && res.needsConfirm === 'destination_changed') {
+        // Nothing was held. Show the new account and ask from the start.
+        clearPayoutRequest(p.playerId);
+        addToast(`บัญชีรับเงินของ ${p.name} เปลี่ยนไประหว่างนี้${res.destination ? ` เป็น ${res.destination.bankName} ${res.destination.accountNumber}` : ''} ยังไม่ได้จองยอด ตรวจแล้วกดจองใหม่`, 'danger');
+        return;
+      }
       if (res && res.needsConfirm === 'recent_bank_change') {
         const again = await ask({
           title: `บัญชีของ ${p.name} เพิ่งเปลี่ยน`,
@@ -399,7 +407,12 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
           confirmLabel: 'จองยอด',
         });
         if (!again) { clearPayoutRequest(p.playerId); return; }
-        res = await run('adminReservePayout', [p.playerId, amount, requestId, true]);
+        res = await run('adminReservePayout', [p.playerId, amount, requestId, true, p.destRev]);
+        if (res && res.needsConfirm === 'destination_changed') {
+          clearPayoutRequest(p.playerId);
+          addToast(`บัญชีรับเงินของ ${p.name} เปลี่ยนอีกครั้ง ยังไม่ได้จองยอด ตรวจแล้วกดจองใหม่`, 'danger');
+          return;
+        }
       }
       // A clear answer from the server: the saved request id is done with.
       clearPayoutRequest(p.playerId);
@@ -443,6 +456,9 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
           <span className="text-[12px] text-[#5B636E]">โอนแล้ววันนี้</span>
           <span className="font-mono tabular-nums text-xl font-medium text-[#16191D]">{fmt(totalPaid)} บาท</span>
           <span className="text-[12px] text-[#5B636E]">{sheet.paidToday.length} รายการ</span>
+          {sheet.paidTodayComplete === false && (
+            <span className="text-[12px] text-[#B42318]">ยอดวันนี้อาจไม่ครบ (บันทึกเริ่มหลังเที่ยงคืน หรือหาบางรายการไม่พบ)</span>
+          )}
         </div>
         {sheet.reserved.length > 0 && (
           <div className="flex flex-col gap-0.5">

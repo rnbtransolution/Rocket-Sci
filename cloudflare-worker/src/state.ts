@@ -98,6 +98,8 @@ interface DOStub {
   dmMarkRead(userId: string): Promise<void>;
   writeMany(entries: Array<[string, string]>, expiresAt?: number): Promise<void>;
   saveProfile(profileJson: string, entryJson: string, limit?: number): Promise<string | null>;
+  periodClose(action: string, argJson?: string): Promise<string>;
+  storageStats(limitMb?: number): Promise<string>;
   txn(specJson: string): Promise<string>;
   putIfAbsent(key: string, value: string): Promise<string>;
   parkMatched(metaJson: string, force: boolean): Promise<string>;
@@ -239,6 +241,23 @@ export class StateStore {
     if (!stub) throw new Error('ledger unavailable');
     if (keys.length === 0) return [];
     return stub.multi(keys);
+  }
+
+  /** Measure the Durable Object's storage (see RocketStateDO.storageStats). */
+  async storageStats(limitMb: number): Promise<any> {
+    const stub = this.stub();
+    if (!stub) throw new Error('Durable Object unavailable');
+    return JSON.parse(await stub.storageStats(limitMb));
+  }
+
+  /**
+   * Factory Reset steps in the Durable Object (see RocketStateDO.periodClose).
+   * DO only: there is no KV fallback that could report a deletion it did not do.
+   */
+  async periodClose(action: 'begin' | 'wipe' | 'count' | 'end', arg: unknown = []): Promise<any> {
+    const stub = this.stub();
+    if (!stub) throw new Error('Durable Object unavailable');
+    return JSON.parse(await stub.periodClose(action, JSON.stringify(arg)));
   }
 
   async getStrict(key: string): Promise<string | null> {

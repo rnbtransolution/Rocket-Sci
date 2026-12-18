@@ -343,6 +343,7 @@ export default function App() {
   const [players, setPlayers] = useState(() => deduplicatePlayersList(initialCache?.players || INITIAL_PLAYERS));
   const [transactions, setTransactions] = useState(initialCache?.transactions || []);
   const [bets, setBets] = useState(initialCache?.bets || []);
+  const [storageWarning, setStorageWarning] = useState(null);
   useEffect(() => {
     setWipePrivateState(() => {
       setPlayers(INITIAL_PLAYERS);
@@ -610,6 +611,7 @@ export default function App() {
       if (Array.isArray(data.bets)) setBets(data.bets);
       if (Array.isArray(data.flights)) setFlights(data.flights);
       if (Array.isArray(data.inFlightRounds)) setInFlightRounds(data.inFlightRounds);
+      if (data.storageWarning !== undefined) setStorageWarning(data.storageWarning || null);
       if (data.roundStatus) setRoundStatus(data.roundStatus);
       if (data.activeGroupId !== undefined) setActiveGroupId(data.activeGroupId);
       setPendingGroups(data.pendingGroups || []);
@@ -1938,6 +1940,9 @@ export default function App() {
 
         {/* Main Sandbox Grid (Standardized to corporate light 100% width column) */}
         <main className="w-full space-y-5">
+          {storageWarning && (
+            <p role="alert" className="rounded-lg border border-[#E7B4AE] bg-[#FBEAE8] px-4 py-2.5 text-sm font-medium text-[#B42318]">{storageWarning}</p>
+          )}
           {/* What to do next for the current rocket */}
           {activeNav?.section === 'รอบแข่ง' && (
             <section aria-label="ขั้นตอนของรอบนี้" className="bg-white border border-[#D9DDE2] rounded-lg overflow-hidden">

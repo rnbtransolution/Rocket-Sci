@@ -1,4 +1,4 @@
-import { financeTotals, printFinanceReport, coverageText } from './financePdf.js';
+import { financeTotals, printFinanceReport, coverageText, reportBlockers } from './financePdf.js';
 
 export function FinanceReport({ report, isWithdrawal }) {
   const { rows, period, setPeriod, from, to, setCustom, fees, partial, invalid, history, days, coverage } = report;
@@ -22,6 +22,12 @@ export function FinanceReport({ report, isWithdrawal }) {
           onChange={e => { setCustom(i ? [from, e.target.value] : [e.target.value, to]); setPeriod('custom'); }} />
       </label>)}
     </div>
+    {!invalid && period !== 'all' && (() => {
+      const blockers = reportBlockers({ rows, coverage, historyOk: Boolean(history), partial });
+      return blockers.length === 0
+        ? <p className="rounded-lg border border-[#B7D9C6] bg-[#E6F2EC] px-3 py-2 text-[#1B6E43] font-medium">ครบ ใช้ปิดยอดได้</p>
+        : <p className="rounded-lg border border-[#E7B4AE] bg-[#FBEAE8] px-3 py-2 text-[#B42318] font-medium">ยังใช้ปิดยอดไม่ได้ · {blockers.join(' · ')}</p>;
+    })()}
     {invalid ? <p role="alert">กรุณาระบุวันที่ให้ครบ โดยวันเริ่มต้นต้องไม่เกินวันสิ้นสุด</p> :
       <div className="grid sm:grid-cols-3 gap-px rounded-lg overflow-hidden border border-[#D9DDE2] bg-[#D9DDE2]">
         {[['ค่าธรรมเนียมเกม', feeText], ['ฝากสำเร็จ', deposits.toLocaleString('th-TH') + ' บาท'], ['จ่ายแล้ว', payouts.toLocaleString('th-TH') + ' บาท']].map(([label, value], i) =>

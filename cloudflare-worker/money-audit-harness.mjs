@@ -87,6 +87,20 @@ check('a typed deposit whose reference contains "WD" stays a deposit', isWithdra
 check('a payout is money out', isWithdrawalTx({ type: 'withdraw', slipRef: 'ADMIN_PAYOUT' }) === true);
 check('legacy untyped WD row still money out', isWithdrawalTx({ id: 'WD123' }) === true);
 
+console.log('\nFINANCE PDF (R6-2)');
+const pdf = await import('../financePdf.js');
+const isWd = (t) => t.type === 'withdraw';
+const paidRow = { id: 'POx', type: 'withdraw', slipRef: 'ADMIN_PAYOUT', receiptRef: 'KB-778899', status: 'success', requestedAmount: 500, actualAmount: 500, createdAt: Date.now(), paidAt: Date.now(), playerName: 'A', playerId: 'PL1' };
+const fullCov = { source: 'ledger', complete: true, missing: 0, coverageFrom: '2026-12-01' };
+const base = { rows: [paidRow], from: '2026-12-18', to: '2026-12-18', fees: 10, days: [], partial: false, historyOk: true, isWithdrawal: isWd, coverage: fullCov };
+const htmlOk = pdf.financeReportHtml(base);
+check('a complete report has no draft banner', !/ฉบับไม่สมบูรณ์/.test(htmlOk));
+check('a payout row prints its bank receipt, not "ADMIN_PAYOUT"', /KB-778899/.test(htmlOk) && !/>ADMIN_PAYOUT</.test(htmlOk));
+check('failed fee history → draft banner', /ฉบับไม่สมบูรณ์/.test(pdf.financeReportHtml({ ...base, historyOk: false })));
+check('partial fee history → draft banner', /ฉบับไม่สมบูรณ์/.test(pdf.financeReportHtml({ ...base, partial: true })));
+check('an open payout in the period → draft banner', /ฉบับไม่สมบูรณ์/.test(pdf.financeReportHtml({ ...base, rows: [paidRow, { ...paidRow, id: 'POy', status: 'sending' }] })));
+check('incomplete coverage → draft banner', /ฉบับไม่สมบูรณ์/.test(pdf.financeReportHtml({ ...base, coverage: { ...fullCov, complete: false } })));
+
 console.log('\nBUNDLER');
 const bundler = readFileSync('../bundle_gas.py', 'utf8');
 check('assets taken from the built page, extra chunks refused', /js_refs = re\.findall/.test(bundler) && /chunks cannot be inlined/.test(bundler) && !/js_files\[0\]/.test(bundler));

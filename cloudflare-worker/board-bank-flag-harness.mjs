@@ -93,6 +93,11 @@ await kvC.put('ACTIVE_GROUP_ID', GROUP);
 await kvC.put('ACTIVE_ROUND', JSON.stringify({ roundId: 'R1', name: 'R', targetMin: 330, targetMax: 380, status: 'ACTIVE', quoteReleased: true, updatedAt: CREATED_AT }));
 
 const call = async (functionName, args = []) => {
+  // As the console: a reservation carries the account version the list showed.
+  if (functionName === 'adminReservePayout' && args.length < 5) {
+    const l = (await call('adminListPayouts', ['devListdevListdevList'])).body;
+    args = [args[0], args[1], args[2], args[3] === true, (l?.players || []).find((r) => r.playerId === args[0])?.destRev || 'none'];
+  }
   const res = await mf.dispatchFetch('http://localhost/api/run', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },
     body: JSON.stringify({ functionName, args }),

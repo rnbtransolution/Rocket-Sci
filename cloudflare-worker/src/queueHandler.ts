@@ -1586,7 +1586,7 @@ async function handleSlipUpload(
     createdAt: Date.now(),
   };
   const credit = await ledger(env, {
-    // 90 days — comfortably past any dispute window (see slipRef.ts).
+    // Exact + alias claims, kept 400 days (see slipRef.ts).
     claims: slipClaims(scan.refCode, {
       amount: scan.amount,
       playerId: profile.shortId,
@@ -3255,10 +3255,15 @@ export async function getTxRecord(id: string, env: Env): Promise<Transaction | n
   return raw ? JSON.parse(raw) : null;
 }
 
-/** As getTxRecordsForDays, also counting index entries whose record is missing. */
-export async function getTxRecordsForDaysChecked(days: string[], env: Env): Promise<{ records: Transaction[]; missing: number }> {
+/**
+ * As getTxRecordsForDays, also counting index entries whose record is missing.
+ * Stops reading once more than `max` ids are indexed (truncated: true), so an
+ * oversized period is refused without loading it all.
+ */
+export async function getTxRecordsForDaysChecked(days: string[], env: Env, max = Infinity): Promise<{ records: Transaction[]; missing: number; truncated: boolean }> {
   const lists = await state(env).multiStrict(days.map((d) => `TXDAY_${d}`));
   const ids = [...new Set(lists.flatMap((raw) => (raw ? (JSON.parse(raw) as string[]) : [])))];
+  if (ids.length > max) return { records: [], missing: 0, truncated: true };
   const records: Transaction[] = [];
   let missing = 0;
   for (let i = 0; i < ids.length; i += 200) {
@@ -3268,7 +3273,7 @@ export async function getTxRecordsForDaysChecked(days: string[], env: Env): Prom
       else missing++;
     }
   }
-  return { records, missing };
+  return { records, missing, truncated: false };
 }
 
 /** Every ledger entry created or paid on these Bangkok days, from the permanent records. */

@@ -113,6 +113,11 @@ async function freshEnv(players, startBalance = 1000) {
     })).text();
   }
   async function rpc(functionName, args = []) {
+    // As the console: a reservation carries the account version the list showed.
+    if (functionName === 'adminReservePayout' && args.length < 5) {
+      const l = (await rpc('adminListPayouts', ['devListdevListdevList']))?.data;
+      args = [args[0], args[1], args[2], args[3] === true, (l?.players || []).find((r) => r.playerId === args[0])?.destRev || 'none'];
+    }
     return (await mf.dispatchFetch('http://localhost/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },

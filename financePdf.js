@@ -37,10 +37,31 @@ export function coverageText(c) {
   return `ไม่ครบ: ${why.join(' · ') || 'ยังยืนยันความครบไม่ได้'}`;
 }
 
+const OPEN = new Set(['pending', 'escalated', 'reserved', 'sending']);
+
+/**
+ * Why a report cannot be used to close a period. Empty = final. Every
+ * condition counts on its own: transactions complete, fee history loaded and
+ * whole, nothing still open (R6-2).
+ */
+export function reportBlockers({ rows, coverage, historyOk, partial }) {
+  const out = [];
+  if (!coverage?.complete) out.push(coverageText(coverage));
+  if (!historyOk) out.push('โหลดค่าธรรมเนียมไม่สำเร็จ');
+  if (partial) out.push('ค่าธรรมเนียมบางวันไม่ครบ (เกิน 1,000 คู่)');
+  const open = (rows || []).filter((t) => OPEN.has(String(t.status))).length;
+  if (open > 0) out.push(`ยังมี ${open.toLocaleString('th-TH')} รายการค้าง (รอตรวจ / รอโอน / กำลังโอน)`);
+  return out;
+}
+
+/** The bank reference to print: the transfer receipt for a payout, the slip reference otherwise. */
+const printedRef = (t) => (t.slipRef === 'ADMIN_PAYOUT' ? (t.receiptRef || '—') : (t.slipRef || ''));
+
 export function financeReportHtml({ rows, from, to, fees, days, partial, historyOk, isWithdrawal, coverage, now = Date.now() }) {
   const { deposits, payouts, depositCount, payoutCount } = financeTotals(rows, isWithdrawal);
   const range = !from && !to ? 'ทั้งหมด' : from === to ? dayLabel(from) : `${dayLabel(from)} – ${dayLabel(to)}`;
   const sorted = [...rows].sort((a, b) => txTime(a) - txTime(b));
+  const blockers = reportBlockers({ rows, coverage, historyOk, partial });
   const feeDays = [...days].sort(([a], [b]) => a.localeCompare(b)).filter(([, d]) => d.fees);
   const txRows = sorted.map(t => {
     const out = isWithdrawal(t);
@@ -50,7 +71,7 @@ export function financeReportHtml({ rows, from, to, fees, days, partial, history
       <td class="r m">${out ? '-' : ''}${money(t.requestedAmount)}</td>
       <td class="r m">${money(Math.abs(Number(t.actualAmount) || 0))}</td>
       <td>${STATUS[t.status] || esc(t.status)}</td>
-      <td class="m ref">${esc(t.slipRef)}</td></tr>`;
+      <td class="m ref">${esc(printedRef(t))}</td></tr>`;
   }).join('');
   const feeRows = feeDays.map(([day, d]) =>
     `<tr><td>${dayLabel(day)}${d.partial ? ' *' : ''}</td><td class="r m">${money(d.fees)}</td></tr>`).join('');
@@ -74,7 +95,7 @@ table.fees{width:95mm}.star{color:#5B636E;font-size:7.8pt;margin-top:1.4mm}
 .note{color:#5B636E;font-size:8pt;margin-top:4mm}
 .draft{border:1px solid #E7B4AE;background:#FBEAE8;color:#B42318;font-weight:600;font-size:9pt;padding:2mm 3mm;margin-bottom:3mm}
 </style>
-${coverage?.complete ? '' : `<div class="draft">ฉบับไม่สมบูรณ์ ใช้ปิดยอดไม่ได้ · ${esc(coverageText(coverage))}</div>`}
+${blockers.length === 0 ? '' : `<div class="draft">ฉบับไม่สมบูรณ์ ใช้ปิดยอดไม่ได้ · ${blockers.map(esc).join(' · ')}</div>`}
 <header><div><h1>รายงานการเงิน Bangfai Commander</h1><div class="sub">ช่วงวันที่ ${esc(range)} · เวลากรุงเทพฯ (GMT+7)</div></div>
 <div class="sub">พิมพ์เมื่อ ${esc(printed)}</div></header>
 <div class="cards">

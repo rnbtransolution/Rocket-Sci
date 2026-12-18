@@ -167,6 +167,11 @@ export interface TxnBalanceOp {
    * commit is refused ('stale_balance') instead of overwriting a newer value.
    */
   expectBefore?: number;
+  /**
+   * The payout account staff confirmed. If the player's stored account
+   * differs at commit time, nothing is written ('destination_changed').
+   */
+  expectDestination?: { bankName: string; accountNumber: string; accountName: string };
 }
 
 export interface TxnSettleSpec {
@@ -729,9 +734,17 @@ export class RocketStateDO extends DurableObject<Env> {
     try { incoming = JSON.parse(txJson); } catch (_) { return row ? row.v : '[]'; }
     if (!incoming || !incoming.id) return row ? row.v : '[]';
     const listed = list.find((t) => t && t.id === incoming.id);
-    if (this.finishedConflict(String(incoming.id), incoming.status, incoming.actualAmount, listed)) {
-      console.warn(`[RocketStateDO] upsert refused: ${incoming.id} is finished`);
+    const fin = this.finishedUpsert(incoming, listed);
+    if (fin === null) {
+      console.warn(`[RocketStateDO] upsert refused: ${incoming.id} is finished and its identity would change`);
       return row ? row.v : '[]';
+    }
+    if (fin !== 'open') {
+      // Finished: keep everything that identifies it, take only metadata.
+      const { _history: _h, ...haveClean } = fin.have;
+      void _h;
+      if (JSON.stringify(fin.merged) === JSON.stringify(haveClean)) return row ? row.v : '[]'; // identical retry
+      incoming = fin.merged;
     }
 
     // Open requests (a withdrawal whose points are already deducted, a slip
@@ -759,6 +772,31 @@ export class RocketStateDO extends DurableObject<Env> {
     if (!have || OPEN_TX_STATUSES.has(String(have.status))) return null;
     const amountMoved = nextAmount !== undefined && nextAmount !== null && Number(nextAmount) !== Number(have.actualAmount);
     return String(nextStatus) !== String(have.status) || amountMoved ? have : null;
+  }
+
+  /**
+   * Fields that identify a finished entry. An upsert may not change any of
+   * them (R6-4): only FINISHED_METADATA may be added or updated.
+   */
+  private static readonly FINISHED_IDENTITY = [
+    'status', 'playerId', 'lineUserId', 'type', 'slipRef', 'requestedAmount', 'actualAmount',
+    'createdAt', 'paidAt', 'receiptRef', 'destination', 'balanceBefore', 'balanceAfter',
+  ];
+  private static readonly FINISHED_METADATA = ['reviewReason', 'playerName', 'timestamp'];
+
+  /** For an upsert over a finished entry: the merged value, or null if it changes its identity. */
+  private finishedUpsert(incoming: any, listed?: any): { have: any; merged: any } | null | 'open' {
+    const have = listed || this.liveJson<any>(`TXREC_${incoming.id}`);
+    if (!have || OPEN_TX_STATUSES.has(String(have.status))) return 'open';
+    const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    for (const f of RocketStateDO.FINISHED_IDENTITY) {
+      if (f in incoming && !same(incoming[f], have[f])) return null;
+    }
+    const merged = { ...have };
+    for (const f of RocketStateDO.FINISHED_METADATA) if (f in incoming) merged[f] = incoming[f];
+    const { _history, ...clean } = merged;
+    void _history;
+    return { have, merged: clean };
   }
 
   /** Apply a status/amount/reason update to an existing transaction. */
@@ -998,6 +1036,94 @@ export class RocketStateDO extends DurableObject<Env> {
    * update — which is what previously let the Admin Console and LINE OA show
    * different balances for the same player.
    */
+  // ── Period close (Factory Reset) ──────────────────────────────────────
+
+  /**
+   * Factory Reset, done safely (R6-1):
+   *   begin → refuse while any entry is still open (a payout reserved or
+   *           being sent, a deposit waiting for review); otherwise set
+   *           LEDGER_CLOSING, which makes txn() refuse every money movement
+   *           until `end` (or 30 minutes, if the reset dies half-way).
+   *   wipe  → delete every permanent record and day index in one SQL
+   *           transaction, start a new coverage period (LEDGER_RECORDS_SINCE
+   *           and LEDGER_PERIOD_START = now) and return what is left.
+   *   count → remaining rows per prefix / key, for the final check.
+   *   end   → clear LEDGER_CLOSING.
+   * Claims (CLAIM_*) are never touched: they stop an old slip or payout
+   * reference being used again after the reset.
+   */
+  async periodClose(action: string, argJson = '[]'): Promise<string> {
+    await this.ready;
+    const sql = this.ctx.storage.sql;
+    if (action === 'begin') {
+      const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
+      const open = list.filter((t) => t && OPEN_TX_STATUSES.has(String(t.status)))
+        .map((t) => ({ id: t.id, status: t.status, playerName: t.playerName || '', amount: Number(t.requestedAmount) || 0, type: t.type || '' }));
+      if (open.length > 0) return JSON.stringify({ ok: false, reason: 'open_entries', open });
+      const until = Date.now() + 30 * 60_000;
+      this.commit([['LEDGER_CLOSING', JSON.stringify({ at: Date.now(), until }), until]]);
+      return JSON.stringify({ ok: true, rev: Number(this.live('LEDGER_REV')) || 0 });
+    }
+    if (action === 'wipe') {
+      const now = Date.now();
+      const apply = () => {
+        sql.exec("DELETE FROM state WHERE k GLOB 'TXREC_*' OR k GLOB 'TXDAY_*'");
+      };
+      const storage: any = this.ctx.storage;
+      if (typeof storage.transactionSync === 'function') storage.transactionSync(apply);
+      else apply();
+      this.commit([['LEDGER_RECORDS_SINCE', String(now), 0], ['LEDGER_PERIOD_START', String(now), 0]]);
+      return this.periodClose('count', JSON.stringify(['TXREC_', 'TXDAY_']));
+    }
+    if (action === 'count') {
+      let names: string[] = [];
+      try { names = JSON.parse(argJson) || []; } catch (_) { names = []; }
+      const out: Record<string, number> = {};
+      for (const n of names) {
+        if (n.endsWith('_') || n.endsWith(':')) {
+          const r = sql.exec('SELECT COUNT(*) AS c FROM state WHERE k GLOB ?', `${n}*`).toArray() as any[];
+          out[n] = Number(r[0]?.c) || 0;
+        } else {
+          out[n] = this.live(n) === null ? 0 : 1;
+        }
+      }
+      return JSON.stringify({ ok: true, counts: out });
+    }
+    if (action === 'end') {
+      this.cache.delete('LEDGER_CLOSING');
+      sql.exec("DELETE FROM state WHERE k = 'LEDGER_CLOSING'");
+      return JSON.stringify({ ok: true });
+    }
+    return JSON.stringify({ ok: false, reason: 'bad_action' });
+  }
+
+  /**
+   * Storage use of this object (R6-5): database bytes against the plan limit,
+   * and the row counts that grow (slip claims survive resets for 400 days).
+   * Saved as STORAGE_STATS for the dashboard; run hourly by the cron.
+   */
+  async storageStats(limitMb = 1024): Promise<string> {
+    await this.ready;
+    const sql: any = this.ctx.storage.sql;
+    const bytes = Number(sql.databaseSize) || 0;
+    const count = (glob: string) => Number((sql.exec('SELECT COUNT(*) AS c FROM state WHERE k GLOB ?', glob).toArray() as any[])[0]?.c) || 0;
+    const limitBytes = limitMb * 1024 * 1024;
+    const stats = {
+      at: Date.now(),
+      bytes,
+      limitBytes,
+      pct: limitBytes ? Math.round((bytes / limitBytes) * 1000) / 10 : 0,
+      counts: {
+        slipClaims: count('CLAIM_SLIP:*'),
+        slipAliases: count('CLAIM_SLIP_ALIAS:*'),
+        payoutClaims: count('CLAIM_PAYOUT*'),
+        records: count('TXREC_*'),
+      },
+    };
+    this.commit([['STORAGE_STATS', JSON.stringify(stats), 0]]);
+    return JSON.stringify(stats);
+  }
+
   /** Expiry of a stored row (0 = never, null = absent). For diagnostics and checks. */
   async expiryOf(key: string): Promise<number | null> {
     await this.ready;
@@ -1251,6 +1377,9 @@ export class RocketStateDO extends DurableObject<Env> {
     try {
       const now = Date.now();
 
+      // 0. Factory Reset in progress: no money moves until it has finished.
+      if (this.live('LEDGER_CLOSING') !== null) throw new TxnAbort('closing', 'factory reset in progress');
+
       // 1. Round lock.
       if (spec.round) {
         const round = this.liveJson<any>('ACTIVE_ROUND');
@@ -1498,6 +1627,18 @@ export class RocketStateDO extends DurableObject<Env> {
         const prev = Number(w.profile.balance) || 0;
         if (typeof b.expectBefore === 'number' && Math.abs(prev - b.expectBefore) > 0.001) {
           throw new TxnAbort('stale_balance', String(prev), { balance: prev });
+        }
+        if (b.expectDestination) {
+          const pr = w.profile;
+          const have = {
+            bankName: String(pr.bankName || ''),
+            accountNumber: String(pr.accountNumber || pr.bankAccount || ''),
+            accountName: String(pr.accountName || ''),
+          };
+          const want = b.expectDestination;
+          if (have.bankName !== String(want.bankName || '') || have.accountNumber !== String(want.accountNumber || '') || have.accountName !== String(want.accountName || '')) {
+            throw new TxnAbort('destination_changed', 'payout account changed', { destination: have });
+          }
         }
         if (typeof b.set === 'number') {
           if (!Number.isFinite(b.set) || b.set < 0) throw new TxnAbort('bad_amount', String(b.set));
