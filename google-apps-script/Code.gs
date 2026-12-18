@@ -45,7 +45,7 @@ try {
  * writing a shared secret from a network-reachable endpoint would let anyone who
  * learned the key overwrite the mirror's configuration.
  */
-function bootstrapScriptSecrets_(lineToken, slipKey, adminKey, lineSecret, admin1Key) {
+function bootstrapScriptSecrets_(lineToken, slipKey, adminKey, lineSecret) {
   // Private (trailing underscore) so google.script.run can never reach it —
   // as a public function it let anyone overwrite ADMIN_API_KEY. Set the values
   // in Project Settings → Script properties instead.
@@ -55,7 +55,6 @@ function bootstrapScriptSecrets_(lineToken, slipKey, adminKey, lineSecret, admin
   props.setProperty('SLIP_API_KEY', String(slipKey));
   props.setProperty('ADMIN_API_KEY', String(adminKey));
   if (lineSecret) props.setProperty('LINE_CHANNEL_SECRET', String(lineSecret));
-  if (admin1Key) props.setProperty('ADMIN1_API_KEY', String(admin1Key));
   props.setProperty('ALLOW_LINE_WEBHOOK', 'false'); // Node is the single LINE writer
   return { ok: true, keys: Object.keys(props.getProperties()) };
 }
@@ -523,13 +522,12 @@ function executeAdminAction(functionName, args, adminKey) {
   if (!publicFns[functionName]) {
     // Strict: keys must be configured in Script Properties — no literal fallbacks.
     var superAdminKey = getAdminApiKey_();
-    var admin1Key = getScriptSecret_('ADMIN1_API_KEY');
     if (!superAdminKey) {
       return { success: false, error: 'Server misconfiguration: ADMIN_API_KEY Script Property is not set' };
     }
     var provided = adminKey || (args && args.length > 0 && typeof args[args.length - 1] === 'object' && args[args.length - 1] && args[args.length - 1].adminKey ? args[args.length - 1].adminKey : null);
     var superKeys = [superAdminKey];
-    var validKeys = admin1Key ? superKeys.concat([admin1Key]) : superKeys;
+    var validKeys = superKeys; // ADMIN1_API_KEY retired 16 Dec 2026
     if (!provided || validKeys.indexOf(provided) === -1) {
       return { success: false, error: 'Unauthorized: Admin authorization required' };
     }
@@ -6874,18 +6872,13 @@ function adminLogin(username, password) {
   var p = String(password || '').trim();
   // Keys must be set in Script Properties — no literal fallbacks.
   var superAdminKey = getAdminApiKey_();
-  var admin1Key = getScriptSecret_('ADMIN1_API_KEY');
   if (!superAdminKey) {
     return { success: false, error: 'Server misconfiguration: ADMIN_API_KEY Script Property is not set' };
   }
   var superUsername = (getScriptSecret_('ADMIN_USERNAME') || 'admin').toLowerCase();
-  var admin1Username = (getScriptSecret_('ADMIN1_USERNAME') || 'admin1').toLowerCase();
 
   if (u === superUsername && p === superAdminKey) {
     return { success: true, message: 'Super Admin authenticated', username: 'Admin', role: 'superadmin', adminKey: superAdminKey };
-  }
-  if (admin1Key && u === admin1Username && p === admin1Key) {
-    return { success: true, message: 'Admin authenticated', username: 'Admin1', role: 'admin', adminKey: admin1Key };
   }
   return { success: false, error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' };
 }

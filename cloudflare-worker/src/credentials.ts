@@ -68,6 +68,28 @@ export interface AdminCredential {
   mustChangeReason?: 'expired' | 'admin_reset' | 'initial';
   recoveryCodes: RecoveryCodeRecord[];
   updatedAt: number;
+  /**
+   * Session generation. Every session carries the value it was issued under;
+   * a session whose value no longer matches is refused on its next request.
+   * A new value is drawn whenever the account is retired, re-created, or its
+   * role or password changes (Codex Round 12).
+   */
+  gen?: string;
+  /** Set when the account was retired. The record stays as a marker. */
+  retiredAt?: number;
+}
+
+/**
+ * Roles a login may hold. The limited 'admin' role was retired with Admin1
+ * (owner, 16 Dec 2026: two logins only): no login with it may sign in, keep a
+ * session or be created.
+ */
+export function isLoginRole(role: unknown): role is 'superadmin' | 'manager' {
+  return role === 'superadmin' || role === 'manager';
+}
+
+function newGen(): string {
+  return randomHex(12);
 }
 
 // ── Crypto helpers ──────────────────────────────────────────────────────────
@@ -177,8 +199,9 @@ function credentialKey(username: string): string {
   return `${KEY_PREFIX}${username.toLowerCase()}`;
 }
 
-async function readCredential(state: StateStore, username: string): Promise<AdminCredential | null> {
-  const raw = await state.get(credentialKey(username));
+/** Any stored record, retired ones included. Throws if the store is unreachable. */
+async function readRecord(state: StateStore, username: string): Promise<AdminCredential | null> {
+  const raw = await state.getAuthoritative(credentialKey(username));
   if (!raw) return null;
   try {
     return JSON.parse(raw) as AdminCredential;
@@ -187,9 +210,44 @@ async function readCredential(state: StateStore, username: string): Promise<Admi
   }
 }
 
+/** A usable login: stored and not retired. */
+async function readCredential(state: StateStore, username: string): Promise<AdminCredential | null> {
+  const record = await readRecord(state, username);
+  return record && !record.retiredAt ? record : null;
+}
+
 async function writeCredential(state: StateStore, credential: AdminCredential): Promise<void> {
   credential.updatedAt = Date.now();
-  await state.put(credentialKey(credential.username), JSON.stringify(credential));
+  await state.putAuthoritative(credentialKey(credential.username), JSON.stringify(credential));
+}
+
+/**
+ * The generation a new session for this login should carry. Gives an older
+ * record (from before generations existed) its first one.
+ */
+export async function sessionGenFor(state: StateStore, username: string): Promise<string> {
+  const credential = await readCredential(state, username);
+  if (!credential) throw new Error('ไม่พบบัญชีผู้ดูแลระบบ');
+  if (credential.gen) return credential.gen;
+  const gen = newGen();
+  await writeCredential(state, { ...credential, gen });
+  return gen;
+}
+
+/**
+ * Is a session still good? The login must exist, not be retired, hold one of
+ * the two login roles, and still have the role and generation the session was
+ * issued with. Throws if the store is unreachable (the caller refuses).
+ */
+export async function isSessionCurrent(
+  state: StateStore,
+  claims: { sub: string; role: AdminRole; gen?: string }
+): Promise<boolean> {
+  if (!claims.gen) return false; // issued before generations existed
+  const credential = await readCredential(state, claims.sub);
+  if (!credential || !credential.gen) return false;
+  if (!isLoginRole(credential.role)) return false;
+  return credential.role === claims.role && credential.gen === claims.gen;
 }
 
 // ── Public API ──────────────────────────────────────────────────────────────
@@ -230,6 +288,7 @@ export async function setAdminPassword(
     mustChange: options.mustChange ?? false,
     mustChangeReason: options.mustChange ? (options.mustChangeReason ?? 'admin_reset') : undefined,
     recoveryCodes: records,
+    gen: newGen(),
   });
 
   return { recoveryCodes: plainCodes };
@@ -292,8 +351,13 @@ export async function verifyAdminLogin(
   username: string,
   password: string
 ): Promise<LoginOutcome> {
-  const credential = await readCredential(state, username);
-  if (!credential) return { status: 'no_credential' };
+  const record = await readRecord(state, username);
+  if (!record) return { status: 'no_credential' };
+  // A retired login, or one holding the retired limited role, cannot sign in.
+  // It also must not fall through to first-login setup, so it reads as a
+  // wrong password rather than as "no account".
+  if (record.retiredAt || !isLoginRole(record.role)) return { status: 'invalid' };
+  const credential = record;
 
   const candidate = await pbkdf2(password, credential.salt, PBKDF2_ITERATIONS);
   if (!timingSafeEqualHex(candidate, credential.hash)) return { status: 'invalid' };
@@ -357,6 +421,7 @@ export async function changeAdminPassword(
     mustChange: false,
     mustChangeReason: undefined,
     recoveryCodes: records,
+    gen: newGen(),
   });
 
   return { recoveryCodes: plainCodes, daysUntilExpiry: PASSWORD_MAX_AGE_DAYS, role: credential.role };
@@ -374,7 +439,7 @@ export async function resetAdminPasswordWithRecoveryCode(
   newPassword: string
 ): Promise<{ username: string; role: AdminRole; recoveryCodes: string[]; daysUntilExpiry: number }> {
   const credential = await readCredential(state, username);
-  if (!credential) {
+  if (!credential || !isLoginRole(credential.role)) {
     // Deliberately identical to the "wrong code" message: a distinct error
     // would let an unauthenticated caller enumerate which admin accounts
     // exist. This endpoint is unauthenticated by design.
@@ -427,6 +492,7 @@ export async function resetAdminPasswordWithRecoveryCode(
     mustChange: false,
     mustChangeReason: undefined,
     recoveryCodes: records,
+    gen: newGen(),
   });
 
   return {
@@ -455,7 +521,36 @@ export async function readCredentialRole(state: StateStore, username: string): P
 export async function setAdminRole(state: StateStore, username: string, role: AdminRole): Promise<void> {
   const credential = await readCredential(state, username);
   if (!credential) throw new Error('ไม่พบบัญชีผู้ดูแลระบบนี้');
-  await writeCredential(state, { ...credential, role });
+  if (!isLoginRole(role)) throw new Error('สิทธิ์นี้เลิกใช้แล้ว เหลือเฉพาะ Super Admin และ Admin');
+  await writeCredential(state, { ...credential, role, gen: newGen() });
+}
+
+/**
+ * Retire a login. The record is kept as a marker with the password, codes
+ * and generation replaced, so every session it holds stops at once, it cannot
+ * sign in or recover, and first-login setup cannot bring it back. Running it
+ * again on a retired login changes nothing. Throws if the store is unreachable.
+ */
+export async function retireAdminCredential(
+  state: StateStore,
+  username: string
+): Promise<'retired' | 'already_retired' | 'missing'> {
+  const record = await readRecord(state, username);
+  if (!record) return 'missing';
+  if (record.retiredAt) return 'already_retired';
+  await writeCredential(state, {
+    username: record.username,
+    role: record.role,
+    salt: '',
+    hash: '',
+    passwordChangedAt: record.passwordChangedAt,
+    mustChange: false,
+    recoveryCodes: [],
+    updatedAt: Date.now(),
+    gen: newGen(),
+    retiredAt: Date.now(),
+  });
+  return 'retired';
 }
 
 /** Status for the "change your password" screen. Never exposes the hash. */

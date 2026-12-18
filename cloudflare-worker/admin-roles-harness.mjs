@@ -54,6 +54,8 @@ const mf = new Miniflare({
     ADMIN_API_KEY: ADMIN_KEY, SESSION_SECRET: 'test_session_secret_0123456789',
     LINE_CHANNEL_SECRET: 'test_secret', LINE_CHANNEL_ACCESS_TOKEN: 't',
     ADMIN_USERNAME: 'admin', ENVIRONMENT: 'test',
+    // Retired 16 Dec 2026: still set here to prove they no longer get anyone in.
+    ADMIN1_API_KEY: 'retired_admin1_key', ADMIN_PASSWORD_1: 'Retired#Admin1Pw', ADMIN1_USERNAME: 'admin1',
   },
 });
 
@@ -83,12 +85,26 @@ const login = async (user, pass) => {
   });
   return (await res.json())?.data;
 };
-const refused = (r) => r.status === 403 || r.body?.data?.success === false || /Forbidden/.test(JSON.stringify(r.body));
+const refused = (r) => r.status === 401 || r.status === 403 || r.body?.data?.success === false || /Forbidden/.test(JSON.stringify(r.body));
 const allowed = (r) => r.status === 200 && !/Forbidden/.test(JSON.stringify(r.body));
 
 const PW_ADMIN = 'Manager#Test2026';
 const PW_SUPER = 'Owner#Test2026x';
 const PW_ADMIN1 = 'Operator#Test2026';
+
+await build({ entryPoints: ['src/auth.ts'], bundle: true, format: 'esm', platform: 'neutral', outfile: join(outDir, 'auth.mjs'), logLevel: 'error' });
+const ns = await mf.getDurableObjectNamespace('ROCKET_STATE');
+const stub = ns.get(ns.idFromName('rocket-global-state'));
+const credOf = async (name) => JSON.parse((await stub.multi([`ADMIN_CRED_${name.toLowerCase()}`]))[0] || 'null');
+// Session call with the auth store reported down (test environment only).
+const downRpc = async (session, functionName, args = []) => {
+  const res = await mf.dispatchFetch('http://localhost/api/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-test-auth-store-down': '1' },
+    body: JSON.stringify({ functionName, args, adminSession: session }),
+  });
+  return { status: res.status, body: await res.json() };
+};
 
 console.log('\nADMIN ROLES HARNESS\n');
 
@@ -96,7 +112,13 @@ console.log('[1] Production as it was: "Admin" is the Super Admin');
 {
   const r = await keyRpc('adminSetAccount', ['Admin', 'superadmin', PW_ADMIN]);
   check('server key can create a login', r?.data?.success === true, JSON.stringify(r).slice(0, 200));
-  await keyRpc('adminSetAccount', ['Admin1', 'admin', PW_ADMIN1]);
+  const limited = await keyRpc('adminSetAccount', ['Admin2', 'admin', PW_ADMIN1]);
+  check('a new limited (admin) login can no longer be created', limited?.data?.success === false, JSON.stringify(limited).slice(0, 160));
+  // A legacy Admin1 as production may hold it: limited role, no session generation.
+  await keyRpc('adminSetAccount', ['Admin1', 'manager', PW_ADMIN1]);
+  const legacy = await credOf('Admin1');
+  delete legacy.gen;
+  await stub.writeMany([['ADMIN_CRED_admin1', JSON.stringify({ ...legacy, role: 'admin' })]]);
 }
 const oldAdmin = await login('Admin', PW_ADMIN);
 check('Admin logs in as superadmin before the switch', oldAdmin?.role === 'superadmin', JSON.stringify(oldAdmin)?.slice(0, 200));
@@ -124,8 +146,12 @@ console.log('\n[3] Move "Admin" to manager (keeps its password)');
   check('role change on a missing login refused', missing?.data?.success === false, JSON.stringify(missing).slice(0, 160));
 }
 
-console.log('\n[4] A token issued before the move cannot reach the PIN or the reset');
+console.log('\n[4] A token issued before the move stops working at once');
 {
+  const any = await sessionRpc(staleSession, 'adminStateStats');
+  check('stale token: refused with 401 even for an Admin-level action', any.status === 401 && /SessionRevoked/.test(JSON.stringify(any.body)), `${any.status} ${JSON.stringify(any.body).slice(0, 120)}`);
+  const dash = await sessionRpc(staleSession, 'getDashboardData');
+  check('stale token: dashboard (private read) refused with 401', dash.status === 401, String(dash.status));
   check('stale token: set PIN refused', refused(await sessionRpc(staleSession, 'adminSetDangerPin', ['5839'])));
   check('stale token: PIN status refused', refused(await sessionRpc(staleSession, 'adminGetDangerPinStatus')));
   check('stale token: Factory Reset refused', refused(await sessionRpc(staleSession, 'resetGoogleSheetsDatabase', ['5839'])));
@@ -147,16 +173,22 @@ check('role is manager', mgr?.role === 'manager', mgr?.role);
   check('Admin: account set-up refused', refused(await sessionRpc(s, 'adminSetAccountRole', ['Admin', 'superadmin'])));
 }
 
-console.log('\n[6] Admin1 (limited) is unchanged');
-const op = await login('Admin1', PW_ADMIN1);
-check('Admin1 role is admin', op?.role === 'admin', op?.role);
+console.log('\n[6] The stored legacy Admin1 (limited role) gets nothing, even before it is retired');
 {
-  const s = op?.session;
-  check('Admin1: storage stats refused', refused(await sessionRpc(s, 'adminStateStats')));
-  const bank = await sessionRpc(s, 'adminSetBankDetails', ['กสิกรไทย', '1234567890', 'บจก. ทดสอบ']);
-  check('Admin1: bank details refused', /Forbidden/.test(JSON.stringify(bank.body)), JSON.stringify(bank.body).slice(0, 160));
-  check('Admin1: set PIN refused', refused(await sessionRpc(s, 'adminSetDangerPin', ['5839'])));
-  check('Admin1: Factory Reset refused', refused(await sessionRpc(s, 'resetGoogleSheetsDatabase', ['5839'])));
+  const op = await login('Admin1', PW_ADMIN1);
+  check('legacy Admin1 cannot sign in with its password', !op?.session, JSON.stringify(op)?.slice(0, 160));
+  // A token it was issued before the deploy (no generation, limited role).
+  const { issueSessionToken } = await import(join(outDir, 'auth.mjs'));
+  const oldTok = await issueSessionToken('Admin1', 'admin', 'test_session_secret_0123456789');
+  for (const [fn, args] of [['getDashboardData', []], ['adminSetPlayerBalance', ['PL000001', 100]], ['adminReservePayout', ['PL000001', 100, 'req_x', true]], ['adminCompletePayout', ['TX1']]]) {
+    const r = await sessionRpc(oldTok, fn, args);
+    check(`  pre-deploy Admin1 token refused: ${fn}`, r.status === 401, `${r.status} ${JSON.stringify(r.body).slice(0, 100)}`);
+  }
+  const rec = await mf.dispatchFetch('http://localhost/api/run', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ functionName: 'adminResetPasswordWithRecoveryCode', args: ['Admin1', 'AAAAA-BBBBB', 'New#Admin1Pw99'] }),
+  });
+  check('  legacy Admin1 cannot use the recovery path', (await rec.json())?.data?.success !== true);
 }
 
 console.log('\n[7] Super Admin has everything');
@@ -175,7 +207,71 @@ check('superadmin logs in with full scope', sup?.role === 'superadmin' && Boolea
   check('Super Admin: Factory Reset with PIN succeeds', reset.body?.data?.success === true, JSON.stringify(reset.body).slice(0, 200));
 }
 
-console.log('\n[8] Logins survive the Factory Reset');
+console.log('\n[8] Admin1 is retired');
+{
+  const keyCall = await mf.dispatchFetch('http://localhost/api/run', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-key': 'retired_admin1_key' },
+    body: JSON.stringify({ functionName: 'adminStateStats', args: [] }),
+  });
+  const keyBody = JSON.stringify(await keyCall.json());
+  check('old ADMIN1_API_KEY no longer authenticates', keyCall.status === 401 || keyCall.status === 403 || /Unauthorized|Forbidden/.test(keyBody), `${keyCall.status} ${keyBody.slice(0, 120)}`);
+  const del = await sessionRpc(mgr?.session, 'adminDeleteAccount', ['Admin1']);
+  check('Admin cannot delete a login', refused(del), JSON.stringify(del.body).slice(0, 160));
+  const s = (await login('superadmin', PW_SUPER))?.session;
+  const self = await sessionRpc(s, 'adminDeleteAccount', ['superadmin']);
+  check('Super Admin cannot delete own login', self.body?.data?.success === false, JSON.stringify(self.body).slice(0, 160));
+  const down = await downRpc(s, 'adminDeleteAccount', ['Admin1']);
+  check('with the auth store down, retirement is refused (503, retryable), not reported done', down.status === 503 && down.body?.retryable === true, `${down.status} ${JSON.stringify(down.body).slice(0, 120)}`);
+  check('  and the login is untouched', !(await credOf('Admin1'))?.retiredAt);
+  const ok = await sessionRpc(s, 'adminDeleteAccount', ['Admin1']);
+  check('Super Admin retires Admin1', ok.body?.data?.success === true && ok.body?.data?.alreadyRetired === false, JSON.stringify(ok.body).slice(0, 160));
+  const marker = await credOf('Admin1');
+  check('  a retirement marker stays, with no password or codes', !!marker?.retiredAt && marker.hash === '' && marker.recoveryCodes.length === 0, JSON.stringify(marker)?.slice(0, 160));
+  const again = await sessionRpc(s, 'adminDeleteAccount', ['Admin1']);
+  check('retiring it again is harmless (repeatable deploy step)', again.body?.data?.success === true && again.body?.data?.alreadyRetired === true, JSON.stringify(again.body).slice(0, 160));
+  const never = await sessionRpc(s, 'adminDeleteAccount', ['nobody']);
+  check('retiring a login that never existed is refused', never.body?.data?.success === false, JSON.stringify(never.body).slice(0, 160));
+  const gone = await login('Admin1', PW_ADMIN1);
+  check('Admin1 can no longer log in', !gone?.session, JSON.stringify(gone)?.slice(0, 160));
+  const envPw = await login('admin1', 'Retired#Admin1Pw');
+  check('old ADMIN_PASSWORD_1 does not recreate Admin1', !envPw?.session, JSON.stringify(envPw)?.slice(0, 160));
+  const envKey = await login('admin1', 'retired_admin1_key');
+  check('old ADMIN1_API_KEY does not log in', !envKey?.session, JSON.stringify(envKey)?.slice(0, 160));
+}
+
+console.log('\n[8b] Retire, downgrade and re-create a synthetic Admin: old sessions stop at once');
+{
+  const s = (await login('superadmin', PW_SUPER))?.session;
+  await sessionRpc(s, 'adminSetAccount', ['teamlead', 'manager', 'Teamlead#Pw2026']);
+  const t1 = (await login('teamlead', 'Teamlead#Pw2026'))?.session;
+  check('synthetic Admin can read the dashboard', (await sessionRpc(t1, 'adminStateStats')).status === 200);
+  // Role change ends the session.
+  await sessionRpc(s, 'adminSetAccountRole', ['teamlead', 'superadmin']);
+  check('  after a role change the old session gets 401', (await sessionRpc(t1, 'adminStateStats')).status === 401);
+  await sessionRpc(s, 'adminSetAccountRole', ['teamlead', 'manager']);
+  const t2 = (await login('teamlead', 'Teamlead#Pw2026'))?.session;
+  check('  signing in again works', (await sessionRpc(t2, 'adminStateStats')).status === 200);
+  // Retirement ends it, money actions included.
+  await sessionRpc(s, 'adminDeleteAccount', ['teamlead']);
+  for (const fn of ['getDashboardData', 'adminStateStats', 'adminSetBankDetails']) {
+    check(`  after retirement the session gets 401: ${fn}`, (await sessionRpc(t2, fn, fn === 'adminSetBankDetails' ? ['กสิกรไทย', '1234567890', 'x'] : [])).status === 401);
+  }
+  check('  the retired login cannot sign in', !(await login('teamlead', 'Teamlead#Pw2026'))?.session);
+  // Re-created under the same name: the old session still does not come back.
+  await sessionRpc(s, 'adminSetAccount', ['teamlead', 'manager', 'Teamlead#Pw2027']);
+  check('  re-created under the same name, the old session stays refused', (await sessionRpc(t2, 'adminStateStats')).status === 401);
+  const t3 = (await login('teamlead', 'Teamlead#Pw2027'))?.session;
+  check('  the new login works', (await sessionRpc(t3, 'adminStateStats')).status === 200);
+  // Password change ends other sessions; the one returned by the change works.
+  const ch = await sessionRpc(t3, 'adminChangePassword', ['Teamlead#Pw2027', 'Teamlead#Pw2028']);
+  check('  after a password change the earlier session gets 401', (await sessionRpc(t3, 'adminStateStats')).status === 401);
+  check('  and the session from the change works', (await sessionRpc(ch.body?.data?.session, 'adminStateStats')).status === 200, JSON.stringify(ch.body).slice(0, 120));
+  // Store unavailable: a session is refused with a retryable 503, not let through.
+  const d = await downRpc(ch.body?.data?.session, 'adminStateStats');
+  check('  with the auth store down a session is refused (503), not trusted', d.status === 503, String(d.status));
+}
+
+console.log('\n[9] Logins survive the Factory Reset');
 {
   const again = await login('superadmin', PW_SUPER);
   check('superadmin still logs in', again?.role === 'superadmin', JSON.stringify(again)?.slice(0, 160));

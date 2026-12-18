@@ -12,8 +12,6 @@ export interface Env {
 
   /** Server-to-server admin secret. NEVER sent to the browser. */
   ADMIN_API_KEY: string;
-  /** Limited-admin server-to-server secret (optional — Wrangler secret). */
-  ADMIN1_API_KEY?: string;
 
   /**
    * HMAC key used to sign admin session tokens. Deliberately independent of
@@ -23,10 +21,8 @@ export interface Env {
 
   /** Console login passwords. Distinct from the API keys above. */
   ADMIN_PASSWORD?: string;
-  ADMIN_PASSWORD_1?: string;
 
   ADMIN_USERNAME?: string;        // Super Admin username override (optional)
-  ADMIN1_USERNAME?: string;       // Limited Admin username override (optional)
   GOOGLE_SERVICE_ACCOUNT_JSON?: string;
 
   // Configuration vars

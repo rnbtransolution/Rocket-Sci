@@ -15,8 +15,11 @@ import {
   validatePasswordStrength,
   PASSWORD_MAX_AGE_DAYS,
   isValidAdminUsername,
-  readCredentialRole,
   setAdminRole,
+  retireAdminCredential,
+  isSessionCurrent,
+  sessionGenFor,
+  isLoginRole,
 } from './credentials.js';
 import {
   setDangerPin,
@@ -35,7 +38,6 @@ import {
   SessionClaims,
   AdminRole,
   hasFullAdmin,
-  isAdminRole,
 } from './auth.js';
 import {
   processLineEvent,
@@ -720,13 +722,38 @@ export default {
         // issued to the frontend — previously it was embedded in the bundle by
         // Vite, which published the admin credential to every visitor.
         const superAdminKeys = [env.ADMIN_API_KEY].filter(Boolean);
-        const admin1Keys = [env.ADMIN1_API_KEY].filter(Boolean);
-        const validAdminKeys = [...superAdminKeys, ...admin1Keys];
+        // The Admin1 login and its ADMIN1_API_KEY were retired on 16 Dec 2026
+        // (owner: nobody uses it). Only the server key authenticates by key.
+        const validAdminKeys = [...superAdminKeys];
 
         const sessionHeader = request.headers.get('x-admin-session') || body?.adminSession;
         let sessionClaims: SessionClaims | null = null;
         if (sessionHeader && env.SESSION_SECRET) {
           sessionClaims = await verifySessionToken(sessionHeader, env.SESSION_SECRET);
+        }
+        // A signed token is not enough on its own: the login must still exist
+        // with the same role and session generation (Codex Round 12). Retiring
+        // a login, changing its role or its password ends its sessions on the
+        // next request, private reads included. The check reads the Durable
+        // Object only; if it cannot be reached the request is refused.
+        let sessionRevoked = false;
+        if (sessionClaims) {
+          let current = false;
+          try {
+            if (env.ENVIRONMENT === 'test' && request.headers.get('x-test-auth-store-down')) {
+              throw new Error('auth_store_unavailable');
+            }
+            current = await isSessionCurrent(state(env), sessionClaims);
+          } catch (err) {
+            return new Response(
+              JSON.stringify({ success: false, retryable: true, error: 'ตรวจสิทธิ์ผู้ใช้ไม่ได้ชั่วคราว ลองใหม่อีกครั้ง' }),
+              { status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '5', ...corsHeaders } }
+            );
+          }
+          if (!current) {
+            sessionClaims = null;
+            sessionRevoked = true;
+          }
         }
 
         const apiKeyHeader: string | null | undefined =
@@ -756,8 +783,9 @@ export default {
         // role instead; only these rare actions pay for the extra lookup.
         const isLiveSuperAdmin = async (): Promise<boolean> => {
           if (isSuperAdminKeyAuth) return true;
-          if (!sessionClaims || sessionClaims.role !== 'superadmin') return false;
-          return (await readCredentialRole(state(env), sessionClaims.sub)) === 'superadmin';
+          // The session was checked against the stored login (role and
+          // generation) at the top of this request.
+          return Boolean(sessionClaims && sessionClaims.role === 'superadmin');
         };
 
         // `adminResetPasswordWithRecoveryCode` is deliberately unauthenticated: it IS
@@ -805,8 +833,10 @@ if (
           functionName === 'getDashboardData' ||
           functionName === 'adminLogin' ||
           functionName === 'adminResetPasswordWithRecoveryCode';
-        if (!isPublicAllowed && !isAdmin) {
-          return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+        // A session that was cut off gets a 401 even on public reads, so the
+        // console signs out instead of showing an empty board.
+        if ((sessionRevoked && functionName !== 'adminLogin' && functionName !== 'adminResetPasswordWithRecoveryCode') || (!isPublicAllowed && !isAdmin)) {
+          return new Response(JSON.stringify({ error: sessionRevoked ? 'SessionRevoked: บัญชีนี้ถูกเปลี่ยนสิทธิ์หรือปิดใช้งาน กรุณาเข้าสู่ระบบใหม่' : 'Unauthorized' }), {
             status: 401,
             headers: { 'Content-Type': 'application/json', ...corsHeaders },
           });
@@ -1043,8 +1073,6 @@ if (
           // server-to-server secret.
           const superPass = env.ADMIN_PASSWORD || env.ADMIN_API_KEY;
           const superUsername = (env.ADMIN_USERNAME || 'admin').toLowerCase();
-          const admin1Pass = env.ADMIN_PASSWORD_1 || env.ADMIN1_API_KEY;
-          const admin1Username = (env.ADMIN1_USERNAME || 'admin1').toLowerCase();
 
           // The credential store is authoritative once a credential exists.
           // Expiry and "must change" are enforced HERE, so a stale password
@@ -1078,7 +1106,8 @@ if (
                   resetStatus.role || 'admin',
                   env.SESSION_SECRET,
                   60 * 60,
-                  'reset'
+                  'reset',
+                  await sessionGenFor(state(env), resetStatus.username || username)
                 ),
                 username: resetStatus.username || username,
                 role: resetStatus.role || 'admin',
@@ -1112,25 +1141,7 @@ if (
                 scope: 'reset',
                 status: await getCredentialStatus(state(env), 'Admin'),
                 session: env.SESSION_SECRET
-                  ? await issueSessionToken('Admin', 'manager', env.SESSION_SECRET, 60 * 60, 'reset')
-                  : undefined,
-                message: 'ครั้งแรก: กรุณาตั้งรหัสผ่านใหม่และบันทึก Recovery Codes',
-              };
-              alreadyResponded = true;
-            } else if (admin1Pass && username === admin1Username && timingSafeEqual(password, admin1Pass)) {
-              const bootstrap = await setAdminPassword(state(env), 'Admin1', 'admin', password, {
-                mustChange: true,
-                mustChangeReason: 'initial',
-              });
-              authenticated = { username: 'Admin1', role: 'admin' };
-              result = {
-                success: true,
-                bootstrapRecoveryCodes: bootstrap.recoveryCodes,
-                requiresPasswordChange: true,
-                scope: 'reset',
-                status: await getCredentialStatus(state(env), 'Admin1'),
-                session: env.SESSION_SECRET
-                  ? await issueSessionToken('Admin1', 'admin', env.SESSION_SECRET, 60 * 60, 'reset')
+                  ? await issueSessionToken('Admin', 'manager', env.SESSION_SECRET, 60 * 60, 'reset', await sessionGenFor(state(env), 'Admin'))
                   : undefined,
                 message: 'ครั้งแรก: กรุณาตั้งรหัสผ่านใหม่และบันทึก Recovery Codes',
               };
@@ -1154,7 +1165,7 @@ if (
             result = {
               ...combined,
               success: true,
-              session: await issueSessionToken(authenticated.username, authenticated.role, env.SESSION_SECRET),
+              session: await issueSessionToken(authenticated.username, authenticated.role, env.SESSION_SECRET, undefined, 'full', await sessionGenFor(state(env), authenticated.username)),
               username: authenticated.username,
               role: authenticated.role,
               expiresIn: 8 * 60 * 60,
@@ -1203,7 +1214,10 @@ if (
                       session: await issueSessionToken(
                         sessionClaims.sub,
                         changed.role,
-                        env.SESSION_SECRET
+                        env.SESSION_SECRET,
+                        undefined,
+                        'full',
+                        await sessionGenFor(state(env), sessionClaims.sub)
                       ),
                       username: sessionClaims.sub,
                       role: changed.role,
@@ -1257,7 +1271,7 @@ if (
               // restricted token in session storage).
               ...(env.SESSION_SECRET
                 ? {
-                    session: await issueSessionToken(reset.username, reset.role, env.SESSION_SECRET),
+                    session: await issueSessionToken(reset.username, reset.role, env.SESSION_SECRET, undefined, 'full', await sessionGenFor(state(env), reset.username)),
                     expiresIn: 8 * 60 * 60,
                   }
                 : {}),
@@ -1644,7 +1658,7 @@ if (
           }
         } else if (functionName === 'adminSetBankDetails') {
           // Super Admin or Admin: this is where player money is instructed to go,
-          // so a compromised limited-admin (Admin1) session must not be able to
+          // so a limited-admin session must not be able to
           // redirect deposits. With a stale account number, players transfer into the void.
           if (!isFullAdmin) {
             result = { success: false, error: 'Forbidden: เฉพาะ Super Admin และ Admin เท่านั้นที่แก้ไขบัญชีรับเงินได้' };
@@ -2187,6 +2201,28 @@ if (
         ) {
           const res = await clearAllPendingOrders(env);
           result = { success: true, message: 'Cleared pending orders and board cache', cleared: res.cleared };
+        } else if (functionName === 'adminDeleteAccount') {
+          // Retire a login, Super Admin only (or the server key). It cannot sign
+          // in or recover, and every session it holds stops on its next request.
+          // A marker stays so first-login setup cannot recreate it. Running it
+          // again is harmless. A Super Admin cannot retire their own login.
+          const targetUser = args[0];
+          if (!(await isLiveSuperAdmin())) {
+            result = { success: false, error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่จัดการบัญชีผู้ดูแลได้' };
+          } else if (!isValidAdminUsername(targetUser)) {
+            result = { success: false, error: 'ชื่อผู้ใช้ไม่ถูกต้อง' };
+          } else if (sessionClaims && targetUser.toLowerCase() === sessionClaims.sub.toLowerCase()) {
+            result = { success: false, error: 'ลบบัญชีของตัวเองไม่ได้' };
+          } else {
+            try {
+              const outcome = await retireAdminCredential(state(env), targetUser);
+              result = outcome === 'missing'
+                ? { success: false, error: 'ไม่พบบัญชีผู้ดูแลระบบนี้' }
+                : { success: true, deleted: targetUser, alreadyRetired: outcome === 'already_retired' };
+            } catch (err) {
+              result = { success: false, retryable: true, error: 'ฐานข้อมูลหลักไม่พร้อม ยังไม่ได้ปิดบัญชีนี้ ลองใหม่อีกครั้ง' };
+            }
+          }
         } else if (functionName === 'adminSetAccount' || functionName === 'adminSetAccountRole') {
           // Account set-up, Super Admin only (or the server ADMIN_API_KEY, which is
           // how the first Super Admin account is created).
@@ -2203,8 +2239,9 @@ if (
             result = { success: false, error: 'Forbidden: เฉพาะ Super Admin เท่านั้นที่จัดการบัญชีผู้ดูแลได้' };
           } else if (!isValidAdminUsername(targetUser)) {
             result = { success: false, error: 'ชื่อผู้ใช้ไม่ถูกต้อง (a-z, 0-9, . _ - ความยาว 3–32 ตัว)' };
-          } else if (!isAdminRole(targetRole)) {
-            result = { success: false, error: 'สิทธิ์ไม่ถูกต้อง (superadmin, manager หรือ admin)' };
+          } else if (!isLoginRole(targetRole)) {
+            // The limited 'admin' role was retired with Admin1 (two logins only).
+            result = { success: false, error: 'สิทธิ์ไม่ถูกต้อง (superadmin หรือ manager)' };
           } else if (
             sessionClaims &&
             targetUser.toLowerCase() === sessionClaims.sub.toLowerCase() &&

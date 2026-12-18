@@ -32,7 +32,9 @@ const TOKEN_TTL_SECONDS = 8 * 60 * 60; // 8 hours — one working shift.
  *   superadmin — everything, including the Factory Reset PIN and Factory Reset.
  *   manager    — shown as "Admin" in the console. Everything EXCEPT the PIN and
  *                Factory Reset: bank accounts, LINE group approval, audits.
- *   admin      — the limited operator (Admin1): rounds, prices, results, slips.
+ *   admin      — a limited operator: rounds, prices, results, slips. No login
+ *                uses it since Admin1 was retired (16 Dec 2026); kept so one
+ *                can be created again with adminSetAccount.
  */
 export type AdminRole = 'superadmin' | 'manager' | 'admin';
 
@@ -69,6 +71,8 @@ export interface SessionClaims {
   iat: number;
   /** Expiry, seconds since epoch. */
   exp: number;
+  /** The login's session generation when this token was issued. */
+  gen?: string;
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {
@@ -119,7 +123,8 @@ export async function issueSessionToken(
   role: AdminRole,
   secret: string,
   ttlSeconds: number = TOKEN_TTL_SECONDS,
-  scope: SessionScope = 'full'
+  scope: SessionScope = 'full',
+  gen?: string
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const claims: SessionClaims = {
@@ -128,6 +133,7 @@ export async function issueSessionToken(
     scope,
     iat: now,
     exp: now + ttlSeconds,
+    ...(gen ? { gen } : {}),
   };
   const payload = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
   const signature = base64UrlEncode(await hmac(secret, payload));
