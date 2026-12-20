@@ -1113,8 +1113,15 @@ export class RocketStateDO extends DurableObject<Env> {
       // earlier version never ran this check. Every version deletes the list
       // before it wipes the records, and nothing writes the list while a close
       // holds, so an entry still listed here has not been deleted yet.
+      // A list stored but not readable as a list (not JSON, or JSON that is
+      // not an array) may hold open entries no one can see: refuse rather
+      // than delete it unread (R61-02). On a resume the close is left as it
+      // is, frozen: lifting it would let new entries be written over the list.
+      if (this.unreadable('TRANSACTIONS_LIST', true)) {
+        return JSON.stringify({ ok: false, reason: 'list_unreadable', resumed: Boolean(closing) });
+      }
       const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
-      const open = (Array.isArray(list) ? list : []).filter((t) => t && txStillOpen(t))
+      const open = list.filter((t) => t && txStillOpen(t))
         .map((t) => ({ id: t.id, status: t.status, playerName: t.playerName || '', amount: Number(t.requestedAmount) || 0, type: t.type || '' }));
       if (open.length > 0 && !closing) return JSON.stringify({ ok: false, reason: 'open_entries', open });
       if (open.length > 0) {
