@@ -2615,13 +2615,25 @@ if (
           }
           if (!closing.ok) {
             const open: any[] = closing.open || [];
+            const listOpen = (o: any[]) => `${o.length} รายการค้าง (รอโอน / กำลังโอน / ฝากรอตรวจ / สถานะอ่านไม่ได้) ปิดหรือตรวจแก้ทุกรายการก่อนล้างระบบ: ${o.slice(0, 5).map((t) => `${t.playerName || t.id} ${t.amount}`).join(', ')}${o.length > 5 ? ' …' : ''}`;
             result = closing.reason === 'close_in_progress'
               ? { success: false, error: 'มีการล้างระบบที่กำลังทำอยู่ รอสักครู่แล้วตรวจผลอีกครั้ง' }
               : closing.reason === 'open_entries'
               ? {
                   success: false,
                   openEntries: open,
-                  error: `ยังมี ${open.length} รายการค้าง (รอโอน / กำลังโอน / ฝากรอตรวจ / สถานะอ่านไม่ได้) ปิดหรือตรวจแก้ทุกรายการก่อนล้างระบบ: ${open.slice(0, 5).map((t) => `${t.playerName || t.id} ${t.amount}`).join(', ')}${open.length > 5 ? ' …' : ''}`,
+                  // A failed reset from before was called off (nothing of the
+                  // ledger had been deleted): money moves again so these
+                  // entries can be settled (Round 58 review).
+                  ...(closing.cancelledClose ? { cancelledClose: true } : {}),
+                  error: `${closing.cancelledClose ? 'ยกเลิกการล้างระบบที่ค้างจากครั้งก่อนแล้ว (ยังไม่ได้ลบข้อมูลการเงิน) และปลดการพักเงินแล้ว ' : ''}ยังมี ${listOpen(open)}`,
+                }
+              : closing.reason === 'resume_blocked'
+              ? {
+                  success: false,
+                  openEntries: open,
+                  resumeBlocked: true,
+                  error: `การล้างระบบที่ค้างจากครั้งก่อนลบบันทึกถาวรไปแล้ว แต่รายการเงินยังเหลือ ${open.length} รายการที่ยังไม่ปิด ระบบไม่ล้างต่อและยังพักเงินไว้ ห้ามกดล้างซ้ำ ให้ผู้ดูแลระบบตรวจรายการเหล่านี้ก่อน: ${open.slice(0, 5).map((t) => `${t.playerName || t.id} ${t.amount}`).join(', ')}${open.length > 5 ? ' …' : ''}`,
                 }
               : { success: false, error: 'ฐานข้อมูลหลักไม่พร้อม ยังไม่ได้ล้างอะไร ลองใหม่ภายหลัง' };
           } else {

@@ -561,5 +561,64 @@ console.log('\nROUND 55 LOW · A STORED OPENING TIME BELOW ZERO IS REPORTED AS B
   check('control: a call with no account at all is still asked to reload', old.success === false && old.refreshRequired === true && !old.accountDataInvalid, JSON.stringify(old));
 }
 
+console.log('\nROUND 59 · A FACTORY RESET THAT RESUMES AN OLDER CLOSE CHECKS THE LIST FIRST');
+// A close left behind by an earlier version (failed, or running and stale)
+// with nothing deleted yet: the list still holds the entries the reset would wipe.
+async function resumeOver({ status = null, closing = {}, listGone = false, wipedAfter = false, parked = false } = {}) {
+  const { state, rpc, profile } = fresh();
+  const PIN = '7391';
+  await rpc('adminCreatePlayer', [S, 'First', 500]);
+  await rpc('adminSetPlayerBank', [S, ...BANK, refOf(await profile(S))]);
+  const row = ((await rpc('adminListPayouts', ['device-0000000001'])).players || []).find((p) => p.playerId === S);
+  const res = await rpc('adminReservePayout', [S, 500, 'req-resume-' + String(status), true, row?.destRev]);
+  const id = res.payout?.id;
+  if (status !== 'reserved') {
+    const list = JSON.parse(await state.get('TRANSACTIONS_LIST') || '[]').map((t) => (t && t.id === id ? { ...t, status } : t));
+    await state.put('TRANSACTIONS_LIST', JSON.stringify(list));
+  }
+  if (listGone) await state.delete('TRANSACTIONS_LIST');
+  await rpc('adminSetDangerPin', [PIN]);
+  const at = Date.now() - 60 * 60_000;
+  await state.put('LEDGER_CLOSING', JSON.stringify({ closeId: 'old-close', at, state: 'failed', ...closing }));
+  if (wipedAfter) await state.put('LEDGER_PERIOD_START', String(at + 1000));
+  if (parked) await state.put('CLOSE_DEFERRED_TXOLDPARK01', JSON.stringify({ id: 'TXOLDPARK01', playerId: S, playerName: 'First', status: 'escalated', type: 'deposit', requestedAmount: 70, createdAt: at }));
+  const reset = await rpc('resetGoogleSheetsDatabase', [PIN]);
+  const listAfter = JSON.parse(await state.get('TRANSACTIONS_LIST') || '[]');
+  const closingAfter = await state.get('LEDGER_CLOSING');
+  const move = await rpc('adminSetPlayerBalance', [S, 900, '', 0, refOf(await profile(S))]);
+  return { res, id, reset, player: await profile(S), kept: listAfter.some((t) => t && t.id === id), record: await state.get('TXREC_' + id),
+    closingAfter, move, restored: listAfter.some((t) => t && t.id === 'TXOLDPARK01') };
+}
+{
+  const n = await resumeOver({ status: null });
+  check('old failed close, an entry whose status is null: refused and named; player, entry and record stay',
+    n.reset.success === false && Array.isArray(n.reset.openEntries) && n.reset.openEntries.some((t) => t.id === n.id) && Boolean(n.player) && n.kept && Boolean(n.record),
+    JSON.stringify({ reset: n.reset, player: Boolean(n.player), kept: n.kept, record: Boolean(n.record) }).slice(0, 300));
+  check('  the old close is called off: the freeze is lifted so the entry can be fixed, and money moves again',
+    n.reset.cancelledClose === true && n.closingAfter === null && n.move.success !== false && n.player?.balance === 900,
+    JSON.stringify({ cancelled: n.reset.cancelledClose, closing: n.closingAfter, move: n.move, bal: n.player?.balance }).slice(0, 300));
+  const r = await resumeOver({ status: 'reserved' });
+  check('old failed close, a reservation still open: also refused and called off; nothing deleted',
+    r.reset.success === false && r.reset.cancelledClose === true && Boolean(r.player) && r.kept && Boolean(r.record), JSON.stringify(r.reset).slice(0, 200));
+  const run = await resumeOver({ status: 7, closing: { state: 'running', at: Date.now() - 60 * 60_000 } });
+  check('old close left running (stale), status a number: refused and called off', run.reset.success === false && run.reset.cancelledClose === true && Boolean(run.player) && run.kept, JSON.stringify(run.reset).slice(0, 200));
+  const pk = await resumeOver({ status: null, parked: true });
+  check('  a deposit parked under the old close goes back into the list when it is called off', pk.reset.success === false && pk.restored === true && pk.closingAfter === null && pk.kept, JSON.stringify({ restored: pk.restored, closing: pk.closingAfter }));
+  const w = await resumeOver({ status: null, wipedAfter: true });
+  check('old close that already wiped the records, list still holding a bad entry: refused, list kept, money stays frozen',
+    w.reset.success === false && w.reset.cancelledClose !== true && w.kept && w.closingAfter !== null && w.move.success === false,
+    JSON.stringify({ reset: w.reset, kept: w.kept, closing: Boolean(w.closingAfter), move: w.move }).slice(0, 300));
+  const wa = await resumeOver({ status: null, closing: { wipedAt: Date.now() - 30 * 60_000 } });
+  check('close marked as wiped by this version, list still holding a bad entry: refused, list kept, money stays frozen',
+    wa.reset.success === false && wa.reset.resumeBlocked === true && wa.kept && wa.closingAfter !== null && wa.move.success === false, JSON.stringify(wa.reset).slice(0, 200));
+  const chain = await resumeOver({ status: null, wipedAfter: true, closing: { at: Date.now() - 10 * 60_000 - 1000, firstAt: Date.now() - 2 * 60 * 60_000 } });
+  check('a resumed chain whose first close wiped before the last resume began: still seen as wiped (firstAt), not called off',
+    chain.reset.success === false && chain.reset.resumeBlocked === true && chain.kept && chain.closingAfter !== null, JSON.stringify(chain.reset).slice(0, 200));
+  const clean = await resumeOver({ status: 'success' });
+  check('control: old close, list holds only finished entries: the reset resumes and completes', clean.reset.success === true && !clean.kept && clean.closingAfter === null, JSON.stringify(clean.reset).slice(0, 200));
+  const gone = await resumeOver({ status: null, listGone: true });
+  check('control: old close that already deleted the list: the reset resumes and completes', gone.reset.success === true && gone.closingAfter === null, JSON.stringify(gone.reset).slice(0, 200));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
