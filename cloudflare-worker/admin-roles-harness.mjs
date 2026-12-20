@@ -46,6 +46,11 @@ await build({
 });
 
 const mf = new Miniflare({
+  // Nothing leaves the machine. LINE answers the way it answers the fake
+  // token these tests carry (401); any other host is refused.
+  outboundService: (req) => /^https:\/\/api(-data)?\.line\.me\//.test(req.url)
+    ? new Response('{"message":"Authentication failed (offline test stub)."}', { status: 401, headers: { 'content-type': 'application/json' } })
+    : new Response('offline test', { status: 503 }),
   modules: true, scriptPath: bundlePath, modulesRoot: outDir,
   compatibilityDate: '2024-09-01', compatibilityFlags: ['nodejs_compat'],
   kvNamespaces: { KV_CACHE: 'ar-c', KV_ORDERS: 'ar-o' },
@@ -276,6 +281,9 @@ console.log('\n[8c] In-flight writes after retirement (Codex Round 14 exit test)
   const s = (await login('superadmin', PW_SUPER))?.session;
   // A player with a balance.
   const P = { shortId: 'PL0000F1', lineUserId: 'Uffff00000000000000000000000000f1', displayName: 'Flight', balance: 5000, registeredAt: 1, updatedAt: 1 };
+  // The account a console row shows; a signed-in console sends it with every
+  // player edit (Codex audit Round 47, R46-04).
+  const SHOWN = { accountId: '', registeredAt: 1 };
   await stub.writeMany([
     [`USER_${P.lineUserId}`, JSON.stringify(P)], [`USER_${P.shortId}`, JSON.stringify(P)],
     [`RAW_LINE_${P.shortId}`, P.lineUserId], ['PLAYERS_LIST', JSON.stringify([P])],
@@ -294,7 +302,7 @@ console.log('\n[8c] In-flight writes after retirement (Codex Round 14 exit test)
   // 1. A balance edit and a receiving-account change pass their session check,
   //    then the login is retired before they write.
   const bankBefore = await bankOf();
-  const balWrite = paused(f, 'adminSetPlayerBalance', [P.shortId, 9999, '', 5000], { 'x-test-pause-ms': '600' });
+  const balWrite = paused(f, 'adminSetPlayerBalance', [P.shortId, 9999, '', 5000, SHOWN], { 'x-test-pause-ms': '600' });
   const bankWrite = paused(f, 'adminSetBankDetails', ['กสิกรไทย', '9999999999', 'ผิดบัญชี'], { 'x-test-pause-ms': '600' });
   await new Promise((r) => setTimeout(r, 150));
   const ret = await sessionRpc(s, 'adminDeleteAccount', ['flightops']);
@@ -331,7 +339,7 @@ console.log('\n[8c] In-flight writes after retirement (Codex Round 14 exit test)
 
   // 4. A current login doing the same paused write still succeeds.
   const s2 = (await login('superadmin', PW_SUPER))?.session;
-  const ok = await paused(s2, 'adminSetPlayerBalance', [P.shortId, 6000, '', 5000], { 'x-test-pause-ms': '300' });
+  const ok = await paused(s2, 'adminSetPlayerBalance', [P.shortId, 6000, '', 5000, SHOWN], { 'x-test-pause-ms': '300' });
   check('a current login\'s paused balance edit still goes through', ok.status === 200 && (await balanceOf()) === 6000, `${ok.status} ${JSON.stringify(ok.body).slice(0, 140)} bal=${await balanceOf()}`);
   const okRole = await paused(s2, 'adminSetAccountRole', ['Admin', 'manager'], { 'x-test-pause-write-ms': '200' });
   check('  and an unchallenged paused login update still saves', okRole.body?.data?.success === true, JSON.stringify(okRole.body).slice(0, 140));

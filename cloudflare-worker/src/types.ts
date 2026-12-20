@@ -87,6 +87,9 @@ export interface LinePostback {
 // ── Application Domain Models ──
 export interface Order {
   orderNumber: string;
+  /** The account openings (PlayerProfile.accountId) the order was settled with (R46-01). */
+  creatorAccountId?: string;
+  matcherAccountId?: string;
   creatorId: string;
   creatorName: string;
   creatorLineUserId?: string;
@@ -193,6 +196,16 @@ export interface PlayerProfile {
   previousBank?: { bankName: string; accountNumber: string; accountName: string } | null;
   registeredAt: number;
   updatedAt: number;
+  /**
+   * Set once when the account is opened (registration or the ledger's create
+   * step) and never changed. A player deleted and registered again gets a new
+   * one, so work read from the old account is refused on the new one even when
+   * both were opened in the same millisecond (R42-01, R42-10). Older records
+   * have none; for them registeredAt is compared instead.
+   */
+  accountId?: string;
+  /** Old records: the account number before accountNumber existed. */
+  bankAccount?: string;
 }
 
 export interface Transaction {
@@ -226,6 +239,8 @@ export interface Transaction {
    * `nextAt` is absent once the retries are used up or have stopped.
    */
   slipRetry?: { attempts: number; nextAt?: number };
+  /** The account a held slip arrived for; a re-check credits only that one (R42-01). */
+  accountRef?: { accountId: string; registeredAt: number };
   timestamp: string;
   type: 'deposit' | 'withdraw' | 'transfer';
   createdAt: number;

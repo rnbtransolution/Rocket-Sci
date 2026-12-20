@@ -118,6 +118,7 @@ async function freshEnv(players, startBalance = 1000) {
       const l = (await rpc('adminListPayouts', ['devListdevListdevList']))?.data;
       args = [args[0], args[1], args[2], args[3] === true, (l?.players || []).find((r) => r.playerId === args[0])?.destRev || 'none'];
     }
+    args = await shownAccount(functionName, args || [], rpc);
     return (await mf.dispatchFetch('http://localhost/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },
@@ -239,6 +240,8 @@ console.log('\nADMIN DOUBLE-CLICKS APPROVE ON A DEPOSIT');
     id: 'TX123456', playerId: P.shortId, lineUserId: P.lineUserId, playerName: P.name,
     requestedAmount: 1000, actualAmount: 0, status: 'escalated', type: 'deposit',
     timestamp: '00:00', createdAt: CREATED_AT,
+    // The account the slip arrived for, as every held slip records it (R44-02).
+    accountRef: { accountId: '', registeredAt: CREATED_AT },
   }]));
   // No reference on record, so the admin types the slip's bank reference.
   const noRef = await env.rpc('adminApproveTransaction', ['TX123456']);
@@ -365,3 +368,19 @@ console.log('\nSETTLE WITH A BLANK FLIGHT TIME');
 
 console.log(`\nRESULT\n  ${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);
+
+// Every caller sends the account it was looking at (Round 50, R46-04 rest),
+// as the console does from its player list. A call here that leaves it out
+// acts like a console that has just loaded the list; a call that sends one,
+// old or current, is passed on unchanged.
+async function shownAccount(functionName, args, send) {
+  const at = { adminSetPlayerBalance: 4, adminSetPlayerBank: 4, adminUpdatePlayerName: 2, adminDeletePlayer: 1 }[functionName];
+  if (at === undefined || args.length > at) return args;
+  const r = await send('getDashboardData', []);
+  const d = [r, r?.body, r?.data, r?.body?.data, r?.data?.data].find((x) => x && Array.isArray(x.players)) || {};
+  const p = [...(d.players || []), ...(d.playersHeld || [])].find((x) => x && [x.id, x.shortId, x.lineUserId].includes(args[0]));
+  const out = [...args];
+  while (out.length < at) out.push(undefined);
+  out[at] = { accountId: p?.accountId || '', registeredAt: p?.registeredAt || 0 };
+  return out;
+}

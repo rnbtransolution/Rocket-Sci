@@ -52,7 +52,7 @@ await build({
   logLevel: 'error',
 });
 
-const players = [1, 2, 3].map((n) => ({ shortId: `PL00000${n}`, lineUserId: `Ubbbbb000000000${n}`, name: `P${n}` }));
+const players = [1, 2, 3].map((n) => ({ shortId: `PL00000${n}`, lineUserId: `U${'b'.repeat(26)}00000${n}`, name: `P${n}` }));
 const prof = (p, bal) => ({ shortId: p.shortId, lineUserId: p.lineUserId, displayName: p.name, balance: bal, registeredAt: 1, updatedAt: 1 });
 const RANGES = [[350, 400], [300, 340], [340, 350]];
 const STAKES = [500, 1000, 333, 2500, 700, 4000];
@@ -116,6 +116,7 @@ const call = async (functionName, args) => {
   }
   // The console sends the balance it showed; absolute edits need it now.
   if (functionName === 'adminSetPlayerBalance' && args.length < 4) { const __d = (await call('getDashboardData', [])).data; const __pl = (__d?.players || []).find((p) => p && [p.id, p.shortId, p.lineUserId].includes(args[0])); args = [...args.slice(0, 3), Number(__pl?.balance) || 0]; }
+  args = await shownAccount(functionName, args || [], call);
   const r = await mf.dispatchFetch('http://localhost/api/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },
@@ -491,3 +492,19 @@ await mf.dispose();
 rmSync(outDir, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
+
+// Every caller sends the account it was looking at (Round 50, R46-04 rest),
+// as the console does from its player list. A call here that leaves it out
+// acts like a console that has just loaded the list; a call that sends one,
+// old or current, is passed on unchanged.
+async function shownAccount(functionName, args, send) {
+  const at = { adminSetPlayerBalance: 4, adminSetPlayerBank: 4, adminUpdatePlayerName: 2, adminDeletePlayer: 1 }[functionName];
+  if (at === undefined || args.length > at) return args;
+  const r = await send('getDashboardData', []);
+  const d = [r, r?.body, r?.data, r?.body?.data, r?.data?.data].find((x) => x && Array.isArray(x.players)) || {};
+  const p = [...(d.players || []), ...(d.playersHeld || [])].find((x) => x && [x.id, x.shortId, x.lineUserId].includes(args[0]));
+  const out = [...args];
+  while (out.length < at) out.push(undefined);
+  out[at] = { accountId: p?.accountId || '', registeredAt: p?.registeredAt || 0 };
+  return out;
+}

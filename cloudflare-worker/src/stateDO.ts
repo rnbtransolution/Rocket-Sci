@@ -1,6 +1,11 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Env } from './types.js';
 import { slipRefAlias, slipRefExact } from './slipRef.js';
+import { isLineUserId } from './lineId.js';
+import { balanceReadable, balanceInRange, stakeOf, toSatang, fromSatang, wholeSatang, amountInput } from './balance.js';
+import { payoutNumberOf, splitProblem, mergeSplit } from './playerRecord.js';
+import { hasDuplicateKeys } from './rawJson.js';
+import { OPEN_TX_STATUSES, txStillOpen } from './txStatus.js';
 
 /**
  * ─────────────────────────────────────────────────────────────────────────────
@@ -141,15 +146,16 @@ class StateRows {
 /** Order statuses after which an order can never move money again. */
 const TERMINAL_ORDER_STATUSES = new Set(['cancelled', 'settled', 'resolved', 'void']);
 
+/** The fields of an order that name its two players. */
+const PARTY_FIELDS = new Set(['creatorId', 'creatorLineUserId', 'matcherId', 'matcherLineUserId']);
+const PARTY_FIELDS_FOLDED = new Set([...PARTY_FIELDS].map((f) => f.toLowerCase()));
+
+/** Order statuses that no longer hold a stake: finished, or the paired mirror of another order. */
+const STAKE_FREE_STATUSES = new Set([...TERMINAL_ORDER_STATUSES, 'matched_paired']);
+
 /** Index lists that hold live orders. They are never capped: dropping an entry strands its stake. */
 const UNCAPPED_LISTS = new Set(['PENDING_ORDERS_LIST', 'MATCHED_ORDERS_LIST']);
 
-/**
- * Transactions still awaiting an admin decision are never trimmed out of the
- * ledger. 'reserved' = a payout whose points are held; 'sending' = one operator
- * has taken it and may be transferring the money right now.
- */
-const OPEN_TX_STATUSES = new Set(['pending', 'escalated', 'reserved', 'sending']);
 const TX_LIST_KEEP_FINAL = 500;
 
 export interface TxnBalanceOp {
@@ -172,6 +178,58 @@ export interface TxnBalanceOp {
    * differs at commit time, nothing is written ('destination_changed').
    */
   expectDestination?: { bankName: string; accountNumber: string; accountName: string };
+  /**
+   * Refuse ('invalid_line_id') when the player's owner field looks like a LINE
+   * id (starts with U) but is not one. Staff money edits set it (R34-07).
+   * A hand-made id that happens to start with U names itself and passes.
+   */
+  rejectMalformedLine?: boolean;
+  /**
+   * The account the caller read, by its accountId (or registeredAt for an
+   * older record). A player deleted and registered again in between is a new
+   * account: the op is refused ('stale_account') instead of landing on it
+   * (R42-01).
+   */
+  expectAccount?: AccountRef;
+  /**
+   * For an entry that predates expectAccount: the time it was made. An
+   * account opened after it (deleted and registered again since) is a
+   * different one and is refused ('stale_account') (R44-01, R44-02).
+   */
+  openedBy?: number;
+}
+
+/** Which opening of an account a caller read (see PlayerProfile.accountId). */
+export interface AccountRef { accountId?: string; registeredAt?: number }
+
+/** Is `p` a different opening of the account than `want` names? */
+function otherAccount(p: any, want: AccountRef | undefined | null): boolean {
+  if (!want || typeof want !== 'object') return false;
+  const have = typeof p?.accountId === 'string' ? p.accountId : '';
+  const asked = typeof want.accountId === 'string' ? want.accountId : '';
+  if (have || asked) return have !== asked;
+  return (Number(p?.registeredAt) || 0) !== (Number(want.registeredAt) || 0);
+}
+
+
+/** A new account's opening id. */
+function newAccountId(): string {
+  return crypto.randomUUID();
+}
+
+/**
+ * What a directory row says about a player's money and payout account. Two
+ * rows of one player with different signatures cannot both be right
+ * (R44-03, R46-07); the display name may differ.
+ */
+function directoryRowSignature(e: any): string {
+  const bal = amountInput(e?.balance === undefined ? 0 : e.balance);
+  return JSON.stringify([
+    bal === null ? 'unreadable' : toSatang(bal),
+    String(e?.bankName || ''), payoutNumberOf(e), String(e?.accountName || ''),
+    String(e?.shortId || e?.id || ''), String(e?.lineUserId || ''),
+    typeof e?.accountId === 'string' ? e.accountId : '',
+  ]);
 }
 
 export interface TxnSettleSpec {
@@ -283,6 +341,19 @@ export interface TxnSpec {
   lists?: TxnListOp[];
   transactions?: TxnTransactionOp[];
   journal?: TxnJournalSpec;
+  /**
+   * Add a new player in this commit. Refused ('player_exists') if any record
+   * already holds its short id or LINE id. A balance op naming the same id
+   * sets its starting credit from 0.
+   */
+  create?: { profile: Record<string, unknown> };
+  /**
+   * A one-off receipt key. Refused ('claimed') if already used. On commit the
+   * DO stores CLAIM_<receipt> with the ids of the entries and the balances
+   * this commit wrote, so a caller whose answer was lost can recover exactly
+   * what was committed (R33-03).
+   */
+  receipt?: string;
 }
 
 export interface TxnBalanceResult {
@@ -306,6 +377,11 @@ export interface TxnResult {
   transactions: Record<string, any>;
   /** Every key written, for the Worker's best-effort KV mirror. */
   writes: Array<[string, string]>;
+  /**
+   * Set by StateStore when the call to the Durable Object failed after it was
+   * sent: the commit may or may not have happened. Never set on a refusal.
+   */
+  uncertain?: boolean;
 }
 
 class TxnAbort extends Error {
@@ -321,80 +397,14 @@ export function bangkokDayOf(ms: number): string {
 }
 
 function money(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
-/**
- * Collapse duplicate player records in PLAYERS_LIST by LINE user id / short id.
- * Mirrors deduplicatePlayers() in queueHandler.ts, which cannot be imported here
- * (the DO is a separate entrypoint with no access to the app's module graph).
- * The newest record wins on conflict because callers append before merging.
- */
-function dedupeProfiles(list: any[]): any[] {
-  const map = new Map<string, any>();
-  for (const p of list) {
-    if (!p || typeof p !== 'object') continue;
-    const lineId = typeof p.lineUserId === 'string' && p.lineUserId.startsWith('U') ? p.lineUserId : '';
-    const shortId = typeof p.shortId === 'string' && p.shortId.startsWith('PL') ? p.shortId : '';
-    const primaryKey = lineId || shortId || p.id;
-    if (!primaryKey) continue;
-
-    let existingKey: string | null = null;
-    for (const [k, val] of map.entries()) {
-      if (
-        k === primaryKey ||
-        (lineId && val.lineUserId === lineId) ||
-        (shortId && (val.shortId === shortId || val.id === shortId))
-      ) {
-        existingKey = k;
-        break;
-      }
-    }
-
-    if (!existingKey) {
-      map.set(primaryKey, {
-        ...p,
-        id: shortId || p.id || primaryKey,
-        shortId: shortId || p.shortId || p.id || primaryKey,
-        updatedAt: Number(p.updatedAt) || 0,
-      });
-      continue;
-    }
-
-    const existing = map.get(existingKey);
-    const exAt = Number(existing.updatedAt) || 0;
-    const inAt = Number(p.updatedAt) || 0;
-    const exBal = Number(existing.balance) || 0;
-    const inBal = p.balance !== undefined && !Number.isNaN(Number(p.balance)) ? Number(p.balance) : exBal;
-    const chosenBal = exAt > 0 && inAt > 0
-      ? (inAt >= exAt ? inBal : exBal)
-      : (inAt > 0 ? inBal : (exAt > 0 ? exBal : inBal));
-
-    map.set(existingKey, {
-      ...existing,
-      ...p,
-      id: shortId || p.shortId || existing.shortId || existing.id || primaryKey,
-      shortId: shortId || p.shortId || existing.shortId || existing.id || primaryKey,
-      lineUserId: lineId || existing.lineUserId || '',
-      name: p.displayName || p.name || existing.displayName || existing.name || 'ผู้เล่น',
-      displayName: p.displayName || p.name || existing.displayName || existing.name || 'ผู้เล่น',
-      balance: chosenBal,
-      bankName: p.bankName || existing.bankName || '',
-      accountNumber: p.accountNumber || p.bankAccount || existing.accountNumber || existing.bankAccount || '',
-      bankAccount: p.bankAccount || p.accountNumber || existing.bankAccount || existing.accountNumber || '',
-      accountName: p.accountName || existing.accountName || p.displayName || p.name || '',
-      registeredAt: existing.registeredAt || p.registeredAt || Date.now(),
-      updatedAt: Math.max(exAt, inAt),
-    });
-  }
-  return Array.from(map.values());
+  return fromSatang(toSatang(n));
 }
 
 /** Writes a console session may only make through asActor (see there). */
 const ACTOR_CHECKED_METHODS = new Set([
   'put', 'delete', 'writeMany', 'putIfAbsent', 'compareAndPut',
   'txn', 'saveProfile', 'upsertTransaction', 'patchTransactionStatus',
-  'periodClose', 'parkMatched', 'removeInFlight', 'manageGroup',
+  'periodClose', 'parkMatched', 'removeInFlight', 'manageGroup', 'deletePlayer', 'editPlayer',
 ]);
 
 export class RocketStateDO extends DurableObject<Env> {
@@ -823,7 +833,7 @@ export class RocketStateDO extends DurableObject<Env> {
     let finals = 0;
     const keepFinal = Math.max(limit, TX_LIST_KEEP_FINAL);
     const merged = [incoming, ...list.filter((t) => t && t.id !== incoming.id)].filter((t) => {
-      if (OPEN_TX_STATUSES.has(String(t.status))) return true;
+      if (txStillOpen(t)) return true;
       finals++;
       return finals <= keepFinal;
     });
@@ -964,65 +974,18 @@ export class RocketStateDO extends DurableObject<Env> {
   }
 
   /**
-   * Persist a player profile across ALL of its keys in one atomic commit:
-   *   USER_<lineUserId>, USER_<shortId>, RAW_LINE_<shortId> and the
-   *   PLAYERS_LIST directory entry the Admin Console actually reads.
-   *
-   * These were previously four independent read-modify-write operations. Two
-   * overlapping calls (e.g. an approval in the Admin Console racing a deposit
-   * from LINE OA) could interleave so that the directory showed one balance
-   * while the canonical profile key held another — the two platforms then
-   * displayed different balances for the same player until something forced a
-   * rewrite. Doing it here makes every key agree at all times.
+   * Retired (R40-01, R40-02): always refuses, writing nothing. It saved a
+   * whole profile copy, so a copy read before a delete re-created the player
+   * with the balance it had, and a copy read before a payout-account change
+   * put the old account back. A stored player is changed with editPlayer
+   * (only the named fields, from the stored record); a LINE player is created
+   * by registerLinePlayer and a console player by txn (spec.create), both
+   * starting from the ledger's own values. Kept so a Worker from before this
+   * change, still running during a deploy, gets a refusal and not an error.
    */
-  async saveProfile(profileJson: string, entryJson: string, limit = 5000): Promise<string | null> {
+  async saveProfile(_profileJson: string, _entryJson: string, _limit = 5000, _createOnly = false): Promise<string | null> {
     await this.ready;
-    let profile: any;
-    let entry: any;
-    try {
-      profile = JSON.parse(profileJson);
-      entry = JSON.parse(entryJson);
-    } catch (_) {
-      return null;
-    }
-    if (!profile || typeof profile !== 'object') return null;
-
-    // The balance is NOT the caller's to write. Callers save a profile they read
-    // some time ago (to change a name or bank details); its balance is a stale
-    // snapshot, and writing it back silently undid any bet, payout or deposit
-    // committed in between. Credit moves only through txn(). A profile with no
-    // stored record (a brand-new player) keeps the balance it was created with.
-    const existing = this.resolveProfile(profile.shortId, profile.lineUserId);
-    if (existing) {
-      profile.balance = existing.balance;
-      if (existing._rev) profile._rev = existing._rev; else delete profile._rev;
-      if (entry && typeof entry === 'object') entry.balance = existing.balance;
-    }
-    profileJson = JSON.stringify(profile);
-
-    const writes: Array<[string, string]> = [];
-    if (typeof profile.lineUserId === 'string' && profile.lineUserId.startsWith('U')) {
-      writes.push([`USER_${profile.lineUserId}`, profileJson]);
-    }
-    if (profile.shortId) {
-      writes.push([`USER_${profile.shortId}`, profileJson]);
-      if (typeof profile.lineUserId === 'string' && profile.lineUserId.startsWith('U')) {
-        writes.push([`RAW_LINE_${profile.shortId}`, profile.lineUserId]);
-      }
-    }
-
-    // Directory update: merge into PLAYERS_LIST as part of the same commit.
-    let list: any[] = [];
-    const row = this.cache.get('PLAYERS_LIST');
-    if (row) {
-      try { list = JSON.parse(row.v) || []; } catch (_) { list = []; }
-    }
-    list.push(entry || {});
-    const merged = dedupeProfiles(list).slice(-limit);
-    writes.push(['PLAYERS_LIST', JSON.stringify(merged)]);
-
-    this.commit(writes.map(([k, v]) => [k, v, 0] as [string, string, number]));
-    return profileJson;
+    return null;
   }
 
   /** Append a chat log entry, capped at `limit`. */
@@ -1122,6 +1085,8 @@ export class RocketStateDO extends DurableObject<Env> {
    *   wipe   → delete every permanent record and day index in one SQL
    *            transaction and start a new coverage period.
    *   count  → remaining rows per prefix / key, for the final check.
+   *   fence  → a revision that separates everything before from everything
+   *            after, sent to the Sheets mirror with its reset (R33-04).
    *   fail   → the close did not verify: stay frozen, marked failed, so the
    *            next reset resumes it. Nothing unfreezes on its own.
    *   end    → only after verification: put the parked entries back (they
@@ -1141,8 +1106,11 @@ export class RocketStateDO extends DurableObject<Env> {
       }
       if (!closing) {
         // A resumed close skips this: its list may already be half deleted.
+        // The same rule as the list trims: an entry whose status is not text
+        // may still hold money, so it blocks the reset as an open one does,
+        // instead of being wiped with its evidence (Round 55 review).
         const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
-        const open = list.filter((t) => t && OPEN_TX_STATUSES.has(String(t.status)))
+        const open = list.filter((t) => t && txStillOpen(t))
           .map((t) => ({ id: t.id, status: t.status, playerName: t.playerName || '', amount: Number(t.requestedAmount) || 0, type: t.type || '' }));
         if (open.length > 0) return JSON.stringify({ ok: false, reason: 'open_entries', open });
       }
@@ -1174,6 +1142,17 @@ export class RocketStateDO extends DurableObject<Env> {
       else apply();
       this.commit([['LEDGER_RECORDS_SINCE', String(now), 0], ['LEDGER_PERIOD_START', String(now), 0]]);
       return this.periodClose('count', JSON.stringify(['TXREC_', 'TXDAY_']));
+    }
+    if (action === 'fence') {
+      // A revision above every record written before this point and below
+      // every one written after it. The Sheets mirror is told this number at
+      // its reset and refuses any copy at or below it: a balance or entry from
+      // before the reset that arrives late (queued, throttled, retried) can no
+      // longer bring a wiped player back (R33-04). One counter, this object's
+      // own, so no two clocks are compared.
+      const rev = this.nextRev();
+      this.commit([['LEDGER_REV', String(rev), 0], ['SHEET_FENCE_REV', String(rev), 0]]);
+      return JSON.stringify({ ok: true, rev });
     }
     if (action === 'fail') {
       this.commit([['LEDGER_CLOSING', JSON.stringify({ ...closing, state: 'failed', failedAt: Date.now(), why: String(arg?.why || '').slice(0, 300) }), 0]]);
@@ -1339,13 +1318,48 @@ export class RocketStateDO extends DurableObject<Env> {
     for (const [key, value, exp] of rows) this.cache.set(key, { v: value, exp });
   }
 
+  /** Delete keys and write rows as one storage transaction. */
+  private commitWithDeletes(rows: Array<[string, string, number]>, deletes: string[]): void {
+    const sql = this.ctx.storage.sql;
+    const apply = () => {
+      for (const key of deletes) sql.exec('DELETE FROM state WHERE k = ?;', key);
+      for (const [key, value, exp] of rows) {
+        sql.exec(
+          'INSERT INTO state (k, v, exp) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, exp = excluded.exp;',
+          key, value, exp
+        );
+      }
+    };
+    const storage: any = this.ctx.storage;
+    if (typeof storage.transactionSync === 'function') storage.transactionSync(apply);
+    else apply();
+    for (const key of deletes) this.cache.delete(key);
+    for (const [key, value, exp] of rows) this.cache.set(key, { v: value, exp });
+  }
+
   /** Store a value only if the key is not already present (legacy KV adoption). */
-  async putIfAbsent(key: string, value: string): Promise<string> {
+  async putIfAbsent(key: string, value: string, expiresAt = 0): Promise<string> {
     await this.ready;
     const existing = this.live(key);
     if (existing !== null) return existing;
-    this.commit([[key, value, 0]]);
+    this.commit([[key, value, Number(expiresAt) || 0]]);
     return value;
+  }
+
+  /**
+   * Is the record filed under `short`, whose own owner field is `owner`, this
+   * LINE user's?
+   *
+   * A record that names an owner answers for itself: it is this user's only
+   * if it names this LINE id. A hand-made player names itself (PL123456) and
+   * another LINE user names theirs, so neither can be claimed through a
+   * RAW_LINE link, stale or not (audit R33-02). Only a legacy record that
+   * names no owner at all falls back to RAW_LINE_<short>.
+   */
+  private shortBelongsTo(short: string, owner: unknown, line: string): boolean {
+    const o = typeof owner === 'string' ? owner.trim() : '';
+    if (o) return o === line;
+    return Boolean(short) && this.live(`RAW_LINE_${short}`) === line;
   }
 
   /**
@@ -1353,58 +1367,1000 @@ export class RocketStateDO extends DurableObject<Env> {
    * USER_<lineUserId> and USER_<shortId> are kept identical by every write
    * below; for legacy data where they differ, the newer `updatedAt` wins
    * (never the larger balance — a bet makes the newer balance smaller).
+   *
+   * Identity evidence that disagrees is refused, never resolved by picking a
+   * side (R33-02): it throws TxnAbort('identity_conflict').
    */
   private resolveProfile(shortIdIn?: string | null, lineIdIn?: string | null, allowDirectory = true): any | null {
-    let line = typeof lineIdIn === 'string' && lineIdIn.startsWith('U') ? lineIdIn : '';
-    if (!line && typeof shortIdIn === 'string' && shortIdIn.startsWith('U')) line = shortIdIn;
-    let short = typeof shortIdIn === 'string' && shortIdIn.startsWith('PL') ? shortIdIn : '';
-    if (!line && short) line = this.live(`RAW_LINE_${short}`) || '';
+    const explicitLine = typeof lineIdIn === 'string' && lineIdIn.startsWith('U')
+      ? lineIdIn
+      : (typeof shortIdIn === 'string' && shortIdIn.startsWith('U') ? shortIdIn : '');
+    // New short ids are PL…; players made by the old console carry a two-letter
+    // id such as AB123456. Those must resolve too, or a balance op on them fails
+    // with player_not_found after the profile save has already written it.
+    const shortGiven = typeof shortIdIn === 'string' && shortIdIn && !shortIdIn.startsWith('U') ? shortIdIn : '';
+    let short = shortGiven;
+    let line = explicitLine;
+    const recShort = short ? this.liveJson<any>(`USER_${short}`) : null;
 
-    const byLine = line ? this.liveJson(`USER_${line}`) : null;
+    if (!line && short) {
+      // Short id only. The record's own owner field decides who it is; the
+      // RAW_LINE link is used only for a legacy record that names no owner,
+      // or when there is no record under the short id at all.
+      const owner = recShort && typeof recShort.lineUserId === 'string' ? recShort.lineUserId.trim() : '';
+      if (owner) line = owner.startsWith('U') ? owner : '';
+      else line = this.live(`RAW_LINE_${short}`) || '';
+    }
+
+    // An unreadable record on either key stops the lookup (R36-06).
+    if (short && this.unreadable(`USER_${short}`)) throw new TxnAbort('corrupt_record', `USER_${short}`);
+    if (line && this.unreadable(`USER_${line}`)) throw new TxnAbort('corrupt_record', `USER_${line}`);
+    const byLine = line ? this.liveJson<any>(`USER_${line}`) : null;
+    // The record filed under a LINE id must name that LINE user (or, legacy,
+    // nobody). One that names another owner is not this user's account and
+    // must never lead to the owner it names (R36-01).
+    if (byLine && this.ownerOf(byLine) && this.ownerOf(byLine) !== line) {
+      throw new TxnAbort('identity_conflict', `USER_${line} names ${this.ownerOf(byLine)}`);
+    }
+    // A link from a short id to a LINE user whose own record is filed under a
+    // different short id is stale: refuse rather than move money to them.
+    if (!explicitLine && short && byLine && typeof byLine.shortId === 'string' && byLine.shortId && byLine.shortId !== short) {
+      throw new TxnAbort('identity_conflict', `${short} links to ${line}, filed under ${byLine.shortId}`);
+    }
+    // Both ids named, the LINE user's record is filed under another short id,
+    // and the named one is held by someone else: the pair is not one player.
+    // (An old short id of this user that nothing else holds still resolves to
+    // their record.) R34-01: a Worker hint must never pick the account.
+    if (explicitLine && shortGiven && byLine && typeof byLine.shortId === 'string' && byLine.shortId &&
+        byLine.shortId !== shortGiven && this.shortHeldByOther(shortGiven, explicitLine)) {
+      throw new TxnAbort('identity_conflict', `${shortGiven} is held by another player; ${explicitLine} is filed under ${byLine.shortId}`);
+    }
     if (!short && byLine && typeof byLine.shortId === 'string') short = byLine.shortId;
-    let byShort = short ? this.liveJson(`USER_${short}`) : null;
+    let byShort = short ? (short === shortGiven ? recShort : this.liveJson<any>(`USER_${short}`)) : null;
     // A short id is derived from the LINE id and can collide; never let another
-    // player's short-id record stand in for this one.
-    if (byShort && line && byShort.lineUserId && String(byShort.lineUserId).startsWith('U') && byShort.lineUserId !== line) {
+    // player's short-id record stand in for this one (R32-01, R33-02).
+    if (byShort && line && !this.shortBelongsTo(short, byShort.lineUserId, line)) {
+      // The caller named both ids and they belong to different players.
+      if (explicitLine && shortGiven) throw new TxnAbort('identity_conflict', `${shortGiven} is not ${explicitLine}'s`);
       byShort = null;
     }
 
-    let profile: any = null;
+    // The two records of one player must agree; the list and the reads hold
+    // a pair that does not, and the ledger refuses it (R44-08).
     if (byLine && byShort) {
-      profile = (Number(byShort.updatedAt) || 0) > (Number(byLine.updatedAt) || 0)
-        ? { ...byLine, ...byShort }
-        : { ...byShort, ...byLine };
-    } else {
-      profile = byLine || byShort;
+      const why = splitProblem(byLine, byShort);
+      if (why) throw new TxnAbort('corrupt_record', why);
     }
+    let profile: any = mergeSplit(byLine, byShort);
 
     if (!profile && allowDirectory) {
       const list = this.liveJson<any[]>('PLAYERS_LIST') || [];
-      const entry = list.find((p) =>
-        p && ((line && p.lineUserId === line) || (short && (p.shortId === short || p.id === short)))
+      const entries = (Array.isArray(list) ? list : []).filter((p) =>
+        p && typeof p === 'object' && ((line && p.lineUserId === line) ||
+              (short && (p.shortId === short || p.id === short) && (!line || this.shortBelongsTo(short, p.lineUserId, line))))
       );
+      // The directory is evidence only when it is unambiguous, by the same
+      // rule the player list and LINE registration use (R44-03, R46-07).
+      const evidence = this.directoryEvidence(entries);
+      if (evidence.reason) throw new TxnAbort(evidence.reason, `directory rows of ${short || line}: ${evidence.why}`);
+      const entry = entries[0];
       if (entry) {
         profile = {
           shortId: entry.shortId || entry.id || short,
           lineUserId: entry.lineUserId || line,
           displayName: entry.displayName || entry.name || 'ผู้เล่น',
-          balance: Number(entry.balance) || 0,
+          balance: amountInput(entry.balance === undefined ? 0 : entry.balance) as number,
           bankName: entry.bankName || '',
-          accountNumber: entry.accountNumber || entry.bankAccount || '',
+          accountNumber: payoutNumberOf(entry) || '',
           accountName: entry.accountName || entry.displayName || entry.name || '',
           registeredAt: Number(entry.registeredAt) || Date.now(),
           updatedAt: Number(entry.updatedAt) || 0,
+          // Restored from the list: a new opening of the account, so a slip
+          // or a screen read before can be told apart from it (R44-03).
+          accountId: newAccountId(),
         };
       }
     }
     if (!profile) return null;
 
     profile.shortId = profile.shortId || short || (line ? `PL${line.slice(-6).toUpperCase()}` : '');
-    if (!(typeof profile.lineUserId === 'string' && profile.lineUserId.startsWith('U')) && line) {
-      profile.lineUserId = line;
-    }
+    // Only a record with no owner recorded is given this LINE id.
+    const ownerNow = typeof profile.lineUserId === 'string' ? profile.lineUserId.trim() : '';
+    if (!ownerNow && line) profile.lineUserId = line;
     profile.balance = Number(profile.balance) || 0;
     return profile;
+  }
+
+  /**
+   * Find a LINE user's player, or register them, in one step (R33-01, R33-07).
+   *
+   * Everything runs inside this object between two awaits, so two
+   * registrations can never pick the same short id. A short id is free only
+   * when nothing holds it: no USER_ record, no RAW_LINE link and no directory
+   * entry, whoever the owner. Missing data is never read as "free".
+   * Returns { ok, status: 'existing' | 'restored' | 'created', profile } or
+   * { ok: false, reason }.
+   */
+  /** Short ids a LINE user may be filed under, shortest first. */
+  private lineCandidates(line: string): string[] {
+    return [6, 8, 10, 12, 16, 33].map((n) => `PL${line.slice(-n).toUpperCase()}`);
+  }
+
+  /**
+   * This LINE user's stored player: their own record, or a legacy one that
+   * is theirs. Throws TxnAbort when the answer is not clear-cut:
+   *  - corrupt_record: a record that would decide it cannot be read (R36-06);
+   *  - owner_review: their LINE record names someone else (R36-01), or more
+   *    than one short id is theirs (R34-04, R36-05). Every such id is counted
+   *    first, the six derived candidates and any other record naming them,
+   *    and only a single one is used. Nothing is merged.
+   */
+  private ownProfileOf(line: string): any | null {
+    const resolveOrReview = (short: string | null): any => {
+      try {
+        const found = this.resolveProfile(short, line, false);
+        if (found) return found;
+      } catch (err) {
+        if (err instanceof TxnAbort && err.reason === 'corrupt_record') throw err;
+        throw new TxnAbort('owner_review', err instanceof TxnAbort ? err.detail : String(err));
+      }
+      throw new TxnAbort('owner_review', `${short || line} does not resolve`);
+    };
+    if (this.unreadable(`USER_${line}`)) throw new TxnAbort('corrupt_record', `USER_${line}`);
+    const filed = this.liveJson<any>(`USER_${line}`);
+    const owned = this.shortsOwnedBy(line);
+    const linked = this.legacyLinksTo(line);
+    if (filed) {
+      const owner = this.ownerOf(filed);
+      if (owner && owner !== line) throw new TxnAbort('owner_review', `USER_${line} names ${owner}`);
+      // Any other record naming this user, or an ownerless one linked to
+      // them, means the account is split: not answered with one part (R38-05).
+      const mine = String(filed.shortId || '');
+      const others = [...new Set([...owned, ...linked])].filter((x) => x !== mine);
+      if (others.length > 0) throw new TxnAbort('owner_review', `${line} is filed under ${mine || 'no id'} and also named by ${others.join(', ')}`);
+      return resolveOrReview(null);
+    }
+    const candidates = this.lineCandidates(line);
+    const theirs = new Set<string>();
+    for (const c of candidates) {
+      if (this.unreadable(`USER_${c}`)) throw new TxnAbort('corrupt_record', `USER_${c}`);
+      const rec = this.liveJson<any>(`USER_${c}`);
+      if (rec && this.shortBelongsTo(c, rec.lineUserId, line)) theirs.add(c);
+    }
+    for (const s2 of owned) theirs.add(s2);
+    // An ownerless record outside the derived ids, linked only by RAW_LINE:
+    // a link alone never picks the account (R38-05), so a person decides.
+    const linkOnly = linked.filter((x) => !candidates.includes(x) && !theirs.has(x));
+    if (linkOnly.length > 0) throw new TxnAbort('owner_review', `${line} is linked to ownerless ${linkOnly.join(', ')}`);
+    if (theirs.size > 1) throw new TxnAbort('owner_review', `${line} is named by ${[...theirs].join(', ')}`);
+    if (theirs.size === 1) return resolveOrReview([...theirs][0]);
+    return null;
+  }
+
+  /** Is anything holding this short id: a USER_ record, a RAW_LINE link or a directory entry? */
+  private shortIdHeld(c: string, dir: any[]): boolean {
+    return this.live(`USER_${c}`) !== null || this.live(`RAW_LINE_${c}`) !== null ||
+      dir.some((p) => p && (p.shortId === c || p.id === c));
+  }
+
+  /** The owner a stored record names, trimmed ('' for none). */
+  private ownerOf(rec: any): string {
+    return rec && typeof rec.lineUserId === 'string' ? rec.lineUserId.trim() : '';
+  }
+
+  /**
+   * Is a stored value present but unreadable (bad JSON, or the wrong shape)?
+   * Such a value is evidence nobody can read yet, never "nothing there": it
+   * is not written over and the step that would is refused (R36-06).
+   */
+  private unreadable(key: string, wantArray = false): boolean {
+    const raw = this.live(key);
+    if (raw === null) return false;
+    try {
+      const v = JSON.parse(raw);
+      if (wantArray) {
+        if (!Array.isArray(v)) return true;
+        // Every directory row must be a player row with a usable balance.
+        if (key === 'PLAYERS_LIST') {
+          return v.some((r) => r !== null && (typeof r !== 'object' || Array.isArray(r) || !balanceReadable(r.balance)));
+        }
+        return false;
+      }
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) return true;
+      // A player record whose balance is not a number cannot say what the
+      // player holds: "bad" read as 0 was then credited or deleted (R38-06).
+      return key.startsWith('USER_') && !balanceReadable(v.balance);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /**
+   * Why this player's LINE id is waiting for an owner's review, or '' when
+   * it is not: the same test a registration runs (ownProfileOf), so a LINE
+   * user who cannot register because their records are split cannot be
+   * debited or given a new payout account by id either (R40-09). Credits
+   * still land: a refund owed is never held back by the review.
+   */
+  private ownerReviewOf(profile: any): string {
+    const line = typeof profile?.lineUserId === 'string' ? profile.lineUserId.trim() : '';
+    if (!line.startsWith('U') || line === profile?.shortId) return '';
+    try {
+      this.ownProfileOf(line);
+      return '';
+    } catch (err) {
+      if (err instanceof TxnAbort && err.reason === 'owner_review') return err.detail || line;
+      throw err;
+    }
+  }
+
+  /**
+   * Is the directory unreadable for these players? The list itself must be a
+   * list, every row must be a player row (a row that is not cannot be told
+   * apart, so it may be theirs), and the rows naming any of these ids must
+   * have a readable balance. Another player's row with a bad balance does not
+   * count: the ledger updates rows in place, so that row is kept exactly as
+   * it is and no longer stops every other player's credit (R40-13).
+   */
+  private directoryUnreadableFor(ids: string[]): boolean {
+    const raw = this.live('PLAYERS_LIST');
+    if (raw === null) return false;
+    let v: any;
+    try { v = JSON.parse(raw); } catch (_) { return true; }
+    if (!Array.isArray(v)) return true;
+    const want = new Set(ids.filter(Boolean));
+    return v.some((r) => {
+      if (r === null) return false;
+      if (typeof r !== 'object' || Array.isArray(r)) return true;
+      const mine = [r.shortId, r.id, r.lineUserId].some((x) => typeof x === 'string' && want.has(x.trim()));
+      return mine && !balanceReadable(r.balance);
+    });
+  }
+
+  /**
+   * Write `entry` over every directory row of this player (any row naming one
+   * of `ids`), or add it when there is none. Only the first row used to be
+   * updated, so a second row of the same player kept an old name and balance
+   * that the console then listed (R42-07). Other players' rows are untouched.
+   */
+  private upsertDirectory(list: any[], ids: string[], entry: any): void {
+    const want = new Set(ids.filter(Boolean));
+    let hit = false;
+    list.forEach((r, i) => {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) return;
+      if ([r.shortId, r.id, r.lineUserId].some((x) => typeof x === 'string' && want.has(x.trim()))) {
+        list[i] = { ...r, ...entry };
+        hit = true;
+      }
+    });
+    if (!hit) list.push(entry);
+  }
+
+  /** Refuse ('corrupt_record') if any USER_ key or the directory about to be written is unreadable. */
+  private assertReadable(keys: string[]): void {
+    for (const k of keys) {
+      if (k === 'PLAYERS_LIST' ? this.unreadable(k, true) : (k.startsWith('USER_') && this.unreadable(k))) {
+        throw new TxnAbort('corrupt_record', k);
+      }
+    }
+  }
+
+  /**
+   * Is short id `s` held by anyone other than LINE user `line`: a record
+   * naming another owner (or none, without a link to `line`), a link to
+   * someone else, or a directory row that does not name `line`?
+   */
+  private shortHeldByOther(s: string, line: string): boolean {
+    const rec = this.liveJson<any>(`USER_${s}`);
+    const link = this.live(`RAW_LINE_${s}`);
+    if (rec) {
+      const owner = this.ownerOf(rec);
+      if (owner ? owner !== line : link !== line) return true;
+    }
+    if (link !== null && link !== line) return true;
+    const dir = this.liveJson<any[]>('PLAYERS_LIST') || [];
+    return Array.isArray(dir) && dir.some((p) => p && (p.shortId === s || p.id === s) && String(p.lineUserId || '').trim() !== line);
+  }
+
+  /**
+   * Would writing `profile` touch a key or a directory row that belongs to
+   * another player? Returns why, or '' when every key it writes is its own or
+   * free. Run on every profile the ledger, a profile save, a registration or
+   * a delete is about to write, whichever way the profile was found: a short
+   * id taken from a LINE record or from the directory is checked like one the
+   * caller named (R34-01, R34-02).
+   */
+  private ownershipConflict(profile: any, dirIn?: any[]): string {
+    const short = typeof profile?.shortId === 'string' ? profile.shortId : '';
+    const line = typeof profile?.lineUserId === 'string' && profile.lineUserId.startsWith('U') ? profile.lineUserId : '';
+    const self = line || short;
+    if (line) {
+      const own = this.liveJson<any>(`USER_${line}`);
+      const filed = own && typeof own.shortId === 'string' ? own.shortId : '';
+      if (filed && short && filed !== short) return `USER_${line} is filed under ${filed}`;
+      if (own && this.ownerOf(own) && this.ownerOf(own) !== line) return `USER_${line} names ${this.ownerOf(own)}`;
+    }
+    if (short && short !== line) {
+      const rec = this.liveJson<any>(`USER_${short}`);
+      const link = this.live(`RAW_LINE_${short}`);
+      const owner = this.ownerOf(rec);
+      if (rec && owner && owner !== self) return `USER_${short} belongs to ${owner}`;
+      if (rec && !owner && (link || '') !== line) return `USER_${short} names no owner and its link says ${link || 'nobody'}`;
+      if (link !== null && link !== line) {
+        // A hand-made record that names itself answers for itself (R33-02);
+        // without one, the link is evidence of another holder.
+        if (line || !owner) return `RAW_LINE_${short} links to ${link}`;
+      }
+    }
+    const dir = dirIn ?? (this.liveJson<any[]>('PLAYERS_LIST') || []);
+    for (const p of Array.isArray(dir) ? dir : []) {
+      if (!p) continue;
+      const pLine = String(p.lineUserId || '').trim();
+      const pShort = String(p.shortId || '');
+      if (short && (pShort === short || p.id === short) && pLine && pLine !== self) return `directory row ${short} names ${pLine}`;
+      if (line && pLine === line && pShort && short && pShort !== short) return `directory lists ${line} as ${pShort}`;
+    }
+    return '';
+  }
+
+  /**
+   * Short ids of ownerless (legacy) records whose RAW_LINE link names this
+   * LINE user. Links are held in memory like the records.
+   */
+  private legacyLinksTo(line: string): string[] {
+    const out: string[] = [];
+    for (const [k, row] of this.cache.entries('RAW_LINE_')) {
+      if (!k.startsWith('RAW_LINE_') || !row || row.v !== line || this.live(k) === null) continue;
+      const short = k.slice('RAW_LINE_'.length);
+      if (this.unreadable(`USER_${short}`)) throw new TxnAbort('corrupt_record', `USER_${short}`);
+      const rec = this.liveJson<any>(`USER_${short}`);
+      if (rec && !this.ownerOf(rec)) out.push(short);
+    }
+    return out;
+  }
+
+  /**
+   * Short ids whose record names this LINE user as its owner, found by
+   * reading every stored player record (all of them are held in memory). For
+   * a legacy record filed under a short id that is not one of the six derived
+   * from the LINE id (R34-04), or one left beside the user's own record
+   * (R38-05).
+   */
+  private shortsOwnedBy(line: string): string[] {
+    const out: string[] = [];
+    for (const [k, row] of this.cache.entries('USER_')) {
+      if (!k.startsWith('USER_') || k === `USER_${line}` || !row || typeof row.v !== 'string' || !row.v.includes(line)) continue;
+      if (this.unreadable(k)) throw new TxnAbort('corrupt_record', k);
+      const rec = this.liveJson<any>(k);
+      if (rec && this.ownerOf(rec) === line) out.push(k.slice(5));
+    }
+    return out;
+  }
+
+  /**
+   * The directory, cut back to `limit` rows by dropping the oldest rows that
+   * have their own player record. A row that is the only copy of a player
+   * is never dropped, so the cap can be exceeded rather than lose a balance
+   * (R34-03).
+   */
+  private trimDirectory(list: any[], limit: number): any[] {
+    const rows = (Array.isArray(list) ? list : []).filter(Boolean);
+    if (!(limit > 0) || rows.length <= limit) return rows;
+    let excess = rows.length - limit;
+    return rows.filter((p) => {
+      if (excess <= 0) return true;
+      // Backed only by a record of the same player: same short id AND the
+      // same owner (R36-04). A record under the same id that names someone
+      // else proves nothing about this row's balance.
+      const pShort = String(p.shortId || p.id || '');
+      const pOwner = String(p.lineUserId || '').trim();
+      const backed = Boolean(pShort) && [...new Set([pShort, pOwner].filter(Boolean))].some((id) => {
+        const rec = this.liveJson<any>(`USER_${id}`);
+        if (!rec || String(rec.shortId || '') !== pShort) return false;
+        const owner = this.ownerOf(rec);
+        return pOwner ? owner === pOwner : (!owner || owner === pShort);
+      });
+      if (backed) { excess--; return false; }
+      return true;
+    });
+  }
+
+  async registerLinePlayer(lineUserId: string, displayName = '', limit = 5000): Promise<string> {
+    await this.ready;
+    const line = typeof lineUserId === 'string' ? lineUserId : '';
+    if (!line.startsWith('U') || line.length < 2) return JSON.stringify({ ok: false, reason: 'bad_line_id' });
+    const candidates = this.lineCandidates(line);
+    const list = this.liveJson<any[]>('PLAYERS_LIST') || [];
+    const dir = Array.isArray(list) ? list : [];
+
+    // 1. Already registered.
+    let own: any = null;
+    try {
+      own = this.ownProfileOf(line);
+    } catch (err) {
+      if (err instanceof TxnAbort) return JSON.stringify({ ok: false, reason: err.reason, detail: err.detail });
+      throw err;
+    }
+    // No player is created or re-filed while a Factory Reset runs: it would
+    // land between the sweep and the Sheets fence (R33-04 window, Round 35).
+    const closing = this.live('LEDGER_CLOSING') !== null;
+    if (own && this.liveJson<any>(`USER_${line}`)) return JSON.stringify({ ok: true, status: 'existing', profile: own });
+    if (closing) return JSON.stringify({ ok: false, reason: 'closing' });
+    // Only the steps below write the directory, and only this player's rows
+    // need to be readable for that: another player's bad row used to turn
+    // every LINE user away, even ones already registered (R42-12).
+    if (this.directoryUnreadableFor([line, ...candidates, own ? String(own.shortId || '') : ''])) {
+      return JSON.stringify({ ok: false, reason: 'corrupt_record', detail: 'PLAYERS_LIST' });
+    }
+    if (own) {
+      // Found only under a short id: file it under the LINE id as well, with
+      // its own balance, so the ledger finds it by LINE id from now on.
+      const why = this.ownershipConflict(own, dir);
+      if (why) return JSON.stringify({ ok: false, reason: 'owner_review', detail: why });
+      own.lineUserId = line;
+      own.updatedAt = Date.now();
+      own._rev = this.nextRev();
+      const rows: Array<[string, string, number]> = [...this.profileRows(own)];
+      this.upsertDirectory(dir, [line, String(own.shortId || '')], this.directoryEntry(own));
+      rows.push(['PLAYERS_LIST', JSON.stringify(this.trimDirectory(dir, limit)), 0]);
+      rows.push(['LEDGER_REV', String(this.lastRev), 0]);
+      if (rows.some(([k]) => k.startsWith('USER_') && this.unreadable(k))) {
+        return JSON.stringify({ ok: false, reason: 'corrupt_record' });
+      }
+      this.commit(rows);
+      return JSON.stringify({ ok: true, status: 'restored', profile: own });
+    }
+
+    const held = (c: string) => this.shortIdHeld(c, dir);
+
+    // 2. Listed in the directory under this LINE id, records missing: restore
+    //    it with its own balance, under its own short id if that is still free.
+    //    Every row of the player is evidence and must agree, by the rule the
+    //    ledger uses: the first row found was taken, and two different
+    //    numbers in one row came back as the first one (R46-07). Rows that
+    //    agree in every field that matters are one player (R46-10).
+    const entries = dir.filter((p) => p && typeof p === 'object' && p.lineUserId === line);
+    const evidence = this.directoryEvidence(entries);
+    if (evidence.reason) return JSON.stringify({ ok: false, reason: evidence.reason, detail: evidence.why });
+    const entry = entries[0];
+    let profile: any;
+    let status: 'restored' | 'created';
+    if (entry) {
+      const listed = typeof entry.shortId === 'string' && entry.shortId ? entry.shortId : '';
+      const listedFree = listed &&
+        this.live(`USER_${listed}`) === null &&
+        (this.live(`RAW_LINE_${listed}`) === null || this.live(`RAW_LINE_${listed}`) === line) &&
+        !dir.some((p) => p && !entries.includes(p) && (p.shortId === listed || p.id === listed));
+      const shortId = listedFree ? listed : candidates.find((c) => !held(c));
+      if (!shortId) return JSON.stringify({ ok: false, reason: 'no_free_id' });
+      profile = {
+        shortId,
+        lineUserId: line,
+        displayName: entry.displayName || entry.name || displayName || `ผู้เล่น #${shortId.slice(-4)}`,
+        balance: amountInput(entry.balance === undefined ? 0 : entry.balance) as number,
+        bankName: entry.bankName || '',
+        accountNumber: payoutNumberOf(entry) || '',
+        accountName: entry.accountName || entry.displayName || entry.name || '',
+        registeredAt: Number(entry.registeredAt) || Date.now(),
+        accountId: newAccountId(),
+      };
+      status = 'restored';
+    } else {
+      // 3. New player on the first free candidate.
+      const shortId = candidates.find((c) => !held(c));
+      if (!shortId) return JSON.stringify({ ok: false, reason: 'no_free_id' });
+      profile = {
+        shortId,
+        lineUserId: line,
+        displayName: displayName || `ผู้เล่น #${shortId.slice(-4)}`,
+        balance: 0,
+        registeredAt: Date.now(),
+        accountId: newAccountId(),
+      };
+      status = 'created';
+    }
+    profile.updatedAt = Date.now();
+    const why = this.ownershipConflict(profile, dir);
+    if (why) return JSON.stringify({ ok: false, reason: 'owner_review', detail: why });
+    // A revision, so the Sheets copy of a new player is not taken for one
+    // from before a Factory Reset (R33-04).
+    profile._rev = this.nextRev();
+
+    const rows: Array<[string, string, number]> = [...this.profileRows(profile)];
+    this.upsertDirectory(dir, [line, String(profile.shortId || '')], this.directoryEntry(profile));
+    rows.push(['PLAYERS_LIST', JSON.stringify(this.trimDirectory(dir, limit)), 0]);
+    rows.push(['LEDGER_REV', String(this.lastRev), 0]);
+    if (rows.some(([k]) => k.startsWith('USER_') && this.unreadable(k))) {
+      return JSON.stringify({ ok: false, reason: 'corrupt_record' });
+    }
+    this.commit(rows);
+    return JSON.stringify({ ok: true, status, profile });
+  }
+
+  /**
+   * Change a player's name or payout account (R38-01). The player is found
+   * from the id the console holds, by the ledger's rules, and the change is
+   * written in the same step: the Worker used to read a record, follow
+   * whatever owner it named and save that, so an edit for one id could land
+   * on another player. Refused, with nothing written, when the id does not
+   * resolve, resolves to a pair of ids that does not include it, or any key
+   * the save would write is another player's or unreadable. Only the named
+   * fields change; the balance is never taken from the caller.
+   */
+  async editPlayer(input: string, patchJson: string): Promise<string> {
+    await this.ready;
+    const bare = String(input || '').replace(/^(?:USER_|RAW_LINE_)/, '').trim();
+    if (!bare) return JSON.stringify({ ok: false, reason: 'bad_id' });
+    let patch: any;
+    try { patch = JSON.parse(patchJson); } catch (_) { patch = null; }
+    if (!patch || typeof patch !== 'object') return JSON.stringify({ ok: false, reason: 'bad_patch' });
+    if (this.live('LEDGER_CLOSING') !== null) return JSON.stringify({ ok: false, reason: 'closing' });
+    let p: any = null;
+    try {
+      p = this.resolveProfile(bare, null, false);
+    } catch (err) {
+      if (err instanceof TxnAbort) return JSON.stringify({ ok: false, reason: err.reason, detail: err.detail });
+      throw err;
+    }
+    if (!p) return JSON.stringify({ ok: false, reason: 'not_found' });
+    const why = this.ownershipConflict(p);
+    if (why) return JSON.stringify({ ok: false, reason: 'identity_conflict', detail: why });
+    const short = String(p.shortId || '');
+    const line = typeof p.lineUserId === 'string' && p.lineUserId.startsWith('U') ? p.lineUserId : '';
+    const ids = [...new Set([short, line].filter(Boolean))];
+    if (!ids.includes(bare)) return JSON.stringify({ ok: false, reason: 'identity_conflict', detail: `${bare} resolves to ${ids.join('/')}` });
+    if (this.directoryUnreadableFor(ids) || ids.some((id) => this.unreadable(`USER_${id}`))) {
+      return JSON.stringify({ ok: false, reason: 'corrupt_record' });
+    }
+    // Conditions a caller from LINE sets, checked against the stored record
+    // here, in the step that writes (R40-01, R40-02):
+    //  - expectAccount ({accountId, registeredAt}; expectRegisteredAt in older
+    //    callers): the account the caller read is still this one. A player
+    //    deleted and registered again is a new account, even in the same
+    //    millisecond (R42-10); a change read from the old one is refused.
+    //  - ifNameIs: the name is changed only if it is still this one, so a LINE
+    //    name looked up at registration does not undo a rename from the console.
+    //  - ifNoAccount: the account is filled in only if no part of one is on
+    //    record: a bank or a number already there, even without the rest, is
+    //    never completed with another source's fields (R42-02).
+    //  - expectBank: the payout account the caller read is still the one on
+    //    record, so a LINE message read before a console edit does not put the
+    //    older account back (R42-03).
+    const expectAccount: AccountRef | null = patch.expectAccount && typeof patch.expectAccount === 'object'
+      ? patch.expectAccount
+      : patch.expectRegisteredAt !== undefined ? { registeredAt: Number(patch.expectRegisteredAt) || 0 } : null;
+    if (otherAccount(p, expectAccount)) {
+      return JSON.stringify({ ok: false, reason: 'stale', detail: 'account registered again since it was read' });
+    }
+    if (typeof patch.ifNameIs === 'string' && String(p.displayName || '') !== patch.ifNameIs) {
+      return JSON.stringify({ ok: false, reason: 'name_changed' });
+    }
+    // One reader for the payout number (R44-09). Two different numbers on
+    // the record count as an account: only a staff edit replaces them.
+    const storedNo = payoutNumberOf(p) ?? String(p.accountNumber || '');
+    const anyAccount = Boolean(String(p.bankName || '').trim() || storedNo.trim());
+    if (patch.bank && patch.ifNoAccount === true && anyAccount) {
+      return JSON.stringify({ ok: false, reason: 'has_account' });
+    }
+    if (patch.bank && patch.expectBank && typeof patch.expectBank === 'object') {
+      const want = patch.expectBank;
+      if (String(p.bankName || '') !== String(want.bankName || '') || storedNo !== String(want.accountNumber || '') ||
+          String(p.accountName || '') !== String(want.accountName || '')) {
+        return JSON.stringify({ ok: false, reason: 'bank_changed', detail: 'payout account changed since it was read' });
+      }
+    }
+    // While a person still has to decide which records are this LINE user's,
+    // the payout account does not change (R40-09).
+    if (patch.bank) {
+      let hold = '';
+      try {
+        hold = this.ownerReviewOf(p);
+      } catch (err) {
+        if (err instanceof TxnAbort) return JSON.stringify({ ok: false, reason: err.reason, detail: err.detail });
+        throw err;
+      }
+      if (hold) return JSON.stringify({ ok: false, reason: 'owner_review', detail: hold });
+    }
+    const now = Date.now();
+    if (typeof patch.displayName === 'string' && patch.displayName.trim()) p.displayName = patch.displayName.trim();
+    if (patch.bank && typeof patch.bank === 'object') {
+      const next = { bankName: String(patch.bank.bankName || ''), accountNumber: String(patch.bank.accountNumber || ''), accountName: String(patch.bank.accountName || '') };
+      if (patch.ifNoAccount !== true) {
+        // Same record of the old account as applyPayoutAccount (queueHandler).
+        const digits = (v?: string) => String(v || '').replace(/\D/g, '');
+        const oldNo = digits(storedNo);
+        if (oldNo !== digits(next.accountNumber) || String(p.bankName || '') !== next.bankName) {
+          p.previousBank = oldNo ? { bankName: p.bankName || '', accountNumber: storedNo, accountName: p.accountName || '' } : null;
+          p.bankUpdatedAt = now;
+          p.bankUpdatedBy = patch.by === 'player' ? 'player' : 'admin';
+        }
+      }
+      // The three fields are one account, from one source; the old-style
+      // bankAccount field follows the number so no reader finds the old one.
+      Object.assign(p, next);
+      if ('bankAccount' in p) p.bankAccount = next.accountNumber;
+    }
+    p.updatedAt = now;
+    p._rev = this.nextRev();
+    const entry = {
+      id: short || line, name: p.displayName || 'ผู้เล่น', displayName: p.displayName || 'ผู้เล่น',
+      shortId: short, lineUserId: p.lineUserId, balance: Number(p.balance) || 0,
+      bankName: p.bankName || '', accountNumber: p.accountNumber || '', bankAccount: p.accountNumber || '',
+      accountName: p.accountName || p.displayName || '', bankUpdatedAt: Number(p.bankUpdatedAt) || 0,
+      bankUpdatedBy: p.bankUpdatedBy || '', previousBank: p.previousBank || null,
+      registeredAt: p.registeredAt || now, updatedAt: now,
+    };
+    // The player's own row is updated in place, as the ledger does: every
+    // other row, readable or not, is kept exactly as stored (R40-13).
+    const list = this.liveJson<any[]>('PLAYERS_LIST') || [];
+    this.upsertDirectory(list, ids, entry);
+    const rows = this.profileRows(p);
+    rows.push(['PLAYERS_LIST', JSON.stringify(list), 0]);
+    rows.push(['LEDGER_REV', String(this.lastRev), 0]);
+    this.commit(rows);
+    return JSON.stringify({ ok: true, profile: p });
+  }
+
+  /**
+   * The directory as the console lists it, checked against the stored
+   * records (R40-12). A row is held back, with the reason, when it is not a
+   * player row, its balance cannot be read, or a stored record under one of
+   * its ids belongs to someone else: such a row showed another player's name
+   * and balance, or "bad" as 0, as if it were an account to pay. The stored
+   * list itself is not changed.
+   */
+  async playerDirectory(): Promise<string> {
+    await this.ready;
+    const raw = this.live('PLAYERS_LIST');
+    if (raw === null) return JSON.stringify({ ok: true, present: false, rows: [], held: [] });
+    let list: any;
+    try { list = JSON.parse(raw); } catch (_) { list = null; }
+    if (!Array.isArray(list)) return JSON.stringify({ ok: false, reason: 'corrupt_record' });
+    const rows: any[] = [];
+    const held: Array<{ id: string; reason: string }> = [];
+    // One row per player, with the name and balance on record (R42-07): two
+    // rows of one player used to be listed with whichever came last, so a
+    // rename or a credit showed the old row's name and balance. A row with
+    // no record behind it is listed as it is, unless another row of the same
+    // player disagrees with it, when neither can be trusted.
+    const at = new Map<string, number>();
+    const keyOf: string[] = [];
+    const unbacked = new Set<string>();
+    const disputed = new Set<string>();
+    for (const r of list) {
+      if (r === null) continue;
+      const why = this.directoryRowProblem(r);
+      if (why) {
+        held.push({ id: r && typeof r === 'object' ? String(r.shortId || r.id || r.lineUserId || '') : '', reason: why });
+        continue;
+      }
+      const short = String(r.shortId || r.id || '').trim();
+      const line = typeof r.lineUserId === 'string' && r.lineUserId.trim().startsWith('U') ? r.lineUserId.trim() : '';
+      // Read as the ledger reads it: both records of the player, which must
+      // agree (R44-08).
+      const recLine = line ? this.liveJson<any>(`USER_${line}`) : null;
+      const recShort = short ? this.liveJson<any>(`USER_${short}`) : null;
+      const split = splitProblem(recLine, recShort);
+      if (split) {
+        held.push({ id: short || line, reason: split });
+        continue;
+      }
+      const rec = mergeSplit(recLine, recShort);
+      if (payoutNumberOf(rec || r) === null) {
+        held.push({ id: short || line, reason: 'two payout numbers on one record' });
+        continue;
+      }
+      const key = rec ? String(this.ownerOf(rec) || rec.shortId || short) : (line || short);
+      const view = rec ? { ...r, ...this.directoryEntry(rec) } : r;
+      const seen = at.get(key);
+      if (seen === undefined) {
+        at.set(key, rows.length);
+        keyOf.push(key);
+        rows.push(view);
+        if (!rec) unbacked.add(key);
+      } else if (!rec && unbacked.has(key) && directoryRowSignature(rows[seen]) !== directoryRowSignature(view)) {
+        // The rule the ledger restores by: rows that differ in the payout
+        // account were listed with the first one (R46-07).
+        disputed.add(key);
+      }
+    }
+    const out = rows.filter((r, i) => {
+      if (!disputed.has(keyOf[i])) return true;
+      held.push({ id: String(r.shortId || r.id || r.lineUserId || ''), reason: 'duplicate rows that disagree and no record' });
+      return false;
+    });
+    return JSON.stringify({ ok: true, present: true, rows: out, held });
+  }
+
+  /**
+   * Order records that still hold a stake, read from the records themselves
+   * and not from the indexes: an order left out of every list (an orphan
+   * 'refunding' one, R44-04) is found too. A record that cannot be read, or
+   * that writes a key twice, is reported, since nobody can say what it holds.
+   * Used to refuse closing a round while money is still held in it.
+   */
+  async ordersHoldingStake(): Promise<string> {
+    await this.ready;
+    const nowMs = Date.now();
+    const rows = this.ctx.storage.sql
+      .exec(`SELECT k, v, exp FROM state WHERE k GLOB 'ORDER_*';`)
+      .toArray() as unknown as Array<{ k: string; v: string; exp: number }>;
+    const open: Array<{ orderNumber: string; status: string }> = [];
+    const unreadable: string[] = [];
+    for (const row of rows) {
+      if (row.exp && Number(row.exp) <= nowMs) continue;
+      const text = String(row.v);
+      let o: any;
+      try { o = JSON.parse(text); } catch (_) { unreadable.push(String(row.k)); continue; }
+      if (!o || typeof o !== 'object' || Array.isArray(o) || hasDuplicateKeys(text) || typeof o.status !== 'string') { unreadable.push(String(row.k)); continue; }
+      if (!STAKE_FREE_STATUSES.has(String(o.status))) open.push({ orderNumber: String(row.k).slice(6), status: String(o.status) });
+    }
+    return JSON.stringify({ ok: true, open, unreadable });
+  }
+
+  /**
+   * The directory rows of one player as evidence for restoring them, by one
+   * rule for the ledger and for LINE registration (R46-07): each row must be
+   * listable (playerDirectory's rule), carry at most one payout number, and
+   * every row must agree on the balance, the payout account and the ids.
+   * `reason` is '' when the rows can be used.
+   */
+  private directoryEvidence(entries: any[]): { reason: '' | 'corrupt_record' | 'identity_conflict' | 'owner_review'; why: string } {
+    for (const e of entries) {
+      const why = this.directoryRowProblem(e);
+      if (why) return { reason: /unreadable|not a player row/.test(why) ? 'corrupt_record' : 'identity_conflict', why };
+      if (payoutNumberOf(e) === null) return { reason: 'owner_review', why: 'two payout numbers in one row' };
+    }
+    if (entries.length > 1 && entries.some((e) => directoryRowSignature(e) !== directoryRowSignature(entries[0]))) {
+      return { reason: 'owner_review', why: `${entries.length} rows disagree` };
+    }
+    return { reason: '', why: '' };
+  }
+
+  /** Why a directory row cannot be listed as an account, or '' (see playerDirectory). */
+  private directoryRowProblem(r: any): string {
+    if (typeof r !== 'object' || Array.isArray(r)) return 'not a player row';
+    if (!balanceReadable(r.balance)) return 'balance unreadable';
+    const short = String(r.shortId || r.id || '').trim();
+    const line = typeof r.lineUserId === 'string' && r.lineUserId.trim().startsWith('U') ? r.lineUserId.trim() : '';
+    if (short) {
+      const rec = this.liveJson<any>(`USER_${short}`);
+      if (this.unreadable(`USER_${short}`)) return `USER_${short} unreadable`;
+      const owner = this.ownerOf(rec);
+      if (rec && rec.shortId && String(rec.shortId) !== short) return `USER_${short} is filed as ${rec.shortId}`;
+      // A row that gives S to LINE user A needs USER_S to name A. A hand-made
+      // player that names itself is not A's (R42-08).
+      if (rec && owner && owner !== (line || short)) return `USER_${short} belongs to ${owner}`;
+    }
+    if (line) {
+      const rec = this.liveJson<any>(`USER_${line}`);
+      if (this.unreadable(`USER_${line}`)) return `USER_${line} unreadable`;
+      const owner = this.ownerOf(rec);
+      if (rec && owner && owner !== line) return `USER_${line} names ${owner}`;
+      if (rec && short && rec.shortId && String(rec.shortId) !== short) return `USER_${line} is filed under ${rec.shortId}`;
+    }
+    return '';
+  }
+
+  /**
+   * Delete a player and every key that is theirs, in one step (R34-01).
+   * The player is resolved with the ledger's own rules; a conflict between
+   * the records, a balance on any of them (record or directory row), or an
+   * input that resolves to a different player refuses the whole delete. Only
+   * keys of this player are removed: a stale link never pulls another
+   * player's records in. Open orders are checked in the same step, from
+   * the indexes and from the order records themselves (R36-03, R38-04).
+   * `dryRun` answers the same without deleting.
+   */
+  async deletePlayer(input: string, dryRun = false, expectAccountJson?: string): Promise<string> {
+    await this.ready;
+    const bare = String(input || '').replace(/^(?:USER_|RAW_LINE_)/, '').trim();
+    if (!bare) return JSON.stringify({ ok: false, reason: 'bad_id' });
+    if (this.live('LEDGER_CLOSING') !== null) return JSON.stringify({ ok: false, reason: 'closing' });
+    let p: any = null;
+    try {
+      p = this.resolveProfile(bare, null, true);
+    } catch (err) {
+      if (err instanceof TxnAbort) return JSON.stringify({ ok: false, reason: err.reason, detail: err.detail });
+      throw err;
+    }
+    // The account the console showed: a delete from a screen loaded before
+    // the player was deleted and registered again does not remove the new
+    // account (R46-04).
+    const dir = this.liveJson<any[]>('PLAYERS_LIST') || [];
+    const list = Array.isArray(dir) ? dir : [];
+    if (expectAccountJson) {
+      let want: AccountRef | null = null;
+      try { want = JSON.parse(expectAccountJson); } catch (_) { want = null; }
+      // A player kept only in the directory has no record of its own: the
+      // profile above was rebuilt from the row with a fresh opening id, so
+      // the screen's account is compared with the row it listed instead.
+      // Otherwise no console could delete such a player (Round 50).
+      const directoryOnly = p && ![p.shortId, p.lineUserId].some((id) => typeof id === 'string' && id && this.live(`USER_${id}`) !== null);
+      // Every row of the player must be the one shown: two rows that differ
+      // only in registeredAt are not both the account the screen listed, and
+      // the delete removes them all (Round 51).
+      const rows = directoryOnly
+        ? list.filter((e) => e && typeof e === 'object' && (e.shortId === p.shortId || e.id === p.shortId))
+        : [];
+      // Rows that disagree with each other are a fault in the directory, not
+      // a screen loaded before a reopen: refreshing would not help, so the
+      // answer says what to check (Round 53).
+      if (directoryOnly && rows.length > 1 && rows.some((r) => otherAccount(r, rows[0]))) {
+        return JSON.stringify({ ok: false, reason: 'directory_conflict', count: rows.length, detail: 'duplicate directory rows disagree on the account' });
+      }
+      if (!want || typeof want !== 'object' || !p || (directoryOnly ? rows.length === 0 || rows.some((r) => otherAccount(r, want)) : otherAccount(p, want))) {
+        return JSON.stringify({ ok: false, reason: 'stale', detail: 'account registered again since it was read' });
+      }
+    }
+    let ids: string[];
+    if (!p) {
+      // Nothing resolves: only keys filed under the input itself go.
+      ids = [bare];
+    } else {
+      const why = this.ownershipConflict(p, list);
+      if (why) return JSON.stringify({ ok: false, reason: 'identity_conflict', detail: why });
+      const short = String(p.shortId || '');
+      const line = typeof p.lineUserId === 'string' && p.lineUserId.startsWith('U') ? p.lineUserId : '';
+      ids = [...new Set([short, line].filter(Boolean))];
+      if (!ids.includes(bare)) return JSON.stringify({ ok: false, reason: 'identity_conflict', detail: `${bare} resolves to ${ids.join('/')}` });
+    }
+    const idSet = new Set(ids);
+    const rowsOf = list.filter((e) => e && (idSet.has(String(e.shortId || '')) || idSet.has(String(e.id || '')) ||
+      (String(e.lineUserId || '').startsWith('U') && idSet.has(String(e.lineUserId)))));
+    // Every copy of the balance must be readable and exactly zero, in satang.
+    // A debt left by a corrected result is a balance too: it was deleted
+    // because only amounts above zero were checked (R40-03), and a balance
+    // too large to read was taken for zero (R40-06).
+    // This player's rows must be readable; another player's bad row is kept
+    // as it is and does not stop the delete (R42-12).
+    if (this.directoryUnreadableFor(ids) || ids.some((id) => this.unreadable(`USER_${id}`)) ||
+        rowsOf.some((e) => typeof e !== 'object' || !balanceReadable(e.balance))) {
+      return JSON.stringify({ ok: false, reason: 'corrupt_record' });
+    }
+    const balances = [
+      ...ids.map((id) => this.liveJson<any>(`USER_${id}`)?.balance),
+      ...rowsOf.map((e) => e.balance),
+    ].map((b) => Number(b ?? 0));
+    // Exactly zero: a remainder too small to see, such as -1e-13, is still
+    // not a zero balance, and writing it off is the owner's call (R46-11).
+    const owing = balances.find((b) => b !== 0);
+    if (owing !== undefined) return JSON.stringify({ ok: false, reason: 'has_balance', balance: owing, ids });
+    // Open orders are checked here, in the same step as the delete (R36-03):
+    // checked earlier in the Worker, an order placed in between was missed.
+    // An order list that cannot be read stops the delete.
+    // Any status that still holds a stake counts (refunding included), and
+    // the order records themselves are read too, not only the indexes: an
+    // order missing from them was deleted around (R38-04).
+    // A status that is not text, such as ["settled"], is not a finished
+    // order: String() made it read as one and the delete went through
+    // (R46-08).
+    const holds = (o: any) => o && (typeof o.status !== 'string' || !STAKE_FREE_STATUSES.has(o.status));
+    const mentions = (v: unknown) => { const t = JSON.stringify(v) ?? ''; return ids.some((id) => t.includes(id)); };
+    // An order, or an index entry, that names this player anywhere but as a
+    // plain party id cannot say who staked: a creatorId stored as a list, or
+    // an order wrapped in another object (R42-11). A mention in a text field
+    // such as a note is not a party.
+    // A field named like a party but not exactly ("creatorId " with a space)
+    // is not read as one either, so it hid the player too (R46-08). And an
+    // order that holds a stake but names no creator cannot say who staked.
+    const partyLike = (f: string) => !PARTY_FIELDS.has(f) && PARTY_FIELDS_FOLDED.has(f.replace(/[\s_-]/g, '').toLowerCase());
+    const hiddenParty = (o: any) => Object.entries(o).some(([f, v]) => v !== null && v !== undefined &&
+      ((typeof v !== 'string' && (typeof v === 'object' || PARTY_FIELDS.has(f))) || partyLike(f)) && mentions(v)) ||
+      (mentions(o) && !(typeof o.creatorId === 'string' && o.creatorId.trim()) && !(typeof o.creatorLineUserId === 'string' && o.creatorLineUserId.trim()));
+    const open: any[] = [];
+    // The index entries are checked as the records are (R44-11): a matched
+    // entry with creatorId [S] was not seen as S's order.
+    const fromIndex = (o: any, where: string): string => {
+      if (o === null || o === undefined) return '';
+      if (typeof o !== 'object' || Array.isArray(o)) return mentions(o) ? where : '';
+      if (holds(o)) {
+        if (hiddenParty(o)) return where;
+        open.push(o);
+      }
+      return '';
+    };
+    for (const key of ['PENDING_ORDERS_LIST', 'MATCHED_ORDERS_LIST']) {
+      if (this.unreadable(key, true)) return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: key });
+      const raw = this.live(key);
+      if (raw !== null && hasDuplicateKeys(raw) && (mentions(raw) || raw.includes('\\'))) {
+        return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: key });
+      }
+      for (const o of this.liveJson<any[]>(key) || []) {
+        const bad = fromIndex(o, key);
+        if (bad) return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: bad });
+      }
+    }
+    if (this.unreadable('IN_FLIGHT_ROUNDS', true)) return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: 'IN_FLIGHT_ROUNDS' });
+    const flightRaw = this.live('IN_FLIGHT_ROUNDS');
+    if (flightRaw !== null && hasDuplicateKeys(flightRaw) && (mentions(flightRaw) || flightRaw.includes('\\'))) {
+      return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: 'IN_FLIGHT_ROUNDS' });
+    }
+    for (const r of this.liveJson<any[]>('IN_FLIGHT_ROUNDS') || []) {
+      if (!r) continue;
+      if (typeof r !== 'object' || (r.matchedOrders !== undefined && !Array.isArray(r.matchedOrders))) {
+        return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: 'IN_FLIGHT_ROUNDS' });
+      }
+      for (const o of r.matchedOrders || []) {
+        if (o === null || o === undefined) continue;
+        if (typeof o !== 'object' || Array.isArray(o)) {
+          if (mentions(o)) return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: 'IN_FLIGHT_ROUNDS' });
+          continue;
+        }
+        // A parked pair holds both stakes whatever its status says.
+        if (hiddenParty(o)) return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: 'IN_FLIGHT_ROUNDS' });
+        open.push(o);
+      }
+    }
+    // The order records are read as decoded JSON, not matched as text: an
+    // id written with a JSON escape (PL\u0031...) or a record stored as a
+    // list was missed by a text search (R40-08). Only records that could hide
+    // an id are decoded: one that contains an id as written, any escape at
+    // all, or does not start as an object. Every other record is a plain
+    // object whose text would show the id if it named it.
+    const nowMs = Date.now();
+    const terms = ids.map((id) => `instr(v, ?) > 0`).join(' OR ');
+    const rows = this.ctx.storage.sql
+      .exec(`SELECT k, v, exp FROM state WHERE k GLOB 'ORDER_*' AND (${terms} OR instr(v, '\\') > 0 OR substr(ltrim(v), 1, 1) <> '{');`, ...ids)
+      .toArray() as unknown as Array<{ k: string; v: string; exp: number }>;
+    const partyOf = (o: any) => [o?.creatorId, o?.creatorLineUserId, o?.matcherId, o?.matcherLineUserId]
+      .some((x) => typeof x === 'string' && idSet.has(x.trim()));
+    for (const row of rows) {
+      if (row.exp && Number(row.exp) <= nowMs) continue;
+      const text = String(row.v);
+      let o: any;
+      try { o = JSON.parse(text); } catch (_) {
+        // Cannot be decoded: it stops the delete if it could name this player.
+        if (ids.some((id) => text.includes(id)) || text.includes('\\')) {
+          return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: String(row.k) });
+        }
+        continue;
+      }
+      if (!o || typeof o !== 'object' || Array.isArray(o)) {
+        // Not an order record: it stops the delete if, decoded, it names this player.
+        if (mentions(o)) return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: String(row.k) });
+        continue;
+      }
+      // A record that writes a key twice and could name this player is
+      // refused before its status is trusted: "status":"matched" then
+      // "status":"settled" read as settled and let the delete through
+      // (R44-11), as a first creatorId of S overridden by a later one did
+      // (R42-11).
+      if ((ids.some((id) => text.includes(id)) || text.includes('\\')) && hasDuplicateKeys(text)) {
+        return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: String(row.k) });
+      }
+      if (holds(o)) {
+        if (hiddenParty(o)) return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: String(row.k) });
+        open.push(o); // kept only if this player is a party, below
+      }
+    }
+    // One order found in an index and on record is one order (R40-08): two
+    // live orders never share a number (a create over an open one is refused).
+    const mineBy = new Map<string, any>();
+    open.forEach((o, i) => {
+      if (!partyOf(o)) return;
+      const key = String(o.orderNumber ?? '') || `#${i}`;
+      if (!mineBy.has(key)) mineBy.set(key, o);
+    });
+    const mine = [...mineBy.values()];
+    if (mine.length > 0) return JSON.stringify({ ok: false, reason: 'open_orders', orders: mine.slice(0, 5).map((o) => o.orderNumber), count: mine.length, ids });
+    // A payout still reserved or being sent holds this player's money too:
+    // the balance reads 0 once it is all reserved, so the delete went
+    // through, and after a reopen the reservation could neither be cancelled
+    // to the right account nor closed (Round 49 backlog). Checked in the same
+    // step as the delete; open entries are never trimmed from the list.
+    if (this.unreadable('TRANSACTIONS_LIST', true)) return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: 'TRANSACTIONS_LIST' });
+    const txListRaw = this.liveJson<any[]>('TRANSACTIONS_LIST');
+    if (txListRaw !== null && !Array.isArray(txListRaw)) return JSON.stringify({ ok: false, reason: 'orders_unreadable', detail: 'TRANSACTIONS_LIST' });
+    const payouts = (txListRaw || []).filter((t) => t && typeof t === 'object' && t.slipRef === 'ADMIN_PAYOUT'
+      && (typeof t.status !== 'string' || t.status === 'reserved' || t.status === 'sending')
+      && [t.playerId, t.lineUserId].some((x) => typeof x === 'string' && idSet.has(x.trim())));
+    if (payouts.length > 0) return JSON.stringify({ ok: false, reason: 'open_payouts', payouts: payouts.slice(0, 5).map((t) => t.id), count: payouts.length, ids });
+    const keys = ids.flatMap((id) => [`USER_${id}`, `RAW_LINE_${id}`]);
+    if (dryRun) return JSON.stringify({ ok: true, dryRun: true, ids, keys });
+    const kept = list.filter((e) => !rowsOf.includes(e));
+    this.commitWithDeletes(kept.length !== list.length ? [['PLAYERS_LIST', JSON.stringify(kept), 0]] : [], keys);
+    return JSON.stringify({ ok: true, ids, keys, removedFromDirectory: list.length - kept.length });
   }
 
   /** The rows that persist one profile under all of its keys. */
@@ -1430,13 +2386,18 @@ export class RocketStateDO extends DurableObject<Env> {
       lineUserId: profile.lineUserId,
       balance: Number(profile.balance) || 0,
       bankName: profile.bankName || '',
-      accountNumber: profile.accountNumber || '',
-      bankAccount: profile.accountNumber || '',
+      // One reader for the payout number: a number kept only in the older
+      // bankAccount field is not dropped (R44-09).
+      accountNumber: payoutNumberOf(profile) || '',
+      bankAccount: payoutNumberOf(profile) || '',
       accountName: profile.accountName || profile.displayName || '',
+      accountId: typeof profile.accountId === 'string' ? profile.accountId : '',
       bankUpdatedAt: Number(profile.bankUpdatedAt) || 0,
       bankUpdatedBy: profile.bankUpdatedBy || '',
       previousBank: profile.previousBank || null,
-      registeredAt: profile.registeredAt || Date.now(),
+      // As stored, 0 when unknown: the console sends it back as proof of the
+      // account it showed, and a made-up date never matched (R46-09).
+      registeredAt: Number(profile.registeredAt) || 0,
       updatedAt: profile.updatedAt,
     };
   }
@@ -1512,6 +2473,7 @@ export class RocketStateDO extends DurableObject<Env> {
         }
         if (this.aliasBackfillPending) throw new TxnAbort('migration_pending', 'slip alias backfill');
       }
+      if (spec.receipt && this.live(`CLAIM_${spec.receipt}`) !== null) throw new TxnAbort('claimed', spec.receipt);
       for (const c of spec.claims || []) {
         const key = `CLAIM_${c.key}`;
         if (this.live(key) !== null) throw new TxnAbort('claimed', c.key);
@@ -1523,9 +2485,111 @@ export class RocketStateDO extends DurableObject<Env> {
       let history: Record<string, { fees: number; partial: boolean }> | undefined;
       const orders = new Map<string, any>();
       const pendingCredits: TxnBalanceOp[] = [];
+      // A side of an order is credited by whichever ids it carries. A side
+      // that must have staked and carries neither id stops the commit: the
+      // order was being closed with its stake never returned (R38-02).
+      const partyCredit = (stored: any, side: 'creator' | 'matcher', delta: number, required: boolean, reason = 'order_party_missing') => {
+        const sid = typeof stored[`${side}Id`] === 'string' ? stored[`${side}Id`].trim() : '';
+        const lid = typeof stored[`${side}LineUserId`] === 'string' ? stored[`${side}LineUserId`].trim() : '';
+        if (!sid && !lid) {
+          if (required) throw new TxnAbort(reason, `${stored.orderNumber || '?'} has no ${side}`, stored);
+          return;
+        }
+        pendingCredits.push({ shortId: sid || undefined, lineUserId: lid || undefined, delta } as TxnBalanceOp);
+      };
+      // The winner of a decided side is paid, or a paid result taken back, by
+      // whichever ids that side carries, the same rule as a refund: an order
+      // that names its players only by LINE id used to stop at no_winner_party
+      // (R40-05).
+      const winnerOf = (stored: any, side: string): 'creator' | 'matcher' => (stored.side === side ? 'creator' : 'matcher');
+      const named = (v: unknown) => typeof v === 'string' && v.trim() !== '';
+      // A matched order is between two different players, on a real side
+      // (R42-05). A refund paid both stakes to one player named twice; a side
+      // that is neither low nor high paid the matcher whichever way it went;
+      // and with the losing side's ids gone a result was paid with no proof
+      // the other stake was ever taken.
+      const sideNamed = (stored: any, side: 'creator' | 'matcher') => named(stored[`${side}Id`]) || named(stored[`${side}LineUserId`]);
+      // Both players of a pair must be found, by every id the order holds,
+      // before either is paid. A loser named by T and by another player's
+      // LINE id, or by a short id with no player, was resolved to '' and the
+      // winner was paid with no proof of who lost (R44-07).
+      const partyProfiles = new Map<string, any>();
+      const playerKeyOf = (stored: any, side: 'creator' | 'matcher', no: string): string => {
+        const sid = named(stored[`${side}Id`]) ? stored[`${side}Id`].trim() : '';
+        const lid = named(stored[`${side}LineUserId`]) ? stored[`${side}LineUserId`].trim() : '';
+        let r: any;
+        try {
+          r = this.resolveProfile(sid || undefined, lid || undefined, spec.allowDirectoryFallback === true);
+        } catch (err) {
+          if (err instanceof TxnAbort) throw new TxnAbort('order_party_conflict', `${no} ${side}: ${err.reason} ${err.detail}`, stored);
+          throw err;
+        }
+        // Not found: the same answer a credit gives, so the ledger looks in
+        // the directory once before refusing.
+        if (!r) {
+          throw spec.allowDirectoryFallback === true
+            ? new TxnAbort('order_party_missing', `${no} ${side} ${sid || lid} has no player`, stored)
+            : new TxnAbort('player_not_found', `${no} ${side} ${sid || lid}`, stored);
+        }
+        const owner = typeof r.lineUserId === 'string' ? r.lineUserId.trim() : '';
+        // Each id the order gives for the side names this same player.
+        if ((lid && owner && owner !== lid) || (sid && r.shortId && String(r.shortId) !== sid && sid !== owner)) {
+          throw new TxnAbort('order_party_conflict', `${no} ${side} ids ${sid}/${lid} are not one player`, stored);
+        }
+        partyProfiles.set(`${no}:${side}`, r);
+        return owner.startsWith('U') ? owner : String(r.shortId || '');
+      };
+      // Which opening of each player's account the order was settled with.
+      // A correction moves money only between those same openings: undoing
+      // an old result charged a player deleted and registered again under
+      // the same id with the old account's winnings (R46-01). An order
+      // settled before this was recorded is checked by time instead: an
+      // account opened after the order was settled is not the one paid.
+      const accountOf = (r: any) => (typeof r?.accountId === 'string' ? r.accountId : '');
+      const recordOpenings = (next: any, no: string) => {
+        next.creatorAccountId = accountOf(partyProfiles.get(`${no}:creator`));
+        next.matcherAccountId = accountOf(partyProfiles.get(`${no}:matcher`));
+      };
+      const assertSameOpenings = (stored: any, no: string) => {
+        const settledAt = Number(stored.settledAt) || Number(stored.matchedAt) || Number(stored.createdAt) || 0;
+        for (const side of ['creator', 'matcher'] as const) {
+          const r = partyProfiles.get(`${no}:${side}`);
+          const want = stored[`${side}AccountId`];
+          if (typeof want === 'string') {
+            if (accountOf(r) !== want) throw new TxnAbort('stale_account', `${no} ${side} was registered again since the order was settled`, stored);
+          } else if (settledAt > 0 && (Number(r?.registeredAt) || 0) > settledAt) {
+            throw new TxnAbort('stale_account', `${no} ${side} was registered after the order was settled`, stored);
+          }
+        }
+      };
+      const assertTwoParties = (stored: any, no: string) => {
+        if (!sideNamed(stored, 'creator') || !sideNamed(stored, 'matcher')) {
+          throw new TxnAbort('order_party_missing', `${no} does not name both players`, stored);
+        }
+        const c = [stored.creatorId, stored.creatorLineUserId].filter(named).map((x: string) => x.trim());
+        const m = [stored.matcherId, stored.matcherLineUserId].filter(named).map((x: string) => x.trim());
+        const ck = playerKeyOf(stored, 'creator', no);
+        if (c.some((x) => m.includes(x)) || ck === playerKeyOf(stored, 'matcher', no)) {
+          throw new TxnAbort('order_party_conflict', `${no} names the same player on both sides`, stored);
+        }
+      };
+      const assertSide = (stored: any, no: string) => {
+        if (stored.side !== 'low' && stored.side !== 'high') throw new TxnAbort('order_field', `${no} side=${String(stored.side)}`, stored);
+      };
       for (const op of spec.orders || []) {
         const key = `ORDER_${op.orderNumber}`;
+        // A stored order whose text writes a key twice says two things: the
+        // amount 100 then 700 was refunded as 700 (R46-02). It is refused
+        // before any value from it is used. So is a status that is not text
+        // (R46-08).
+        if (!orders.has(op.orderNumber)) {
+          const raw = this.live(key);
+          if (raw !== null && hasDuplicateKeys(raw)) throw new TxnAbort('corrupt_record', `${key} writes a key twice`);
+        }
         const stored = orders.get(op.orderNumber) ?? this.liveJson<any>(key);
+        if (stored && !op.create && typeof stored.status !== 'string') {
+          throw new TxnAbort('corrupt_record', `${key} status is not text`, stored);
+        }
 
         if (op.create) {
           if (stored && !TERMINAL_ORDER_STATUSES.has(String(stored.status))) {
@@ -1561,23 +2625,45 @@ export class RocketStateDO extends DurableObject<Env> {
         }
 
         const next: any = { ...stored, ...(op.patch || {}) };
-        const amt = Number(stored.amount) || 0;
+        // A refund or a result moves the stored stake, so it must be one: an
+        // amount that reads "oops" was taken for 0 and the order closed with
+        // nothing returned or paid (R40-04).
+        const movesStake = Boolean(op.refund || op.settle || op.resettle);
+        const stake = movesStake ? stakeOf(stored.amount) : null;
+        if (movesStake && stake === null) throw new TxnAbort('bad_amount', `${op.orderNumber} amount ${String(stored.amount)}`, stored);
+        const amt = movesStake ? stake! : Number(stored.amount) || 0;
 
         if (op.refund) {
           next.status = 'cancelled';
           next.refundedAt = now;
+          // The creator always staked. The matcher staked once the order was
+          // matched, which the record shows by its status, or (an old
+          // 'refunding' record) by a matcher or a match time. An open order
+          // that still names a matcher or a match time contradicts itself:
+          // refunding both sides there paid a stake that may never have been
+          // taken, so a person decides (R40-04).
+          const status = String(stored.status);
+          const matchShown = named(stored.matcherId) || named(stored.matcherLineUserId) || Boolean(stored.matchedAt);
+          if ((status === 'pending_match' || status === 'pending_hold') && matchShown) {
+            throw new TxnAbort('order_party_conflict', `${op.orderNumber} is ${status} but names a matcher`, stored);
+          }
+          const matcherStaked = status === 'matched' || (status === 'refunding' && matchShown);
+          if (matcherStaked && amt > 0) assertTwoParties(stored, op.orderNumber);
           if (amt > 0) {
-            if (stored.creatorId) pendingCredits.push({ shortId: stored.creatorId, lineUserId: stored.creatorLineUserId, delta: amt });
-            if (stored.matcherId) pendingCredits.push({ shortId: stored.matcherId, lineUserId: stored.matcherLineUserId, delta: amt });
+            partyCredit(stored, 'creator', amt, true);
+            if (matcherStaked) partyCredit(stored, 'matcher', amt, true);
           }
         }
 
         if (op.settle) {
+          assertSide(stored, op.orderNumber);
+          assertTwoParties(stored, op.orderNumber);
           const r = this.computeSettlement(stored, op.settle);
-          if (r.winnerSide !== 'draw' && !r.winnerId) {
+          if (r.winnerSide !== 'draw' && !r.winnerId && !r.winnerLineUserId) {
             throw new TxnAbort('no_winner_party', op.orderNumber, stored);
           }
           next.status = 'settled';
+          recordOpenings(next, op.orderNumber);
           next.finalTime = Number(op.settle.finalSeconds);
           if (op.settle.roundName) next.settledRoundName = String(op.settle.roundName);
           if (op.settle.quoteLine) next.settledQuoteLine = op.settle.quoteLine;
@@ -1592,29 +2678,67 @@ export class RocketStateDO extends DurableObject<Env> {
           next.commission = r.commission;
           next.payout = r.payout;
           if (r.winnerSide !== 'draw') {
-            if (r.payout > 0) pendingCredits.push({ shortId: r.winnerId, lineUserId: r.winnerLineUserId, delta: r.payout });
+            if (r.payout > 0) partyCredit(stored, winnerOf(stored, r.winnerSide), r.payout, true, 'no_winner_party');
           } else if (r.amt > 0) {
-            if (stored.creatorId) pendingCredits.push({ shortId: stored.creatorId, lineUserId: stored.creatorLineUserId, delta: r.amt });
-            if (stored.matcherId) pendingCredits.push({ shortId: stored.matcherId, lineUserId: stored.matcherLineUserId, delta: r.amt });
+            partyCredit(stored, 'creator', r.amt, true);
+            partyCredit(stored, 'matcher', r.amt, true);
           }
         }
 
         if (op.resettle) {
           if (String(stored.status) !== 'settled') throw new TxnAbort('order_status', String(stored.status), stored);
+          assertSide(stored, op.orderNumber);
+          assertTwoParties(stored, op.orderNumber);
+          assertSameOpenings(stored, op.orderNumber);
           // 1. Undo what the stored result paid, from the stored values only.
           const prevSide = String(stored.winnerSide || '');
+          // The record must agree with itself before it is undone (R44-06): a
+          // fee written as text was taken for "no fee" and then any payout in
+          // range passed, and a "draw" stored with a flight time outside the
+          // draw band, or with a payout, was undone as a draw.
+          const feeGiven = stored.commission !== undefined && stored.commission !== null && stored.commission !== '';
+          if (feeGiven && stakeOf(stored.commission) === null) {
+            throw new TxnAbort('bad_amount', `${op.orderNumber} commission ${String(stored.commission)} cannot be read`, stored);
+          }
+          const storedTime = stored.finalTime === undefined || stored.finalTime === null || stored.finalTime === '' ? null : Number(stored.finalTime);
+          if (storedTime !== null) {
+            const was = Number.isFinite(storedTime) ? this.computeSettlement(stored, {
+              finalSeconds: storedTime,
+              tMin: Number(stored.settleTMin) > 0 ? Number(stored.settleTMin) : op.resettle.tMin,
+              tMax: Number(stored.settleTMax) > 0 ? Number(stored.settleTMax) : op.resettle.tMax,
+              commissionRate: 0,
+            } as TxnSettleSpec).winnerSide : null;
+            if (was !== prevSide) {
+              throw new TxnAbort('order_field', `${op.orderNumber} winnerSide=${prevSide} does not fit finalTime ${String(stored.finalTime)}`, stored);
+            }
+          }
+          if (prevSide === 'draw') {
+            const paidDraw = stored.payout === undefined || stored.payout === null || stored.payout === '' ? 0 : stakeOf(stored.payout);
+            if (paidDraw !== 0 || (feeGiven && stakeOf(stored.commission) !== 0)) {
+              throw new TxnAbort('bad_amount', `${op.orderNumber} a draw stored with payout ${String(stored.payout)} / fee ${String(stored.commission)}`, stored);
+            }
+          }
           if (prevSide === 'draw') {
             if (amt > 0) {
-              if (stored.creatorId) pendingCredits.push({ shortId: stored.creatorId, lineUserId: stored.creatorLineUserId, delta: -amt });
-              if (stored.matcherId) pendingCredits.push({ shortId: stored.matcherId, lineUserId: stored.matcherLineUserId, delta: -amt });
+              partyCredit(stored, 'creator', -amt, true);
+              partyCredit(stored, 'matcher', -amt, true);
             }
           } else if (prevSide === 'low' || prevSide === 'high') {
-            const creatorWon = stored.side === prevSide;
-            const id = creatorWon ? stored.creatorId : stored.matcherId;
-            const lid = creatorWon ? stored.creatorLineUserId : stored.matcherLineUserId;
-            const paid = Number(stored.payout) || 0;
-            if (!id) throw new TxnAbort('no_winner_party', op.orderNumber, stored);
-            if (paid > 0) pendingCredits.push({ shortId: id, lineUserId: lid, delta: -paid });
+            const who = winnerOf(stored, prevSide);
+            // What the result paid is taken back only when the record proves
+            // it: a missing or null payout was taken for 0, so the old winner
+            // kept the money and the new one was paid as well (R42-04). A win
+            // pays the stake back plus the loser's stake less the fee, so the
+            // payout lies between one and two stakes, and equals two stakes
+            // less the stored fee when the fee is on record.
+            const paid = stored.payout === undefined || stored.payout === null || stored.payout === '' ? null : stakeOf(stored.payout);
+            const fee = stakeOf(stored.commission);
+            const fits = paid !== null && (amt > 0
+              ? toSatang(paid) >= toSatang(amt) && toSatang(paid) <= 2 * toSatang(amt) && (fee === null || toSatang(paid) === 2 * toSatang(amt) - toSatang(fee))
+              : paid === 0);
+            if (!fits) throw new TxnAbort('bad_amount', `${op.orderNumber} payout ${String(stored.payout)} is not what a ${amt} stake paid`, stored);
+            if (!named(stored[`${who}Id`]) && !named(stored[`${who}LineUserId`])) throw new TxnAbort('no_winner_party', op.orderNumber, stored);
+            if (paid! > 0) partyCredit(stored, who, -paid!, true, 'no_winner_party');
           } else {
             throw new TxnAbort('order_field', `winnerSide=${prevSide}`, stored);
           }
@@ -1625,7 +2749,7 @@ export class RocketStateDO extends DurableObject<Env> {
             tMax: Number(stored.settleTMax) > 0 ? Number(stored.settleTMax) : op.resettle.tMax,
           };
           const r = this.computeSettlement(stored, band);
-          if (r.winnerSide !== 'draw' && !r.winnerId) throw new TxnAbort('no_winner_party', op.orderNumber, stored);
+          if (r.winnerSide !== 'draw' && !r.winnerId && !r.winnerLineUserId) throw new TxnAbort('no_winner_party', op.orderNumber, stored);
           next.corrections = [
             ...(Array.isArray(stored.corrections) ? stored.corrections : []),
             { at: now, fromTime: Number(stored.finalTime), toTime: Number(op.resettle.finalSeconds), fromWinnerSide: prevSide, fromPayout: Number(stored.payout) || 0 },
@@ -1640,19 +2764,16 @@ export class RocketStateDO extends DurableObject<Env> {
           next.settleTMin = band.tMin;
           next.settleTMax = band.tMax;
           if (r.winnerSide !== 'draw') {
-            if (r.payout > 0) pendingCredits.push({ shortId: r.winnerId, lineUserId: r.winnerLineUserId, delta: r.payout });
+            if (r.payout > 0) partyCredit(stored, winnerOf(stored, r.winnerSide), r.payout, true, 'no_winner_party');
           } else if (r.amt > 0) {
-            if (stored.creatorId) pendingCredits.push({ shortId: stored.creatorId, lineUserId: stored.creatorLineUserId, delta: r.amt });
-            if (stored.matcherId) pendingCredits.push({ shortId: stored.matcherId, lineUserId: stored.matcherLineUserId, delta: r.amt });
+            partyCredit(stored, 'creator', r.amt, true);
+            partyCredit(stored, 'matcher', r.amt, true);
           }
         }
 
         for (const c of op.credits || []) {
           if (!(Number(c.delta) !== 0)) continue;
-          const id = c.who === 'creator' ? stored.creatorId : stored.matcherId;
-          const lid = c.who === 'creator' ? stored.creatorLineUserId : stored.matcherLineUserId;
-          if (!id) throw new TxnAbort('party_missing', `${c.who} on ${op.orderNumber}`, stored);
-          pendingCredits.push({ shortId: id, lineUserId: lid, delta: Number(c.delta) });
+          partyCredit(stored, c.who === 'creator' ? 'creator' : 'matcher', Number(c.delta), true, 'party_missing');
         }
 
         // Commit the fee delta alongside balances, before daily lists are capped.
@@ -1716,22 +2837,103 @@ export class RocketStateDO extends DurableObject<Env> {
         if (t.creditRequested) {
           const amt = Number(stored.requestedAmount) || 0;
           if (!(amt > 0)) throw new TxnAbort('tx_amount', String(stored.requestedAmount), stored);
-          pendingCredits.push({ shortId: stored.playerId, lineUserId: stored.lineUserId, delta: amt });
+          // Credited only to the account the slip arrived for: the one the
+          // entry names, or for an older entry one already open when it was
+          // made (R44-02).
+          const ref = stored.accountRef && typeof stored.accountRef === 'object' ? stored.accountRef : null;
+          pendingCredits.push({
+            shortId: stored.playerId, lineUserId: stored.lineUserId, delta: amt,
+            ...(ref ? { expectAccount: ref } : Number(stored.createdAt) > 0 ? { openedBy: Number(stored.createdAt) } : {}),
+          });
         }
       }
 
       // 5. Balances: explicit ops, then the credits the order/tx ops produced.
       const working = new Map<string, { profile: any; before: number }>();
       const order: string[] = [];
+      const reviewed = new Set<string>();
+
+      // A new player, created in this same commit (spec.create). The profile
+      // and its starting credit, with the audit entry, land together or not
+      // at all: there is no moment where the account exists at 0 and the
+      // credit is still to come (audit R32-03, 19 Dec 2026).
+      let created: { wkey: string; shortId: string; line: string } | null = null;
+      if (spec.create) {
+        const c = spec.create.profile || {};
+        let cShort = typeof c.shortId === 'string' ? c.shortId.trim() : '';
+        const cLine = typeof c.lineUserId === 'string' && c.lineUserId.startsWith('U') ? c.lineUserId : '';
+        const dir = this.liveJson<any[]>('PLAYERS_LIST') || [];
+        // A LINE user who already has a player (also a legacy record filed
+        // only under a short id) is not created twice.
+        if (cLine && this.ownProfileOf(cLine)) throw new TxnAbort('player_exists', cLine);
+        // A LINE player's short id is chosen here, by the same rule as a
+        // registration from LINE, so the two can never pick the same one
+        // (R33-01, R33-07).
+        if (!cShort && cLine) {
+          cShort = this.lineCandidates(cLine).find((x) => !this.shortIdHeld(x, Array.isArray(dir) ? dir : [])) || '';
+          if (!cShort) throw new TxnAbort('no_free_id', cLine);
+        }
+        if (!cShort) throw new TxnAbort('bad_spec', 'create needs a shortId');
+        const taken =
+          this.live(`USER_${cShort}`) !== null || this.live(`RAW_LINE_${cShort}`) !== null ||
+          (cLine && this.live(`USER_${cLine}`) !== null) ||
+          (Array.isArray(dir) && dir.some((p) => p && (p.shortId === cShort || p.id === cShort || (cLine && p.lineUserId === cLine))));
+        if (taken) throw new TxnAbort('player_exists', cShort);
+        const profile: any = {
+          ...c,
+          shortId: cShort,
+          lineUserId: cLine || cShort,
+          displayName: String(c.displayName || 'ผู้เล่นใหม่'),
+          balance: 0,
+          registeredAt: Number(c.registeredAt) || now,
+          accountId: newAccountId(),
+        };
+        delete profile._rev;
+        const wkey = cLine || cShort;
+        working.set(wkey, { profile, before: 0 });
+        order.push(wkey);
+        created = { wkey, shortId: cShort, line: cLine };
+      }
+
       for (const b of [...(spec.balances || []), ...pendingCredits]) {
-        const resolved = this.resolveProfile(b.shortId, b.lineUserId, spec.allowDirectoryFallback === true);
-        if (!resolved) throw new TxnAbort('player_not_found', String(b.shortId || b.lineUserId || ''));
-        const wkey = resolved.lineUserId && String(resolved.lineUserId).startsWith('U') ? resolved.lineUserId : resolved.shortId;
+        let wkey: string;
+        let resolved: any = null;
+        if (created && ((b.shortId && b.shortId === created.shortId) || (created.line && b.lineUserId === created.line))) {
+          // One matching id is not enough: every id the op names must be the
+          // new player's, or a credit for S/A lands on a new S/B (R38-03).
+          const own = created.line || created.shortId;
+          if ((b.shortId && b.shortId !== created.shortId) || (b.lineUserId && b.lineUserId !== own)) {
+            throw new TxnAbort('identity_conflict', `${b.shortId || ''}/${b.lineUserId || ''} is not the new ${created.shortId}/${own}`);
+          }
+          wkey = created.wkey;
+        } else {
+          resolved = this.resolveProfile(b.shortId, b.lineUserId, spec.allowDirectoryFallback === true);
+          if (!resolved) throw new TxnAbort('player_not_found', String(b.shortId || b.lineUserId || ''));
+          wkey = resolved.lineUserId && String(resolved.lineUserId).startsWith('U') ? resolved.lineUserId : resolved.shortId;
+          // Every key this commit will write for the player must be theirs or
+          // free, however the profile was found (R34-01, R34-02).
+          if (!working.has(wkey)) {
+            const why = this.ownershipConflict(resolved);
+            if (why) throw new TxnAbort('identity_conflict', why);
+          }
+          if (b.rejectMalformedLine) {
+            const owner = String(resolved.lineUserId || '');
+            if (owner.startsWith('U') && owner !== resolved.shortId && !isLineUserId(owner)) {
+              throw new TxnAbort('invalid_line_id', owner);
+            }
+          }
+        }
         let w = working.get(wkey);
         if (!w) {
           w = { profile: resolved, before: resolved.balance };
           working.set(wkey, w);
           order.push(wkey);
+        }
+        if (b.expectAccount && otherAccount(w.profile, b.expectAccount)) {
+          throw new TxnAbort('stale_account', `${String(w.profile.shortId || '')} was opened again since it was read`);
+        }
+        if (typeof b.openedBy === 'number' && (Number(w.profile.registeredAt) || 0) > b.openedBy) {
+          throw new TxnAbort('stale_account', `${String(w.profile.shortId || '')} was opened after the entry was made`);
         }
         const prev = Number(w.profile.balance) || 0;
         if (typeof b.expectBefore === 'number' && Math.abs(prev - b.expectBefore) > 0.001) {
@@ -1739,9 +2941,11 @@ export class RocketStateDO extends DurableObject<Env> {
         }
         if (b.expectDestination) {
           const pr = w.profile;
+          const number = payoutNumberOf(pr);
+          if (number === null) throw new TxnAbort('corrupt_record', 'two payout numbers on one record');
           const have = {
             bankName: String(pr.bankName || ''),
-            accountNumber: String(pr.accountNumber || pr.bankAccount || ''),
+            accountNumber: number,
             accountName: String(pr.accountName || ''),
           };
           const want = b.expectDestination;
@@ -1749,18 +2953,54 @@ export class RocketStateDO extends DurableObject<Env> {
             throw new TxnAbort('destination_changed', 'payout account changed', { destination: have });
           }
         }
+        // Worked in integer satang: added as baht, a balance near the ceiling
+        // moved by 2 satang for +0.01 (R42-09).
+        // An amount finer than a satang is refused, not rounded: a set of
+        // 1.005 was stored as 1 and a delta of -0.005 as nothing (R44-10).
         if (typeof b.set === 'number') {
-          if (!Number.isFinite(b.set) || b.set < 0) throw new TxnAbort('bad_amount', String(b.set));
+          if (!Number.isFinite(b.set) || b.set < 0 || !balanceInRange(b.set) || !wholeSatang(b.set)) throw new TxnAbort('bad_amount', String(b.set));
           w.profile.balance = money(b.set);
         } else {
           const d = Number(b.delta);
-          if (!Number.isFinite(d)) throw new TxnAbort('bad_amount', String(b.delta));
-          w.profile.balance = money(prev + d);
+          if (!Number.isFinite(d) || !balanceInRange(d) || !wholeSatang(d)) throw new TxnAbort('bad_amount', String(b.delta));
+          if (!balanceInRange(prev) || !wholeSatang(prev)) throw new TxnAbort('corrupt_record', `balance ${String(w.profile.balance)}`);
+          w.profile.balance = fromSatang(toSatang(prev) + toSatang(d));
         }
+        // A result the ledger cannot hold exactly is refused, never stored:
+        // past the range it rounds, and as Infinity JSON writes null (R40-06).
+        if (!balanceInRange(w.profile.balance)) throw new TxnAbort('bad_amount', `balance ${w.profile.balance}`);
         if (b.requireSufficient && w.profile.balance < 0) {
           throw new TxnAbort('insufficient', String(prev), { balance: prev });
         }
+        // Money out of an account whose owner is still under review waits for
+        // that review (R40-09): a debit, a lower set, or a payout.
+        if (resolved && !reviewed.has(wkey) && (w.profile.balance < prev || b.expectDestination)) {
+          reviewed.add(wkey);
+          const hold = this.ownerReviewOf(w.profile);
+          if (hold) throw new TxnAbort('owner_review', hold);
+        }
         if (b.displayName) w.profile.displayName = b.displayName;
+      }
+
+      // Two players in one commit must not write the same key (R36-02): each
+      // was checked against what is stored, not against each other.
+      if (order.length > 0) {
+        const claimedBy = new Map<string, string>();
+        for (const wkey of order) {
+          const pr = working.get(wkey)!.profile;
+          const keys = [...this.profileRows(pr).map(([k]) => k), pr.shortId ? `DIR:${pr.shortId}` : ''].filter(Boolean);
+          for (const k of keys) {
+            const prev = claimedBy.get(k);
+            if (prev !== undefined && prev !== wkey) throw new TxnAbort('identity_conflict', `${k} claimed by ${prev} and ${wkey}`);
+            claimedBy.set(k, wkey);
+          }
+        }
+        this.assertReadable([...claimedBy.keys()].filter((k) => k.startsWith('USER_')));
+        const touched = order.flatMap((wkey) => {
+          const pr = working.get(wkey)!.profile;
+          return [String(pr.shortId || ''), String(pr.lineUserId || '')];
+        });
+        if (this.directoryUnreadableFor(touched)) throw new TxnAbort('corrupt_record', 'PLAYERS_LIST');
       }
 
       // ── All checks passed: build the write set. ──
@@ -1778,12 +3018,7 @@ export class RocketStateDO extends DurableObject<Env> {
           w.profile._rev = this.nextRev();
           rows.push(...this.profileRows(w.profile));
           const entry = this.directoryEntry(w.profile);
-          const i = list.findIndex((p) =>
-            p && ((entry.lineUserId && p.lineUserId === entry.lineUserId) ||
-                  (entry.shortId && (p.shortId === entry.shortId || p.id === entry.shortId)))
-          );
-          if (i >= 0) list[i] = { ...list[i], ...entry };
-          else list.push(entry);
+          this.upsertDirectory(list, [String(entry.shortId || ''), String(entry.lineUserId || '')], entry);
           balanceResults.push({
             shortId: w.profile.shortId,
             lineUserId: w.profile.lineUserId,
@@ -1802,7 +3037,7 @@ export class RocketStateDO extends DurableObject<Env> {
         const moved = balanceResults.filter((b) => Math.round((b.after - b.before) * 100) !== 0);
         if (moved.length > 0 && txList === null) txList = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
         moved.forEach((b, n) => {
-          const delta = money(b.after - b.before);
+          const delta = fromSatang(toSatang(b.after) - toSatang(b.before));
           let id = '';
           do {
             id = `${jr.idPrefix}${now.toString(36).toUpperCase()}${n.toString(36).toUpperCase()}${crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
@@ -1852,11 +3087,23 @@ export class RocketStateDO extends DurableObject<Env> {
       // Permanent record of every entry this commit touched, and the day index.
       rows.push(...this.txRecordRows(Object.values(txResults)));
 
+      if (spec.receipt) {
+        rows.push([`CLAIM_${spec.receipt}`, JSON.stringify({
+          committed: true,
+          at: now,
+          transactions: Object.keys(txResults),
+          // A copy of each entry as committed (with its revision), so a late
+          // recovery can mirror it even if its record cannot be read (R34-06).
+          entries: Object.values(txResults),
+          balances: balanceResults.map((b) => ({ shortId: b.shortId, lineUserId: b.lineUserId, before: b.before, after: b.after, rev: b.rev })),
+        }), now + 30 * 86_400_000]);
+      }
+
       if (txList !== null) {
         let finals = 0;
         const trimmed = txList.filter((t) => {
           if (!t) return false;
-          if (OPEN_TX_STATUSES.has(String(t.status))) return true;
+          if (txStillOpen(t)) return true;
           finals++;
           return finals <= TX_LIST_KEEP_FINAL;
         });

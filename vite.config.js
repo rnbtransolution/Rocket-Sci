@@ -29,7 +29,8 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:3001',
+        // `npm run dev` in cloudflare-worker (wrangler dev)
+        target: 'http://localhost:8787',
         changeOrigin: true,
       }
     }

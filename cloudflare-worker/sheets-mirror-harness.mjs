@@ -43,7 +43,7 @@ const src = readFileSync('../google-apps-script/Code.gs', 'utf8');
 const grab = (name) => { const m = src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}\\n`)); if (!m) throw new Error('no ' + name); return m[0]; };
 vm.runInContext(
   "var SHEET_ID='x';\nvar MIRROR_FINAL_STATUSES = ['success', 'rejected', 'cancelled', 'refunded'];\n" +
-  grab('mirrorTransaction') + grab('adminSetPlayerBalance') + grab('reconciliationSnapshot') + grab('executeAdminAction') +
+  grab('mirrorTransaction') + grab('sheetFloorRev_') + grab('sheetResetPending_') + grab('adminSetPlayerBalance') + grab('reconciliationSnapshot') + grab('executeAdminAction') +
   "function cleanUserId(u){return String(u||'').trim();}\nfunction getDashboardData(){return {players:[]};}\nfunction pushToLine(){}\n" +
   "function invalidateDashboardCache(){}\nfunction getAdminApiKey_(){return 'K';}\nfunction getScriptSecret_(){return '';}\n",
   ctx);
@@ -85,7 +85,8 @@ check('  and needs the admin key', ctx.executeAdminAction('reconciliationSnapsho
 console.log('\nWORKER SIDE');
 const q = readFileSync('src/queueHandler.ts', 'utf8');
 const idx = readFileSync('src/index.ts', 'utf8');
-check('balance copies carry a version', /args: \[lineUserId, bal, name, true, version\]/.test(q));
+// Since R32-04 the ledger's short id follows the version.
+check('balance copies carry a version', /args: \[lineUserId, bal, name, true, version, shortId\]/.test(q));
 check('transaction copies carry the ledger revision and the entry time', /sheetVersionOf\(tx as any\),\n\s+Number\(\(tx as any\)\.paidAt\) \|\| Number\(tx\.createdAt\)/.test(q));
 check('versions come from the ledger revision, not the send time', /return Number\(v\?\._rev\) \|\| Number\(v\?\.rev\) \|\| 1;/.test(q) && !/sheetVersion\(\)/.test(q));
 check('a write counts only on the script\'s success answer, with retries and a failure log',
@@ -138,6 +139,7 @@ console.log('\nLIVE WORKER: a refused write is retried and logged; the check rep
     },
   });
   const rpc = async (functionName, args = []) => {
+    args = await shownAccount(functionName, args || [], rpc);
     const res = await mf.dispatchFetch('http://localhost/api/run', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-key': 'k' },
       body: JSON.stringify({ functionName, args }),
@@ -177,3 +179,19 @@ console.log('\nLIVE WORKER: a refused write is retried and logged; the check rep
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
+
+// Every caller sends the account it was looking at (Round 50, R46-04 rest),
+// as the console does from its player list. A call here that leaves it out
+// acts like a console that has just loaded the list; a call that sends one,
+// old or current, is passed on unchanged.
+async function shownAccount(functionName, args, send) {
+  const at = { adminSetPlayerBalance: 4, adminSetPlayerBank: 4, adminUpdatePlayerName: 2, adminDeletePlayer: 1 }[functionName];
+  if (at === undefined || args.length > at) return args;
+  const r = await send('getDashboardData', []);
+  const d = [r, r?.body, r?.data, r?.body?.data, r?.data?.data].find((x) => x && Array.isArray(x.players)) || {};
+  const p = [...(d.players || []), ...(d.playersHeld || [])].find((x) => x && [x.id, x.shortId, x.lineUserId].includes(args[0]));
+  const out = [...args];
+  while (out.length < at) out.push(undefined);
+  out[at] = { accountId: p?.accountId || '', registeredAt: p?.registeredAt || 0 };
+  return out;
+}
