@@ -673,5 +673,56 @@ async function resetWithList(raw, { oldClose = null } = {}) {
   check('control: an empty list: the reset goes ahead and completes', empty.reset.success === true && !empty.player, JSON.stringify(empty.reset).slice(0, 200));
 }
 
+console.log('\nROUND 64 · AN OPEN ENTRY WITH NO NAME AND NO ID IS NAMED BY ITS PLACE IN THE LIST');
+// R63-04: a member that is not a transaction (a number, an empty object)
+// still blocks the reset, but was shown as "undefined 0".
+async function resetOverMembers(list, closing = null) {
+  const { state, rpc, profile } = fresh();
+  const PIN = '7391';
+  await rpc('adminCreatePlayer', [S, 'First', 500]);
+  await rpc('adminSetDangerPin', [PIN]);
+  await state.put('TRANSACTIONS_LIST', JSON.stringify(list));
+  if (closing) await state.put('LEDGER_CLOSING', JSON.stringify({ closeId: 'old-close', at: Date.now() - 60 * 60_000, state: 'failed', ...closing }));
+  const reset = await rpc('resetGoogleSheetsDatabase', [PIN]);
+  return { reset, player: await profile(S), listAfter: await state.get('TRANSACTIONS_LIST') };
+}
+{
+  const named = { id: 'TXNAMED01', playerName: 'Named', status: 'pending', type: 'deposit', requestedAmount: 40 };
+  const m = await resetOverMembers([null, 5, {}, named]);
+  const oe = Array.isArray(m.reset.openEntries) ? m.reset.openEntries : [];
+  // The console lists each entry as `${playerName || id}`.
+  const shown = oe.map((t) => `${t.playerName || t.id}`);
+  check('nameless entries: the reset is refused and each is named by its place (2 and 3); the named one keeps its name; no "undefined"',
+    m.reset.success === false && oe.length === 3 && !/undefined/.test(m.reset.error || '') && !shown.some((x) => /undefined/.test(x))
+      && /รายการที่ 2 ในรายการเงิน/.test(m.reset.error || '') && /รายการที่ 3 ในรายการเงิน/.test(m.reset.error || '') && /Named 40/.test(m.reset.error || '')
+      && /รายการที่ 2 /.test(shown[0]) && /รายการที่ 3 /.test(shown[1]) && shown[2] === 'Named' && oe[2].id === 'TXNAMED01' && oe.map((t) => t.position).join() === '2,3,4'
+      && Boolean(m.player) && m.listAfter === JSON.stringify([null, 5, {}, named]),
+    JSON.stringify({ error: m.reset.error, shown }).slice(0, 400));
+  const b = await resetOverMembers([7], { wipedAt: Date.now() - 30 * 60_000 });
+  check('the same naming when a resume is blocked after the wipe',
+    b.reset.success === false && b.reset.resumeBlocked === true && /รายการที่ 1 ในรายการเงิน/.test(b.reset.error || '') && !/undefined/.test(b.reset.error || '')
+      && /รายการที่ 1 /.test(String(b.reset.openEntries?.[0]?.playerName)),
+    JSON.stringify(b.reset).slice(0, 400));
+  // R65-02: an id or a name that is an object is not shown as "[object Object]".
+  // R65-01: an amount that is not a number is said to be unreadable, not 0.
+  const o = await resetOverMembers([
+    { id: { x: 1 }, status: 'pending', requestedAmount: 'abc' },
+    { id: 'TXIDONLY1', playerName: { x: 1 }, status: 'pending', requestedAmount: 30 },
+  ]);
+  const oShown = (o.reset.openEntries || []).map((t) => `${t.playerName || t.id}`);
+  check('an id or name that is an object: named by place or by the id that is text; an unreadable amount is said so',
+    o.reset.success === false && !/object Object/.test(o.reset.error || '') && !oShown.some((x) => /object Object/.test(x))
+      && /รายการที่ 1 ในรายการเงิน \(ไม่มีชื่อหรือรหัส\) ยอดอ่านไม่ได้/.test(o.reset.error || '') && /TXIDONLY1 30/.test(o.reset.error || '')
+      && /รายการที่ 1 /.test(oShown[0] || '') && oShown[1] === 'TXIDONLY1' && o.reset.openEntries?.[0]?.amountReadable === false && o.reset.openEntries?.[1]?.amountReadable === true,
+    JSON.stringify({ error: o.reset.error, shown: oShown }).slice(0, 400));
+  // R65-03: the same naming when an older close is called off.
+  // An older failed close that wiped nothing: the passed closing ({}) makes one.
+  const cOld = await resetOverMembers([5], {});
+  check('the same naming when an older close is called off',
+    cOld.reset.success === false && cOld.reset.cancelledClose === true && /รายการที่ 1 ในรายการเงิน/.test(cOld.reset.error || '') && !/undefined/.test(cOld.reset.error || '')
+      && /รายการที่ 1 /.test(String(cOld.reset.openEntries?.[0]?.playerName)),
+    JSON.stringify(cOld.reset).slice(0, 400));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

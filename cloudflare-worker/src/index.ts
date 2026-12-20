@@ -2614,8 +2614,17 @@ if (
             closing = { ok: false, reason: 'unavailable' };
           }
           if (!closing.ok) {
-            const open: any[] = closing.open || [];
-            const listOpen = (o: any[]) => `${o.length} รายการค้าง (รอโอน / กำลังโอน / ฝากรอตรวจ / สถานะอ่านไม่ได้) ปิดหรือตรวจแก้ทุกรายการก่อนล้างระบบ: ${o.slice(0, 5).map((t) => `${t.playerName || t.id} ${t.amount}`).join(', ')}${o.length > 5 ? ' …' : ''}`;
+            // An entry with no name or id that can be shown as text (a
+            // number, an empty object, an id that is an object) is named by
+            // its place in the list, here and on the console, which shows
+            // playerName or id (R63-04, R65-02).
+            const shownAs = (v: any) => (typeof v === 'string' && v.trim()) || (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+            const open: any[] = (closing.open || []).map((t: any) => ({
+              ...t,
+              playerName: shownAs(t.playerName) || shownAs(t.id) || `รายการที่ ${t.position} ในรายการเงิน (ไม่มีชื่อหรือรหัส)`,
+            }));
+            const openNames = (o: any[]) => `${o.slice(0, 5).map((t) => `${t.playerName} ${t.amountReadable === false ? 'ยอดอ่านไม่ได้' : t.amount}`).join(', ')}${o.length > 5 ? ' …' : ''}`;
+            const listOpen = (o: any[]) => `${o.length} รายการค้าง (รอโอน / กำลังโอน / ฝากรอตรวจ / สถานะอ่านไม่ได้) ปิดหรือตรวจแก้ทุกรายการก่อนล้างระบบ: ${openNames(o)}`;
             result = closing.reason === 'close_in_progress'
               ? { success: false, error: 'มีการล้างระบบที่กำลังทำอยู่ รอสักครู่แล้วตรวจผลอีกครั้ง' }
               : closing.reason === 'open_entries'
@@ -2641,7 +2650,7 @@ if (
                   success: false,
                   openEntries: open,
                   resumeBlocked: true,
-                  error: `การล้างระบบที่ค้างจากครั้งก่อนลบบันทึกถาวรไปแล้ว แต่รายการเงินยังเหลือ ${open.length} รายการที่ยังไม่ปิด ระบบไม่ล้างต่อและยังพักเงินไว้ ห้ามกดล้างซ้ำ ให้ผู้ดูแลระบบตรวจรายการเหล่านี้ก่อน: ${open.slice(0, 5).map((t) => `${t.playerName || t.id} ${t.amount}`).join(', ')}${open.length > 5 ? ' …' : ''}`,
+                  error: `การล้างระบบที่ค้างจากครั้งก่อนลบบันทึกถาวรไปแล้ว แต่รายการเงินยังเหลือ ${open.length} รายการที่ยังไม่ปิด ระบบไม่ล้างต่อและยังพักเงินไว้ ห้ามกดล้างซ้ำ ให้ผู้ดูแลระบบตรวจรายการเหล่านี้ก่อน: ${openNames(open)}`,
                 }
               : { success: false, error: 'ฐานข้อมูลหลักไม่พร้อม ยังไม่ได้ล้างอะไร ลองใหม่ภายหลัง' };
           } else {
