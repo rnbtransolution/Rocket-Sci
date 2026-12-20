@@ -1121,8 +1121,12 @@ export class RocketStateDO extends DurableObject<Env> {
         return JSON.stringify({ ok: false, reason: 'list_unreadable', resumed: Boolean(closing) });
       }
       const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
-      const open = list.filter((t) => t && txStillOpen(t))
-        .map((t) => ({ id: t.id, status: t.status, playerName: t.playerName || '', amount: Number(t.requestedAmount) || 0, type: t.type || '' }));
+      // position: where the entry sits in the list (from 1), so one with no
+      // name and no id (a number, an empty object) can still be pointed at.
+      const open = list.map((t, i) => ({ t, position: i + 1 })).filter(({ t }) => t && txStillOpen(t))
+        // amountReadable: false when the stored amount is not a usable number,
+        // so it is not shown as a real 0 (R65-01).
+        .map(({ t, position }) => ({ id: t.id, position, status: t.status, playerName: t.playerName || '', amount: Number(t.requestedAmount) || 0, amountReadable: amountInput(t.requestedAmount) !== null, type: t.type || '' }));
       if (open.length > 0 && !closing) return JSON.stringify({ ok: false, reason: 'open_entries', open });
       if (open.length > 0) {
         // Did that close already wipe the permanent records? The wipe starts a
