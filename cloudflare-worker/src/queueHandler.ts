@@ -412,10 +412,19 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
     }
     const bankDetails = parseBankAccountText(text, !isGroup);
     if (bankDetails) {
-      applyPayoutAccount(profile, bankDetails, 'player');
-      await savePlayerProfile(profile, env, ctx);
-      const saved = generateBankOnFileFlex(bankDetails.bankName, bankDetails.accountNumber, bankDetails.accountName, true);
-      await deliverPrivateNotice(userId, replyToken, groupId, saved, env, profile.displayName, ctx);
+      // Only the account changes, on the account this message was read for,
+      // and the player hears "saved" only when it was (R40-01, R40-10).
+      // The payout account read with this message must still be the one on
+      // record: a console edit saved in between is not replaced by it (R42-03).
+      const edit = await updatePlayerFields(env, userId, {
+        bank: bankDetails, by: 'player', expectAccount: accountRefOf(profile), expectBank: payoutAccountRead(profile),
+      }, ctx);
+      const card = edit.profile
+        ? generateBankOnFileFlex(edit.profile.bankName || '', edit.profile.accountNumber || '', edit.profile.accountName || '', true)
+        : edit.reason === 'bank_changed'
+          ? generateNoticeFlex('บันทึกบัญชีไม่สำเร็จ', 'บัญชีรับเงินของคุณเพิ่งถูกแก้ไขโดยแอดมิน จึงยังไม่บันทึกบัญชีจากข้อความนี้ พิมพ์ "บัญชีรับเงิน" เพื่อดูบัญชีปัจจุบัน แล้วส่งใหม่หากต้องการเปลี่ยน', 'error')
+          : generateNoticeFlex('บันทึกบัญชีไม่สำเร็จ', 'ระบบยังบันทึกบัญชีรับเงินไม่ได้ในขณะนี้ กรุณาส่งใหม่อีกครั้ง หรือติดต่อแอดมิน', 'error');
+      await deliverPrivateNotice(userId, replyToken, groupId, card, env, profile.displayName, ctx);
       return;
     }
     const bankProblem = bankAccountNearMiss(text, !isGroup);
@@ -1038,7 +1047,10 @@ async function handleCreateOrder(
       // round above is still being written in the background.
       round: { expectStatus: ['ACTIVE'], expectQuoteReleased: quoteReleased, ...(roundPinnable && round?.roundId ? { expectRoundId: round.roundId } : {}) },
       orders: [{ orderNumber, create: newOrder }],
-      balances: [{ shortId: profile.shortId, lineUserId: profile.lineUserId, delta: -amount, requireSufficient: true }],
+      // The stake comes from the account this message was read for: one
+      // deleted and opened again while the message waited is a different
+      // account and is not charged (R48-02).
+      balances: [{ shortId: profile.shortId, lineUserId: profile.lineUserId, delta: -amount, requireSufficient: true, expectAccount: accountRefOf(profile) }],
       lists: [{ key: 'PENDING_ORDERS_LIST', op: 'upsert', orderNumber }],
     }, ctx);
 
@@ -1056,6 +1068,8 @@ async function handleCreateOrder(
     } else if (res.reason === 'insufficient') {
       const have = Number(res.current?.balance) || 0;
       failFlex = generateInsufficientBalanceFlex(have, amount - have);
+    } else if (res.reason === 'stale_account') {
+      failFlex = generateNoticeFlex('เปิดแผลไม่สำเร็จ', STALE_ACCOUNT_BET_TEXT, 'warning');
     } else {
       failFlex = generateNoticeFlex('เปิดแผลไม่สำเร็จ', LEDGER_UNAVAILABLE_TEXT, 'warning');
     }
@@ -1321,7 +1335,8 @@ async function handleMatchOrder(
       // took goes straight back to them.
       credits: isPartial && remainingAmount > 0 ? [{ who: 'creator', delta: remainingAmount }] : [],
     }],
-    balances: [{ shortId: profile.shortId, lineUserId: profile.lineUserId, delta: -effectiveAmt, requireSufficient: true }],
+    // As above: only the account this message was read for (R48-02).
+    balances: [{ shortId: profile.shortId, lineUserId: profile.lineUserId, delta: -effectiveAmt, requireSufficient: true, expectAccount: accountRefOf(profile) }],
     lists: [
       { key: 'PENDING_ORDERS_LIST', op: 'remove', orderNumber: resolvedNo },
       { key: 'MATCHED_ORDERS_LIST', op: 'upsert', orderNumber: resolvedNo },
@@ -1338,7 +1353,9 @@ async function handleMatchOrder(
     // The order is gone or was never takeable: same once-per-order rule as above.
     if (['order_status', 'own_order', 'order_field'].includes(String(res.reason))
         && !(await firstGroupNotice(env, groupId, orderNoticeKey))) return;
-    if (res.reason === 'round_closed') {
+    if (res.reason === 'stale_account') {
+      msg = STALE_ACCOUNT_BET_TEXT;
+    } else if (res.reason === 'round_closed') {
       msg = 'ปิดรับดวลแล้ว รอบนี้ล็อกระหว่างการแข่งขัน';
     } else if (res.reason === 'round_changed') {
       msg = 'เปลี่ยนรอบบั้งไฟระหว่างทำรายการ กรุณาลองใหม่';
@@ -1375,7 +1392,7 @@ async function handleMatchOrder(
   const matchFlex = generateMatchNotificationFlex(order);
 
   // Match notification: NEVER send to LINE Group. Send ONLY to DM of both creator and matcher.
-  const creatorLineId = (await state(env).get(`RAW_LINE_${order.creatorId}`)) || order.creatorLineUserId;
+  const creatorLineId = (await lineIdForShort(env, order.creatorId)) || order.creatorLineUserId;
   const matchPromises: Promise<any>[] = [];
 
   if (!groupId && replyToken) {
@@ -1532,6 +1549,10 @@ async function handleSlipUpload(
       ...(verifiedAmount > 0 && slipRef ? { slipVerified: true } : {}),
       ...(messageId ? { messageId } : {}),
       ...(slipRetry ? { slipRetry } : {}),
+      // Every held slip records the account it arrived for, so approving it
+      // later cannot credit an account deleted and opened again since
+      // (R44-02). Only the retry entries used to carry it.
+      accountRef: accountRefOf(profile),
       ...extra,
       timestamp: nowStr,
       type: 'deposit',
@@ -1581,7 +1602,8 @@ async function handleSlipUpload(
         '',
         0,
         { attempts: 0, nextAt: Date.now() + SLIP_RETRY_AFTER_MIN[0] * 60_000 },
-        'ได้รับสลิปแล้ว · รอธนาคารยืนยัน'
+        'ได้รับสลิปแล้ว · รอธนาคารยืนยัน',
+        { accountRef: accountRefOf(profile) }
       );
       return;
     }
@@ -1625,7 +1647,10 @@ async function handleSlipUpload(
       messageId,
       at: Date.now(),
     }),
-    balances: [{ shortId: profile.shortId, lineUserId: profile.lineUserId, delta: scan.amount }],
+    // Credited only to the account the slip arrived for: one deleted and
+    // opened again while the slip was being read is a different account, and
+    // the slip waits for a person with its scan kept (R42-01).
+    balances: [{ shortId: profile.shortId, lineUserId: profile.lineUserId, delta: scan.amount, expectAccount: accountRefOf(profile) }],
     transactions: [{ id: txId, insert: tx }],
   }, ctx);
 
@@ -1659,16 +1684,18 @@ async function handleSlipUpload(
   // for the evening payout, so the card below asks the player for it instead.
   const slipAccount = fullAccountNumber(scan.sender?.account);
   if (!hasPayoutAccount(profile) && slipAccount && scan.sender?.name) {
-    const withBank: PlayerProfile = {
-      ...profile,
-      bankName: profile.bankName || bankDisplayName(scan.sender.bank || '') || scan.sender.bank || '',
-      accountNumber: slipAccount,
-      accountName: profile.accountName || scan.sender.name,
-    };
-    await savePlayerProfile(withBank, env, ctx); // never writes the balance
-    profile.bankName = withBank.bankName;
-    profile.accountNumber = withBank.accountNumber;
-    profile.accountName = withBank.accountName;
+    // Filled in only if the stored record still has no account: one the
+    // player or the console set after this profile was read is kept (R40-02).
+    const filled = await updatePlayerFields(env, userId, {
+      bank: { bankName: bankDisplayName(scan.sender.bank || '') || scan.sender.bank || '', accountNumber: slipAccount, accountName: scan.sender.name },
+      ifNoAccount: true,
+      expectAccount: accountRefOf(profile),
+    }, ctx);
+    if (filled.profile) {
+      profile.bankName = filled.profile.bankName;
+      profile.accountNumber = filled.profile.accountNumber;
+      profile.accountName = filled.profile.accountName;
+    }
   }
 
   await deliverPrivateNotice(
@@ -1717,6 +1744,24 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
   const nextMin = SLIP_RETRY_AFTER_MIN[attempts];
   const nextAt = nextMin !== undefined ? tx.createdAt + nextMin * 60_000 : undefined;
   const label = `Auto re-check ${attempts}/${SLIP_RETRY_AFTER_MIN.length}`;
+
+  // An entry queued before held slips recorded their account cannot show
+  // which opening of the account it was for. It is not credited by itself:
+  // the admin checks it (R44-01).
+  if (!tx.accountRef || typeof tx.accountRef !== 'object') {
+    await ledger(env, {
+      transactions: [{
+        id: tx.id,
+        mustExist: true,
+        expectStatusNotIn: ['success', 'rejected'],
+        patch: {
+          slipRetry: { attempts },
+          reviewReason: 'Queued before the account check: not re-checked automatically — confirm the player still holds the same account, then approve or reject',
+        },
+      }],
+    }, ctx);
+    return false;
+  }
 
   // Book the attempt before the slow scan, so an overlapping cron run does not
   // pick up the same entry. Fails quietly if an admin has settled it meanwhile.
@@ -1789,7 +1834,7 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
         reviewReason: `Auto-approved on ${label.toLowerCase()}. Ref: ${scan.refCode}`,
       },
     }],
-    balances: [{ shortId: tx.playerId, lineUserId: tx.lineUserId, delta: scan.amount }],
+    balances: [{ shortId: tx.playerId, lineUserId: tx.lineUserId, delta: scan.amount, expectAccount: tx.accountRef }],
   }, ctx);
 
   if (!res.ok) {
@@ -1806,6 +1851,8 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
             ...(res.reason === 'claimed' ? { slipRef: scan.refCode, slipDuplicate: true } : {}),
             reviewReason: res.reason === 'claimed'
               ? `${label}: duplicate slip reference ${scan.refCode} — already credited from another submission; check who before approving`
+              : res.reason === 'stale_account'
+              ? `${label}: slip ${scan.refCode} (${scan.amount}) was sent before this account was deleted and opened again — not credited; owner decides`
               : `${label}: slip ${scan.refCode} verified (${scan.amount}) but credit failed: ${res.reason} — approve manually`,
           },
         }],
@@ -1998,7 +2045,7 @@ export interface RefundOutcome {
   /** True only for the caller that actually moved the money. */
   refunded: boolean;
   /** Why nothing was credited. */
-  reason?: 'already_refunded' | 'claim_unavailable' | 'not_refundable' | 'party_missing';
+  reason?: 'already_refunded' | 'claim_unavailable' | 'not_refundable' | 'party_missing' | 'needs_review';
   amount: number;
   creatorCredited: boolean;
   matcherCredited: boolean;
@@ -2014,8 +2061,14 @@ export interface RefundOutcome {
  */
 export function refundStillOwed(r: RefundOutcome): boolean {
   if (r.refunded) return false;
-  return r.reason === 'claim_unavailable' || r.reason === 'party_missing';
+  return r.reason === 'claim_unavailable' || r.reason === 'party_missing' || r.reason === 'needs_review';
 }
+
+/** Refusals that leave an order's stake held until a person has looked at it. */
+const REVIEW_REASONS = new Set(['bad_amount', 'order_party_missing', 'order_party_conflict', 'identity_conflict', 'owner_review', 'corrupt_record']);
+
+/** Statuses in which an order holds no stake: it was settled, refunded, or is the mirror of another. */
+const REFUND_DONE_STATUSES = new Set(['cancelled', 'settled', 'resolved', 'void', 'matched_paired']);
 
 /** Every status from which an order still holds stake that can be returned. */
 const REFUNDABLE_STATUSES = ['pending_match', 'pending_hold', 'matched', 'refunding'];
@@ -2090,9 +2143,23 @@ export async function refundOrderOnce(
       reason: res.reason === 'unavailable' || res.reason === 'error'
         ? 'claim_unavailable'
         : res.reason === 'claimed' ? 'already_refunded'
+        // No order record to refund from: nothing proves the stake was ever
+        // returned, so it is still owed until a person finds out (R42-06).
+        // A record replaced by a newer order of the same number was finished
+        // first (a number is reused only after that). A finished status is
+        // not owed, and a live status this caller may not refund (a player
+        // cancelling a matched order) is refused as before; a status that is
+        // neither is a record nobody can read the stake from.
+        : res.reason === 'order_not_found' ? 'needs_review'
+        : res.reason === 'order_status' && !REFUND_DONE_STATUSES.has(String(res.current?.status)) &&
+          !REFUNDABLE_STATUSES.includes(String(res.current?.status)) ? 'needs_review'
         // A creator or matcher with no player record: nothing was credited to
         // either side, so the order still holds both stakes.
-        : res.reason === 'player_not_found' ? 'party_missing' : 'not_refundable',
+        : res.reason === 'player_not_found' ? 'party_missing'
+        // The stored order cannot prove its stake or who staked, or a party's
+        // records conflict: still held, for a person to settle. A void that
+        // meets one is not finished (R40-04).
+        : REVIEW_REASONS.has(String(res.reason)) ? 'needs_review' : 'not_refundable',
       amount: Number(res.current?.amount ?? order.amount) || 0,
       creatorCredited: false,
       matcherCredited: false,
@@ -2103,12 +2170,17 @@ export async function refundOrderOnce(
   const stored = res.orders[order.orderNumber] as Order;
   Object.assign(order, stored);
   const amount = Number(stored.amount) || 0;
+  // Read from the balances the commit moved, by either id: an order that
+  // names its players only by LINE id was refunded but reported as not
+  // credited, and the matcher was not told (R40-11).
+  const creatorAfter = balanceAfter(res, stored.creatorId, stored.creatorLineUserId);
+  const matcherAfter = balanceAfter(res, stored.matcherId, stored.matcherLineUserId);
   return {
     refunded: true,
     amount,
-    creatorCredited: amount > 0 && Boolean(stored.creatorId),
-    matcherCredited: amount > 0 && Boolean(stored.matcherId),
-    newCreatorBalance: balanceAfter(res, stored.creatorId),
+    creatorCredited: amount > 0 && creatorAfter !== undefined,
+    matcherCredited: amount > 0 && matcherAfter !== undefined,
+    newCreatorBalance: creatorAfter,
     order: stored,
   };
 }
@@ -2207,7 +2279,7 @@ export async function cancelHeldPreQuoteOrders(env: Env, ctx?: ExecutionContext)
 
         await Promise.all(parties.map(async (p) => {
           if (!p.id) return;
-          const rawLine = (await state(env).get(`RAW_LINE_${p.id}`)) || p.lineId || p.id;
+          const rawLine = (await lineIdForShort(env, p.id)) || p.lineId || p.id;
           const cancelPreQuoteFlex = generateNoticeFlex(
             `ยกเลิกออเดอร์ #${order.orderNumber} อัตโนมัติ`,
             `จบรอบโดยไม่มีการประกาศราคาช่าง\nคืนเครดิต +${amt.toLocaleString()} pt แล้ว`,
@@ -2283,7 +2355,7 @@ export async function cancelChotoyOrdersOnQuote(env: Env, ctx?: ExecutionContext
         }
         await Promise.all(parties.map(async (p) => {
           if (!p.id) return;
-          const rawLine = (await state(env).get(`RAW_LINE_${p.id}`)) || p.lineId || p.id;
+          const rawLine = (await lineIdForShort(env, p.id)) || p.lineId || p.id;
           const chotoyFlex = generateNoticeFlex(
             `ยกเลิก #${order.orderNumber} (ชตย)`,
             `ช่างต่อยราคาแล้ว แผล ชตย ยกเลิกตามกติกา\nคืนเครดิต +${amt.toLocaleString()} pt แล้ว`,
@@ -2383,7 +2455,7 @@ export async function releaseHeldPreQuoteOrders(
 
   // Notify each converted player via DM only that their pre-quote order is now active
   const notifyPromises = convertedOrders.map(async (o) => {
-    const rawLine = (await state(env).get(`RAW_LINE_${o.creatorId}`)) || o.creatorLineUserId || o.creatorId;
+    const rawLine = (await lineIdForShort(env, o.creatorId)) || o.creatorLineUserId || o.creatorId;
     const releaseFlex = generateNoticeFlex(
       `ราคาช่าง ${bandMin}-${bandMax}s`,
         `ออเดอร์ #${o.orderNumber} (${o.amount.toLocaleString()} pt ${o.side === 'low' ? 'ชถ/ต่ำ' : 'ชล/สูง'}) ลงกระดานแล้ว รอคู่`,
@@ -2404,10 +2476,10 @@ export async function releaseHeldPreQuoteOrders(
     notifyPromises.push((async () => {
       const confirmFlex = generateMatchNotificationFlex(o);
       const tasks: Promise<any>[] = [];
-      const cLine = (await state(env).get(`RAW_LINE_${o.creatorId}`)) || o.creatorLineUserId;
+      const cLine = (await lineIdForShort(env, o.creatorId)) || o.creatorLineUserId;
       if (cLine) tasks.push(pushToLine(cLine, confirmFlex, env));
       if (o.matcherId) {
-        const mLine = (await state(env).get(`RAW_LINE_${o.matcherId}`)) || o.matcherLineUserId;
+        const mLine = (await lineIdForShort(env, o.matcherId)) || o.matcherLineUserId;
         if (mLine && mLine !== cLine) tasks.push(pushToLine(mLine, confirmFlex, env));
       }
       await Promise.all(tasks);
@@ -2511,7 +2583,7 @@ export async function reRangeBandOrdersOnRequote(
   // DM only. One notice per player for their open orders, the match card again
   // for each duel so both sides hold the band it will be settled on.
   const lineOf = async (id?: string | null, fallback?: string | null) =>
-    (id ? await state(env).get(`RAW_LINE_${id}`) : null) || fallback || '';
+    (id ? await lineIdForShort(env, id) : null) || fallback || '';
   const tasks: Promise<any>[] = [];
   const byCreator = new Map<string, Order[]>();
   for (const o of movedPending) {
@@ -2627,8 +2699,8 @@ export async function autoMatchPendingPairs(env: Env, ctx?: ExecutionContext): P
         const matchedLow = res.orders[low.orderNumber] as Order;
 
         const matchFlex = generateMatchNotificationFlex(matchedLow);
-        const lowNotify = (await state(env).get(`RAW_LINE_${low.creatorId}`)) || low.creatorLineUserId || low.creatorId;
-        const highNotify = (await state(env).get(`RAW_LINE_${high.creatorId}`)) || high.creatorLineUserId || high.creatorId;
+        const lowNotify = (await lineIdForShort(env, low.creatorId)) || low.creatorLineUserId || low.creatorId;
+        const highNotify = (await lineIdForShort(env, high.creatorId)) || high.creatorLineUserId || high.creatorId;
         await Promise.all([
           pushToLine(lowNotify, matchFlex, env),
           pushToLine(highNotify, matchFlex, env),
@@ -2653,20 +2725,67 @@ export async function voidAllRoundOrders(env: Env, ctx?: ExecutionContext): Prom
   let voidedCount = 0;
   let failedCount = 0;
   try {
-    const [pendingList, matchedList] = await Promise.all([
-      getPendingOrdersList(env),
-      getMatchedOrdersList(env),
-    ]);
+    // Read strictly: a list that cannot be read is not an empty board, and a
+    // listed order with no record is not refunded (R42-06). Both are counted
+    // as not refunded, so the round is not reported as voided.
+    const lists = await Promise.all(['PENDING_ORDERS_LIST', 'MATCHED_ORDERS_LIST'].map(async (key) => {
+      const raw = await state(env).get(key);
+      if (raw === null || raw === undefined) return [] as Order[];
+      try {
+        const v = JSON.parse(raw);
+        // A list whose text writes a key twice (an entry's createdAt as 1 and
+        // as 3) says two things about an order: nothing is refunded from it
+        // (R46-02).
+        if (Array.isArray(v) && !hasDuplicateKeys(raw)) return v as Order[];
+      } catch (_) { /* counted below */ }
+      console.error(`[Worker] voidAllRoundOrders: ${key} cannot be read; not voided`);
+      failedCount++;
+      return [] as Order[];
+    }));
 
-    const seen = new Set<string>();
-    for (const item of [...pendingList, ...matchedList]) {
-      if (!item || !item.orderNumber || seen.has(item.orderNumber)) continue;
-      seen.add(item.orderNumber);
+    // Every entry is checked before anything is refunded, grouped by order
+    // number (R46-06): the first entry of a number used to decide alone, so
+    // a second entry of a different order was never looked at, and an entry
+    // with no createdAt was pinned to the record's own.
+    const byNumber = new Map<string, Order[]>();
+    for (const item of lists.flat()) {
+      if (item === null || item === undefined) continue;
+      // An entry with no order number cannot be refunded or de-listed: it is
+      // counted, not skipped, so the close is not reported done (R44-04).
+      if (typeof item !== 'object' || typeof item.orderNumber !== 'string' || !item.orderNumber.trim()) {
+        console.error('[Worker] voidAllRoundOrders: an index entry has no order number; needs review');
+        failedCount++;
+        continue;
+      }
+      if (!byNumber.has(item.orderNumber)) byNumber.set(item.orderNumber, []);
+      byNumber.get(item.orderNumber)!.push(item);
+    }
+    for (const [no, items] of byNumber) {
+      const stamps = new Set(items.map((x) => (x.createdAt === undefined || x.createdAt === null ? 'none' : String(Number(x.createdAt)))));
+      if (stamps.has('none') || stamps.size > 1) {
+        console.error(`[Worker] voidAllRoundOrders: ${no} is listed ${stamps.has('none') ? 'without the time it was made' : 'for more than one order'}; needs review`);
+        failedCount++;
+        continue;
+      }
+      const item = items[0];
       const order = await getOrderRecord(item.orderNumber, env);
-      if (!order) continue;
+      if (!order) {
+        console.error(`[Worker] voidAllRoundOrders: ${item.orderNumber} is listed but has no order record; needs review`);
+        failedCount++;
+        continue;
+      }
+      // The entry names the order it was made for by its createdAt. A newer
+      // order filed under the same number is not this entry's, and is not
+      // refunded from it: the record compared with itself always matched
+      // (R44-05).
+      if (Number(item.createdAt) !== Number(order.createdAt)) {
+        console.error(`[Worker] voidAllRoundOrders: ${item.orderNumber} is listed for an older order (createdAt ${item.createdAt}, record ${order.createdAt}); needs review`);
+        failedCount++;
+        continue;
+      }
       // One atomic step per order: refunds both sides from the stored record
       // and removes it from both lists.
-      const refund = await refundOrderOnce(order, env, ctx, 'void_round');
+      const refund = await refundOrderOnce({ ...order, createdAt: item.createdAt }, env, ctx, 'void_round');
       if (refund.refunded) voidedCount++;
       else if (refundStillOwed(refund)) failedCount++;
     }
@@ -2739,6 +2858,25 @@ export async function getInFlightRounds(env: Env): Promise<InFlightRound[]> {
   } catch (err) {
     console.error('[Worker] getInFlightRounds error:', err);
     return [];
+  }
+}
+
+/**
+ * IN_FLIGHT_ROUNDS read strictly, for steps that move money: null when it
+ * cannot be read or is not a list of rounds. getInFlightRounds answers []
+ * for that, and closing the round then took the parked pairs as none
+ * (R44-04).
+ */
+export async function readInFlightRoundsStrict(env: Env): Promise<InFlightRound[] | null> {
+  const raw = await state(env).get('IN_FLIGHT_ROUNDS');
+  if (raw === null || raw === undefined) return [];
+  try {
+    const v = JSON.parse(raw);
+    if (!Array.isArray(v)) return null;
+    if (v.some((r) => r !== null && (typeof r !== 'object' || Array.isArray(r) || (r.matchedOrders !== undefined && !Array.isArray(r.matchedOrders))))) return null;
+    return v.filter((r) => r !== null);
+  } catch (_) {
+    return null;
   }
 }
 
@@ -2858,7 +2996,15 @@ export async function voidInFlightRound(
   let voidedCount = 0;
   let failedCount = 0;
   for (const item of target.matchedOrders || []) {
-    if (!item || !item.orderNumber) continue;
+    if (item === null || item === undefined) continue;
+    // A parked pair with no order number cannot be refunded: the round stays
+    // parked for a person to check, instead of being removed with the stakes
+    // still held (R44-04).
+    if (typeof item !== 'object' || typeof item.orderNumber !== 'string' || !item.orderNumber.trim()) {
+      console.error(`[Worker] voidInFlightRound: ${roundId} holds a pair with no order number; needs review`);
+      failedCount++;
+      continue;
+    }
     // The parked snapshot's createdAt pins the refund to THIS order even if its
     // number has since been reused; the amounts come from the stored record.
     const refund = await refundOrderOnce(item, env, ctx, 'void_in_flight', {
@@ -2973,7 +3119,9 @@ export function deduplicatePlayers(list: any[]): any[] {
         accountNumber: p.accountNumber || p.bankAccount || existing.accountNumber || existing.bankAccount || '',
         bankAccount: p.bankAccount || p.accountNumber || existing.bankAccount || existing.accountNumber || '',
         accountName: p.accountName || existing.accountName || p.displayName || p.name || '',
-        registeredAt: existing.registeredAt || p.registeredAt || Date.now(),
+        // As stored, 0 when unknown: the console sends it back as proof of
+        // the account it showed (R46-09).
+        registeredAt: Number(existing.registeredAt) || Number(p.registeredAt) || 0,
         updatedAt: Math.max(existing.updatedAt || 0, p.updatedAt || 0),
       };
       map.set(existingKey, merged);
@@ -2990,7 +3138,7 @@ export function deduplicatePlayers(list: any[]): any[] {
         accountNumber: p.accountNumber || p.bankAccount || '',
         bankAccount: p.bankAccount || p.accountNumber || '',
         accountName: p.accountName || p.displayName || p.name || '',
-        registeredAt: p.registeredAt || Date.now(),
+        registeredAt: Number(p.registeredAt) || 0,
         updatedAt: Number(p.updatedAt) || 0,
       });
     }
@@ -2998,22 +3146,96 @@ export function deduplicatePlayers(list: any[]): any[] {
   return Array.from(map.values());
 }
 
+/** A directory row or record left out of the player list, and why. */
+export interface HeldPlayerRow { id: string; reason: string }
+
+/** The player list as the console shows it (see getPlayersView). */
 export async function getPlayersList(env: Env): Promise<any[]> {
+  return (await getPlayersView(env)).players;
+}
+
+/**
+ * The player list, with the rows and records left out of it and why. A row
+ * the Durable Object holds back (another owner, a balance that cannot be
+ * read, duplicates that disagree) and a record whose balance cannot be read
+ * are not accounts to pay; they are returned in `held` so the console can
+ * show that something needs checking (R40-12, R42-08). The player records
+ * are scanned only when there is no directory at all: when every row was
+ * held, the list used to be rebuilt from the records with nothing shown.
+ */
+export async function getPlayersView(env: Env): Promise<{ players: any[]; held: HeldPlayerRow[] }> {
+  const held: HeldPlayerRow[] = [];
   try {
-    const cached = await state(env).get('PLAYERS_LIST');
     let list: any[] = [];
-    if (cached) {
-      try { list = JSON.parse(cached); } catch (_) {}
+    let directoryPresent = false;
+    const view = (env as any).ROCKET_STATE ? await state(env).playerDirectory() : null;
+    if (view) {
+      if (!view.ok) throw new Error(`player directory unreadable: ${view.reason || 'unknown'}`);
+      list = view.rows || [];
+      held.push(...(view.held || []));
+      directoryPresent = list.length > 0 || held.length > 0;
+    } else {
+      const cached = await state(env).get('PLAYERS_LIST');
+      if (cached) {
+        try { list = JSON.parse(cached); } catch (_) {}
+      }
+      // Without the Durable Object, at least a balance that cannot be read
+      // is not listed as 0.
+      if (Array.isArray(list)) {
+        list = list.filter((p) => {
+          if (p && typeof p === 'object' && balanceReadable(p.balance)) return true;
+          held.push({ id: p && typeof p === 'object' ? String(p.shortId || p.id || p.lineUserId || '') : '', reason: 'balance unreadable' });
+          return false;
+        });
+      } else list = [];
+      directoryPresent = list.length > 0 || held.length > 0;
     }
 
-    if (!list || list.length === 0) {
+    if (!directoryPresent) {
       const scanRes = await state(env).list({ prefix: 'USER_' });
       if (scanRes.keys && scanRes.keys.length > 0) {
         const promises = scanRes.keys.map(k => state(env).get(k.name));
         const raws = await Promise.all(promises);
-        list = raws.filter(Boolean).map(r => JSON.parse(r!) as PlayerProfile);
+        // Only records that belong under their own key, with a balance that
+        // can be read, are listed (R38-08, R42-08); the rest are held for a
+        // person to check, not shown as accounts or as 0.
+        // Grouped by player as the ledger groups them: a short id claimed by
+        // records of two different owners is nobody's account, and a
+        // player's two records must agree (R44-08).
+        list = [];
+        const byShort = new Map<string, Array<{ key: string; rec: any }>>();
+        raws.forEach((r, i) => {
+          if (!r) return;
+          const key = scanRes.keys[i].name;
+          try {
+            const rec = JSON.parse(r) as PlayerProfile;
+            if (!recordFitsKey(key, rec)) held.push({ id: key.slice(5), reason: 'record does not match its key' });
+            else if (!balanceReadable((rec as any)?.balance)) held.push({ id: key.slice(5), reason: 'balance unreadable' });
+            else {
+              const sid = String(rec.shortId || key.slice(5));
+              if (!byShort.has(sid)) byShort.set(sid, []);
+              byShort.get(sid)!.push({ key, rec });
+            }
+          } catch (_) {
+            held.push({ id: key.slice(5), reason: 'record unreadable' });
+          }
+        });
+        for (const [sid, recs] of byShort) {
+          const ownerOf = (x: any) => (typeof x.lineUserId === 'string' && x.lineUserId.trim()) || String(x.shortId || '');
+          const owners = new Set(recs.map(({ rec }) => ownerOf(rec)));
+          if (owners.size > 1) {
+            held.push({ id: sid, reason: `records of ${[...owners].join(' and ')} share this short id` });
+            continue;
+          }
+          const lineRec = recs.find(({ key }) => key.slice(5).startsWith('U'))?.rec || null;
+          const shortRec = recs.find(({ key }) => !key.slice(5).startsWith('U'))?.rec || null;
+          const why = recs.length > 2 ? 'more than two records' : splitProblem(lineRec, shortRec);
+          if (why) { held.push({ id: sid, reason: why }); continue; }
+          list.push(mergeSplit(lineRec, shortRec));
+        }
       }
     }
+    for (const h of held) console.warn(`[Worker] getPlayersList: ${h.id || '?'} held back (${h.reason})`);
 
     // Read-only. This used to save the rebuilt / de-duplicated list back, a
     // read-modify-write from outside the DO. The console polls this every few
@@ -3021,10 +3243,16 @@ export async function getPlayersList(env: Env): Promise<any[]> {
     // deleted it wrote every player and balance straight back, and returning
     // players were then restored from it with their old credit. PLAYERS_LIST
     // is written only by the DO (saveProfile / txn), atomically.
-    const dedupedList = deduplicatePlayers(list);
+    const dedupedList = deduplicatePlayers(list).filter((p) => {
+      // Two different payout numbers on one record: listed with neither
+      // (R44-09).
+      if (payoutNumberOf(p) !== null) return true;
+      held.push({ id: String(p.shortId || p.id || p.lineUserId || ''), reason: 'two payout numbers on one record' });
+      return false;
+    });
 
     const avatars = ['🐉', '🐯', '🦅', '🦁', '🐻', '🐼', '🦊', '🦉'];
-    return dedupedList.map((p, idx) => ({
+    const players = dedupedList.map((p, idx) => ({
       id: p.shortId || p.id || p.lineUserId,
       shortId: p.shortId || p.id,
       name: p.displayName || p.name || 'ผู้เล่น',
@@ -3032,8 +3260,12 @@ export async function getPlayersList(env: Env): Promise<any[]> {
       balance: Number(p.balance) || 0,
       joinDate: p.registeredAt ? new Date(p.registeredAt).toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok' }) : '-',
       bankName: p.bankName || '',
-      bankAccount: p.accountNumber || p.bankAccount || '',
+      bankAccount: payoutNumberOf(p) || '',
       accountName: p.accountName || p.displayName || p.name || '',
+      // The opening of the account this row shows; a console edit sends it
+      // back so it cannot land on an account opened again since (R44-02).
+      accountId: typeof p.accountId === 'string' ? p.accountId : '',
+      registeredAt: Number(p.registeredAt) || 0,
       // Payout-account change record (payout page flags a change < 24 h).
       bankUpdatedAt: Number(p.bankUpdatedAt) || 0,
       bankUpdatedBy: p.bankUpdatedBy || '',
@@ -3042,85 +3274,52 @@ export async function getPlayersList(env: Env): Promise<any[]> {
       avatar: avatars[idx % avatars.length],
       lineUserId: p.lineUserId || '',
     }));
+    return { players, held };
   } catch (err) {
     console.error('[Worker] getPlayersList error:', err);
-    return [];
+    return { players: [], held };
   }
 }
 
-export async function savePlayerProfile(profile: PlayerProfile, env: Env, ctx?: ExecutionContext): Promise<void> {
+/**
+ * Change a player's name or payout account by one of their ids, in the
+ * ledger's own step (RocketStateDO.editPlayer): the stored record is read and
+ * only the named fields change, so a copy read earlier can never re-create a
+ * deleted player or put back an older account (R40-01, R40-02). Returns the
+ * stored profile when it was written; otherwise the reason, and nothing is
+ * written. There is no KV fallback.
+ */
+export async function updatePlayerFields(
+  env: Env, id: string, patch: Record<string, unknown>, ctx?: ExecutionContext
+): Promise<{ ok: boolean; profile?: PlayerProfile; reason?: string }> {
   try {
-    profile.updatedAt = Date.now();
-    const profileJson = JSON.stringify(profile);
-
-    const entry = {
-      id: profile.shortId || profile.lineUserId,
-      name: profile.displayName || 'ผู้เล่น',
-      displayName: profile.displayName || 'ผู้เล่น',
-      shortId: profile.shortId,
-      lineUserId: profile.lineUserId,
-      balance: Number(profile.balance) || 0,
-      bankName: profile.bankName || '',
-      accountNumber: profile.accountNumber || '',
-      bankAccount: profile.accountNumber || '',
-      accountName: profile.accountName || profile.displayName || '',
-      bankUpdatedAt: Number(profile.bankUpdatedAt) || 0,
-      bankUpdatedBy: profile.bankUpdatedBy || '',
-      previousBank: profile.previousBank || null,
-      registeredAt: profile.registeredAt || Date.now(),
-      updatedAt: profile.updatedAt,
-    };
-
-    // Preferred path: commit USER_* + RAW_LINE_* + PLAYERS_LIST together.
-    //
-    // This single atomic step is the fix for the two platforms disagreeing.
-    // It used to be four separate read-modify-write rounds, so a deposit from
-    // LINE OA and an approval from the Admin Console could interleave: the
-    // Admin Console read PLAYERS_LIST mid-flight and cached a stale balance,
-    // leaving the console and the OA showing different numbers.
-    let savedAtomically = await state(env).saveProfile(profile, entry);
-    // With the Durable Object bound, a failed save is retried once and then
-    // dropped. The key-by-key fallback below writes the caller's snapshot
-    // balance, and after a passing error those writes reach the Durable
-    // Object: a name or bank edit could put back a balance from before a bet.
-    const hasLedgerStore = Boolean((env as any).ROCKET_STATE);
-    if (!savedAtomically && hasLedgerStore) {
-      savedAtomically = await state(env).saveProfile(profile, entry);
-      if (!savedAtomically) {
-        console.error(`[Worker] savePlayerProfile: could not save ${profile.shortId}; profile fields not updated`);
-        return;
-      }
+    const r = await state(env).editPlayer(id, patch);
+    if (r?.ok && r.profile) {
+      syncBalanceToSheets(env, r.profile, ctx);
+      return { ok: true, profile: r.profile as PlayerProfile };
     }
-    if (!savedAtomically) {
-      // Fallback (no Durable Object at all): original best-effort behaviour.
-      const primaryPuts: Promise<any>[] = [];
-      if (profile.lineUserId && profile.lineUserId.startsWith('U')) {
-        primaryPuts.push(state(env).put(`USER_${profile.lineUserId}`, profileJson));
-      }
-      if (profile.shortId) {
-        primaryPuts.push(state(env).put(`USER_${profile.shortId}`, profileJson));
-        if (profile.lineUserId && profile.lineUserId.startsWith('U')) {
-          primaryPuts.push(state(env).put(`RAW_LINE_${profile.shortId}`, profile.lineUserId));
-        }
-      }
-      await Promise.all(primaryPuts);
-
-      let list: any[] = [];
-      const cached = await state(env).get('PLAYERS_LIST');
-      if (cached) {
-        try { list = JSON.parse(cached); } catch (_) {}
-      }
-      const updatedList = deduplicatePlayers([...list, entry]);
-      await state(env).put('PLAYERS_LIST', JSON.stringify(updatedList.slice(-500)));
-    }
-
-    syncBalanceToSheets(env, profile, ctx);
+    console.error(`[Worker] updatePlayerFields: ${id} not changed (${r?.reason || 'unknown'})`);
+    return { ok: false, reason: r?.reason || 'error' };
   } catch (err) {
-    // A console write refused by the login check must reach the request
-    // handler, not be logged and treated as saved.
     if (/actor_revoked|auth_store_unavailable/.test(String((err as Error)?.message || ''))) throw err;
-    console.error('[Worker] savePlayerProfile error:', err);
+    console.error('[Worker] updatePlayerFields error:', err);
+    return { ok: false, reason: 'unavailable' };
   }
+}
+
+/**
+ * Retired (R40-01, R40-02, R40-07): always false, nothing written. It saved
+ * a whole profile copy, which re-created a player deleted in between and put
+ * back an older payout account, and without the Durable Object it wrote
+ * keys one by one over other players' records. A stored player is changed
+ * with updatePlayerFields; players are created by registration (LINE) or by
+ * the ledger's create step (console).
+ */
+export async function savePlayerProfile(
+  profile: PlayerProfile, _env: Env, _ctx?: ExecutionContext, _opts: { createOnly?: boolean } = {}
+): Promise<boolean> {
+  console.error(`[Worker] savePlayerProfile is retired; ${profile?.shortId || '?'} not saved (use updatePlayerFields)`);
+  return false;
 }
 
 /**
@@ -3180,19 +3379,23 @@ export async function postToSheets(env: Env, body: Record<string, unknown>, labe
 }
 
 /** Offload a balance to the Google Sheets mirror in the background — throttled per user. */
-function syncBalanceToSheets(
+export function syncBalanceToSheets(
   env: Env,
-  p: { lineUserId?: string; balance?: number; after?: number; displayName?: string; rev?: number; _rev?: number },
+  p: { lineUserId?: string; shortId?: string; balance?: number; after?: number; displayName?: string; rev?: number; _rev?: number },
   ctx?: ExecutionContext
 ): void {
   if (!env.GAS_FALLBACK_URL || !p.lineUserId) return;
   const lineUserId = p.lineUserId;
   const balance = p.after ?? p.balance;
+  // The ledger's own short id goes along, so the sheet files the balance on
+  // this player's row. Deriving it from the LINE id there matched a
+  // hand-made player's row (PL123456) and wrote over their balance (R32-04).
+  const shortId = typeof p.shortId === 'string' && p.shortId.startsWith('PL') ? p.shortId : '';
   // The version is the revision the balance was committed under.
   const send = (bal: number | undefined, name: string | undefined, version: number) =>
     postToSheets(env, {
       functionName: 'adminSetPlayerBalance',
-      args: [lineUserId, bal, name, true, version],
+      args: [lineUserId, bal, name, true, version, shortId],
     }, `balance ${lineUserId}`);
   const runGasSync = async () => {
     if (!(await isGasSyncThrottled('SAVE', lineUserId, env))) {
@@ -3209,6 +3412,7 @@ function syncBalanceToSheets(
     if (!raw) return;
     try {
       const latest = JSON.parse(raw) as PlayerProfile;
+      if (!recordFitsKey(`USER_${lineUserId}`, latest) || !balanceReadable((latest as any).balance)) return;
       await send(Number(latest.balance) || 0, latest.displayName, sheetVersionOf(latest as any));
     } catch (_) {}
   };
@@ -3234,16 +3438,183 @@ export async function ledger(env: Env, spec: TxnSpec, ctx?: ExecutionContext): P
   return res;
 }
 
+/**
+ * A ledger commit whose outcome can always be settled. It carries a one-off
+ * receipt claim; if the answer from the Durable Object is lost (the commit may
+ * have landed), the receipt is settled: `settled` is 'committed' (it landed),
+ * 'not_committed' (it did not, and now never can) or 'unknown' (the store
+ * could not be reached to tell). Audit R32-02, 19 Dec 2026: a lost answer
+ * used to be reported to the admin as "balance unchanged".
+ */
+export async function ledgerWithReceipt(
+  env: Env, spec: TxnSpec, ctx?: ExecutionContext
+): Promise<TxnResult & { settled?: 'committed' | 'not_committed' | 'unknown'; receipt?: any }> {
+  const receipt = `ADMINOP_${crypto.randomUUID()}`;
+  const res = await ledger(env, { ...spec, receipt }, ctx);
+  if (res.ok || !res.uncertain) return res;
+  const settled = await state(env).settleReceipt(receipt);
+  return { ...res, settled: settled.state, receipt: settled.payload };
+}
+
+/**
+ * After a commit is confirmed late, send the Sheets mirror exactly what that
+ * commit wrote: each journal entry by its own id (the stored record, with its
+ * revision), and each balance it set. Nothing is looked up by player or
+ * amount, and nothing new is written to the ledger (R33-03). The mirror keys
+ * entries by id and version, so sending one twice changes nothing.
+ */
+export async function mirrorRecovered(env: Env, receipt: any, ctx?: ExecutionContext): Promise<{ sent: number; pending: number }> {
+  const out = { sent: 0, pending: 0 };
+  if (!receipt || receipt.committed !== true) return out;
+  const copies: any[] = Array.isArray(receipt.entries) ? receipt.entries : [];
+  for (const id of Array.isArray(receipt.transactions) ? receipt.transactions : []) {
+    // The permanent record first; failing that, the copy the commit stored
+    // in its receipt (R34-06).
+    const rec = (await getTxRecord(String(id), env).catch(() => null)) || copies.find((c) => c && c.id === id) || null;
+    if (rec) {
+      mirrorTransactionToSheets(rec as Transaction, env, ctx);
+      out.sent++;
+      continue;
+    }
+    // Neither can be read: never dropped silently. It is listed with the
+    // failed Sheets writes (shown in the comparison check) by id, for a
+    // re-send that adds nothing to the ledger, and the caller is told.
+    out.pending++;
+    try {
+      const raw = await state(env).get('SHEET_SYNC_FAILURES');
+      const list = raw ? (JSON.parse(raw) as unknown[]) : [];
+      list.unshift({ at: Date.now(), label: `transaction ${id} (confirmed late, not mirrored)`, txId: String(id), error: 'record not readable' });
+      await state(env).put('SHEET_SYNC_FAILURES', JSON.stringify(list.slice(0, 200)));
+    } catch (_) { /* the warning below still reaches the caller */ }
+  }
+  for (const b of Array.isArray(receipt.balances) ? receipt.balances : []) {
+    // The balance this commit left, with its revision: a later change has a
+    // higher revision and is not undone by this copy.
+    syncBalanceToSheets(env, { lineUserId: b.lineUserId || b.shortId, shortId: b.shortId, after: Number(b.after) || 0, rev: Number(b.rev) || 0 }, ctx);
+  }
+  return out;
+}
+
+// One LINE user id rule for creating a player, the admin chat and every
+// console lookup (R32-07, R33-05). See lineId.ts.
+export { isLineUserId, cleanLineUserId } from './lineId.js';
+import { balanceReadable } from './balance.js';
+import { payoutNumberOf, splitProblem, mergeSplit } from './playerRecord.js';
+import { hasDuplicateKeys } from './rawJson.js';
+import { txStillOpen } from './txStatus.js';
+import { isLineUserId as isLineUserIdLocal } from './lineId.js';
+
+/**
+ * The LINE user behind a player id, by the rule the ledger uses (R33-02).
+ * A LINE id is returned as is. For a short id, the player record's own owner
+ * field decides: a hand-made player (owner PL…) has no LINE user, whatever a
+ * RAW_LINE link says. RAW_LINE_<id> is used only when the record names no
+ * owner (legacy) or there is no record. Used to address notices, so a stale
+ * link can never send one player's money messages to another.
+ */
+export async function lineIdForShort(env: Env, id: string | null | undefined): Promise<string> {
+  const key = String(id || '').trim();
+  if (!key) return '';
+  // Only a well-formed LINE id is ever a target (R34-07).
+  if (isLineUserIdLocal(key)) return key;
+  const [rec, link, dirRaw] = await Promise.all([
+    state(env).get(`USER_${key}`), state(env).get(`RAW_LINE_${key}`), state(env).get('PLAYERS_LIST'),
+  ]);
+  let owner = '';
+  if (rec) { try { owner = String(JSON.parse(rec)?.lineUserId || '').trim(); } catch (_) { owner = ''; } }
+  if (owner) return isLineUserIdLocal(owner) ? owner : '';
+  const line = link || '';
+  if (!isLineUserIdLocal(line)) return '';
+  // A link alone is not proof (R34-01): the LINE user's own record must be
+  // filed under this id, and no directory row for this id may name anyone else.
+  const lineRec = await state(env).get(`USER_${line}`);
+  let filed = '';
+  if (lineRec) { try { filed = String(JSON.parse(lineRec)?.shortId || ''); } catch (_) { filed = ''; } }
+  if (filed !== key) return '';
+  let dir: any[] = [];
+  try { dir = dirRaw ? JSON.parse(dirRaw) : []; } catch (_) { dir = []; }
+  if (Array.isArray(dir) && dir.some((p) => p && (p.shortId === key || p.id === key) && String(p.lineUserId || '').trim() && String(p.lineUserId).trim() !== line)) return '';
+  return line;
+}
+
+/**
+ * Which opening of an account a profile was read from (see
+ * PlayerProfile.accountId). Sent with work that lands later, so it is refused
+ * on an account deleted and opened again in between (R42-01, R42-10).
+ */
+export function accountRefOf(p: PlayerProfile): { accountId: string; registeredAt: number } {
+  return { accountId: typeof p.accountId === 'string' ? p.accountId : '', registeredAt: Number(p.registeredAt) || 0 };
+}
+
+/** The payout account a profile shows, as the ledger compares it. */
+function payoutAccountRead(p: PlayerProfile): { bankName: string; accountNumber: string; accountName: string } {
+  return { bankName: String(p.bankName || ''), accountNumber: payoutNumberOf(p) ?? String(p.accountNumber || ''), accountName: String(p.accountName || '') };
+}
+
+/** The stored profile for a player id pair, read without creating anything. */
+export async function storedProfileOf(env: Env, shortId?: string, lineUserId?: string): Promise<PlayerProfile | null> {
+  // Both records of the pair are read, and must agree, as the ledger reads
+  // them: the first one found showed 0 while the ledger paid from 888
+  // (R44-08).
+  const found: Array<PlayerProfile | null> = [];
+  for (const key of [lineUserId && lineUserId.startsWith('U') ? lineUserId : '', shortId || '']) {
+    if (!key) { found.push(null); continue; }
+    try {
+      const raw = await state(env).get(`USER_${key}`);
+      if (!raw) { found.push(null); continue; }
+      const rec = JSON.parse(raw) as PlayerProfile;
+      // A record that does not belong under the key it was read from is not
+      // this player's (R38-08): never answered as their account. Nor is one
+      // that names a different id of the pair asked for: S/A read from a
+      // USER_S that belongs to B was answered as B (R40-12).
+      if (!recordFitsKey(`USER_${key}`, rec)) return null;
+      const owner = typeof rec.lineUserId === 'string' ? rec.lineUserId.trim() : '';
+      // Asked for S/A, the record must name A (or, an old record, nobody): a
+      // hand-made player S that names itself is not A's (R42-08).
+      if (lineUserId && lineUserId.startsWith('U') && owner && owner !== lineUserId) return null;
+      if (shortId && rec.shortId && String(rec.shortId) !== shortId) return null;
+      // A balance that cannot be read is not shown as an account (R42-08).
+      if (!balanceReadable((rec as any).balance)) return null;
+      found.push(rec);
+    } catch (_) {
+      return null;
+    }
+  }
+  const [byLine, byShort] = found;
+  if (byLine && byShort && splitProblem(byLine, byShort)) return null;
+  const rec = mergeSplit(byLine, byShort) as PlayerProfile | null;
+  if (rec && payoutNumberOf(rec) === null) return null;
+  return rec;
+}
+
+/**
+ * Does a stored player record belong under the key it was read from? Under a
+ * LINE id it must name that user or nobody; under a short id it must carry
+ * that short id. A record that fails is shown nowhere as an account and is
+ * never used as a message target or a balance copy (R38-08).
+ */
+export function recordFitsKey(key: string, rec: any): boolean {
+  if (!rec || typeof rec !== 'object') return false;
+  const id = key.replace(/^USER_/, '');
+  const owner = typeof rec.lineUserId === 'string' ? rec.lineUserId.trim() : '';
+  if (id.startsWith('U')) return !owner || owner === id;
+  return !rec.shortId || String(rec.shortId) === id;
+}
+
 /** The authoritative order record (Durable Object first, legacy KV_ORDERS adopted on a miss). */
 export async function getOrderRecord(orderNumber: string, env: Env): Promise<Order | null> {
   return (await state(env).getOrder(orderNumber)) as Order | null;
 }
 
-/** The balance a txn left a player on, from its result. */
-function balanceAfter(res: TxnResult, shortId: string): number | undefined {
-  const b = res.balances.find((x) => x.shortId === shortId);
+/** The balance a txn left a player on, from its result, found by short id or LINE id. */
+function balanceAfter(res: TxnResult, shortId?: string | null, lineUserId?: string | null): number | undefined {
+  const b = res.balances.find((x) =>
+    (shortId && x.shortId === shortId) || (lineUserId && String(lineUserId).startsWith('U') && x.lineUserId === lineUserId));
   return b ? b.after : undefined;
 }
+
+/** Player-facing text when a bet was read for an account opened again since. */
+const STALE_ACCOUNT_BET_TEXT = 'บัญชีของคุณเพิ่งถูกเปิดใหม่ระหว่างทำรายการ จึงยังไม่ได้หักเครดิต กรุณาส่งคำสั่งอีกครั้ง';
 
 /** Player-facing text for a ledger failure that is not a business rule. */
 const LEDGER_UNAVAILABLE_TEXT = 'ระบบกำลังประมวลผลรายการจำนวนมาก ลองใหม่ในไม่กี่วินาที';
@@ -3378,7 +3749,11 @@ export async function addTransaction(tx: Transaction, env: Env, ctx?: ExecutionC
     }
     if (!stored) {
       const list = await getTransactionsList(env);
-      const updated = [tx, ...list.filter(t => t.id !== tx.id)].slice(0, 100);
+      // As in the Durable Object: an entry that may still hold money
+      // (open, or a status that is not text) is never trimmed; only
+      // finished entries age out past 100 (Round 51, same rule Round 53).
+      let finals = 0;
+      const updated = [tx, ...list.filter(t => t && t.id !== tx.id)].filter((t) => txStillOpen(t) || ++finals <= 100);
       await state(env).put('TRANSACTIONS_LIST', JSON.stringify(updated));
     }
     // The mirror sends the stored record (see below): if this write was
@@ -3423,169 +3798,69 @@ export function mirrorTransactionToSheets(tx: Transaction, env: Env, ctx?: Execu
   }
 }
 
+/**
+ * The player for a LINE user, registered on first contact.
+ *
+ * Finding and registering happen in one Durable Object step
+ * (registerLinePlayer): the short id is chosen there, after checking every
+ * place an id can be held (USER_ records, RAW_LINE links, the directory), so
+ * a registration can never take an existing player's id or credit, and two
+ * registrations at once can never share one (audit R33-01, R33-07).
+ *
+ * Throws when the store cannot confirm the player. Nothing is returned that
+ * is not stored, so no welcome or reply goes out for an account that does
+ * not exist. A lost answer is retried: the step is idempotent per LINE id.
+ */
 export async function getOrCreatePlayerProfile(userId: string, env: Env, ctx?: ExecutionContext): Promise<PlayerProfile> {
-  const isShortInput = userId.startsWith('PL');
-  let shortId = isShortInput ? userId.toUpperCase() : `PL${userId.slice(-6).toUpperCase()}`;
-  const resolvedLine = isShortInput
-    ? ((await state(env).get(`RAW_LINE_${shortId}`)) || '')
-    : userId;
-  const cacheKey = resolvedLine ? `USER_${resolvedLine}` : `USER_${userId}`;
-
-  // 1. Check direct user key and shortId key in parallel
-  const [cachedUser, cachedShort] = await Promise.all([
-    state(env).get(cacheKey),
-    state(env).get(`USER_${shortId}`),
-  ]);
-
-  let profile = cachedUser ? (JSON.parse(cachedUser) as PlayerProfile) : null;
-  let shortProfile = cachedShort ? (JSON.parse(cachedShort) as PlayerProfile) : null;
-
-  // A stored profile's own short id wins over the derived one (it differs for a
-  // player who was given a longer id because of a collision, below).
-  if (profile?.shortId && profile.shortId !== shortId) {
-    shortId = profile.shortId;
-    const own = await state(env).get(`USER_${shortId}`);
-    shortProfile = own ? (JSON.parse(own) as PlayerProfile) : null;
+  const id = String(userId || '').trim();
+  if (id.startsWith('PL')) {
+    // A short id is looked up, never created.
+    const raw = await state(env).get(`USER_${id.toUpperCase()}`);
+    if (!raw) throw new Error(`player_not_found: ${id}`);
+    return JSON.parse(raw) as PlayerProfile;
   }
+  if (!id.startsWith('U')) throw new Error('player_registration_refused: not a LINE user id');
 
-  // The derived short id is only the last 6 characters of the LINE id, so two
-  // LINE users can share it. A short-id record that belongs to a DIFFERENT LINE
-  // user must never be returned for this one — that handed a newcomer the
-  // existing player's account and balance.
-  let shortIdTaken = false;
-  if (
-    shortProfile && resolvedLine && resolvedLine.startsWith('U') &&
-    typeof shortProfile.lineUserId === 'string' && shortProfile.lineUserId.startsWith('U') &&
-    shortProfile.lineUserId !== resolvedLine
-  ) {
-    shortProfile = null;
-    shortIdTaken = true;
-  }
-
-  // Cross-reconcile direct user key and shortId key strictly by newest updatedAt.
-  // Reconciled in memory only: writing the merged copy back raced with ledger
-  // transactions and could restore a balance from before a bet or payout. The
-  // next ledger txn rewrites both keys together.
-  // NEVER use Math.max(shortBal, userBal) — after a bet deduction, the newer balance
-  // is LOWER than the old balance, so Math.max would resurrect pre-bet balances!
-  if (profile || shortProfile) {
-    if (!profile) {
-      profile = shortProfile!;
-    } else if (shortProfile) {
-      const shortUpdated = Number(shortProfile.updatedAt) || 0;
-      const userUpdated = Number(profile.updatedAt) || 0;
-      const shortBal = Number(shortProfile.balance) || 0;
-      const userBal = Number(profile.balance) || 0;
-
-      if (shortUpdated > userUpdated) {
-        profile = {
-          ...profile,
-          ...shortProfile,
-          lineUserId: resolvedLine || profile.lineUserId || shortProfile.lineUserId || userId,
-          shortId,
-          balance: shortBal,
-          updatedAt: shortUpdated,
-        };
-      } else if (userUpdated > shortUpdated || shortBal !== userBal) {
-        profile = {
-          ...shortProfile,
-          ...profile,
-          lineUserId: resolvedLine || profile.lineUserId || shortProfile.lineUserId || userId,
-          shortId,
-          balance: userBal,
-          updatedAt: userUpdated,
-        };
-      }
-    }
-
-    if (!profile.shortId) profile.shortId = shortId;
-    if (!profile.lineUserId) profile.lineUserId = resolvedLine || userId;
-    return profile;
-  }
-
-  // 2. Fallback to PLAYERS_LIST only if profile not yet in direct KV
-  let playersListEntry: any = null;
-  try {
-    const listRaw = await state(env).get('PLAYERS_LIST');
-    if (listRaw) {
-      const list = JSON.parse(listRaw) as any[];
-      playersListEntry = list.find((p: any) =>
-        p && (
-          p.lineUserId === userId || p.id === userId ||
-          // A short-id hit only counts when it is not another LINE user's entry.
-          (!shortIdTaken && (p.shortId === shortId || p.id === shortId) &&
-            !(typeof p.lineUserId === 'string' && p.lineUserId.startsWith('U') && p.lineUserId !== userId))
-        )
-      ) || null;
-    }
-  } catch (_) {}
-
-  if (playersListEntry) {
-    const restoredProfile: PlayerProfile = {
-      shortId,
-      lineUserId: userId,
-      displayName: playersListEntry.name || playersListEntry.displayName || 'ผู้เล่น',
-      balance: Number(playersListEntry.balance) || 0,
-      bankName: playersListEntry.bankName || '',
-      accountNumber: playersListEntry.bankAccount || playersListEntry.accountNumber || '',
-      accountName: playersListEntry.accountName || playersListEntry.displayName || playersListEntry.name || 'ผู้เล่น',
-      updatedAt: Number(playersListEntry.updatedAt) || Date.now(),
-      registeredAt: Number(playersListEntry.registeredAt) || Date.now(),
-    };
-    // Put-if-absent: a ledger txn may already have written these keys from the
-    // same directory entry, with a newer balance.
-    await state(env).putIfAbsent(cacheKey, JSON.stringify(restoredProfile));
-    await state(env).putIfAbsent(`USER_${shortId}`, JSON.stringify(restoredProfile));
-    await state(env).putIfAbsent(`RAW_LINE_${shortId}`, userId);
-    return restoredProfile;
-  }
-
-  // 3. Truly new player: initialize immediately with fast fallback name (0ms blocking latency!)
-  // On a short-id collision take a longer suffix of the LINE id instead.
-  if (shortIdTaken && !isShortInput) {
-    for (const len of [8, 10, 12, 16, 33]) {
-      const candidate = `PL${userId.slice(-len).toUpperCase()}`;
-      const owner = await state(env).get(`USER_${candidate}`);
-      const ownerLine = owner ? (JSON.parse(owner) as PlayerProfile).lineUserId : '';
-      if (!owner || ownerLine === userId) { shortId = candidate; break; }
+  let res: { ok: boolean; status?: string; reason?: string; profile?: any } | null = null;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 3 && !res; attempt++) {
+    try {
+      res = await state(env).registerLinePlayer(id, '');
+    } catch (err) {
+      lastError = err;
     }
   }
-  const displayName = `ผู้เล่น #${shortId.slice(-4)}`;
-  const newProfile: PlayerProfile = {
-    shortId,
-    lineUserId: userId,
-    displayName,
-    balance: 0,
-    registeredAt: Date.now(),
-    updatedAt: Date.now(),
-  };
+  if (!res) throw new Error(`player_registration_unavailable: ${String((lastError as Error)?.message || lastError)}`);
+  if (!res.ok || !res.profile) throw new Error(`player_registration_refused: ${res.reason || 'unknown'}`);
+  const profile = res.profile as PlayerProfile;
 
-  await savePlayerProfile(newProfile, env, ctx);
-
-  // Background fetch of real LINE profile name so user is not blocked on 1500ms HTTP call
-  if (env.LINE_CHANNEL_ACCESS_TOKEN) {
-    const fetchLineProfileTask = async () => {
-      try {
-        const res = await fetch(`https://api.line.me/v2/bot/profile/${userId}`, {
-          headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` },
-        });
-        if (res.ok) {
-          const data = (await res.json()) as any;
-          if (data?.displayName && data.displayName !== displayName) {
-            newProfile.displayName = data.displayName;
-            await savePlayerProfile(newProfile, env, ctx);
+  if (res.status !== 'existing') {
+    syncBalanceToSheets(env, profile as any, ctx);
+    // The real LINE name, fetched in the background so the user is not kept waiting.
+    if (res.status === 'created' && env.LINE_CHANNEL_ACCESS_TOKEN) {
+      const placeholder = profile.displayName;
+      const fetchLineProfileTask = async () => {
+        try {
+          const r = await fetch(`https://api.line.me/v2/bot/profile/${id}`, {
+            headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` },
+          });
+          if (r.ok) {
+            const data = (await r.json()) as any;
+            if (data?.displayName && data.displayName !== placeholder) {
+              // Only the name, only while it is still the placeholder, and only
+              // on the account just registered: a slower answer used to save
+              // the whole profile back over a payout account or a rename set
+              // in the meantime (R40-02).
+              await updatePlayerFields(env, id, { displayName: data.displayName, ifNameIs: placeholder, expectAccount: accountRefOf(profile) }, ctx);
+            }
           }
-        }
-      } catch (_) {}
-    };
-    if (ctx) {
-      ctx.waitUntil(fetchLineProfileTask());
-    } else {
-      fetchLineProfileTask().catch(() => {});
+        } catch (_) {}
+      };
+      if (ctx) ctx.waitUntil(fetchLineProfileTask());
+      else fetchLineProfileTask().catch(() => {});
     }
   }
-
-  return newProfile;
+  return profile;
 }
 
 
@@ -3792,7 +4067,7 @@ async function deliverPrivateNotice(
   // Resolve raw LINE userId if PL-shortId was passed
   let targetLineId = userId;
   if (userId && userId.startsWith('PL')) {
-    const raw = await state(env).get(`RAW_LINE_${userId}`);
+    const raw = await lineIdForShort(env, userId);
     if (raw) targetLineId = raw;
   }
 

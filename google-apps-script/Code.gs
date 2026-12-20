@@ -566,7 +566,7 @@ function executeAdminAction(functionName, args, adminKey) {
       return adminUpdatePlayerName(args[0], args[1]);
     case 'adminSetPlayerBalance': 
       invalidateDashboardCache();
-      return adminSetPlayerBalance(args[0], args[1], args[2], args[3], args[4]);
+      return adminSetPlayerBalance(args[0], args[1], args[2], args[3], args[4], args[5]);
     case 'reconciliationSnapshot':
       return reconciliationSnapshot();
     case 'adminDeletePlayer': 
@@ -583,7 +583,7 @@ function executeAdminAction(functionName, args, adminKey) {
       return verifyMockSlipFromClient(args[0], args[1], args[2], args[3], args[4]);
     case 'resetGoogleSheetsDatabase': 
       invalidateDashboardCache();
-      return resetGoogleSheetsDatabase();
+      return resetGoogleSheetsDatabase(args[0]);
     case 'sendAdminMessageToLine': return sendAdminMessageToLine(args[0], args[1]);
     case 'adminOpenRound': 
       invalidateDashboardCache();
@@ -2493,6 +2493,11 @@ function mirrorTransaction(txId, userId, displayName, reqAmt, actAmt, refCode, s
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
+    // An entry from before the last Factory Reset (at or below its fence),
+    // or one with no version once a fence exists, is not written (R33-04).
+    var floor = sheetFloorRev_();
+    if (floor && (!v || v <= floor)) return { success: true, txId: id, updated: false, skipped: 'previous_period' };
+    if (sheetResetPending_()) return { success: false, txId: id, error: 'reset_in_progress' };
     var sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName('Transactions');
     var row = [id, userId || '', displayName || '', Number(reqAmt) || 0, Number(actAmt) || 0, refCode || '', status || '', reason || '', when, v || ''];
     if (sheet.getMaxColumns() < 10) sheet.insertColumnsAfter(sheet.getMaxColumns(), 10 - sheet.getMaxColumns());
@@ -2785,20 +2790,42 @@ function adminUpdatePlayerName(userId, newName) {
 /**
  * Admin: Set a player's credit balance directly (absolute value, not delta).
  */
-function adminSetPlayerBalance(userId, newBalance, displayName, suppressPush, version) {
+function adminSetPlayerBalance(userId, newBalance, displayName, suppressPush, version, shortIdHint, internalApply) {
   var searchId = cleanUserId(userId);
   if (!searchId) return { ok: false, error: 'Missing userId' };
   // Worker balance copies carry a version: keep the newest, ignore a late older one.
   var v = Number(version) || 0;
+  // After a Factory Reset the Worker's copies must carry a revision above
+  // the reset's fence. A copy from before the reset, or one with no version
+  // at all from an older Worker, is refused, so a wiped player cannot come
+  // back (audit R33-04). Before the first fenced reset nothing changes.
+  // The check and the write share the reset's lock, so a reset cannot slip
+  // in between them (Round 35 note).
+  if (!internalApply && suppressPush && !v) {
+    var uLock = LockService.getScriptLock();
+    uLock.waitLock(20000);
+    try {
+      if (sheetFloorRev_()) return { ok: true, skipped: 'unversioned_after_reset' };
+      return adminSetPlayerBalance(userId, newBalance, displayName, suppressPush, 0, shortIdHint, true);
+    } finally {
+      uLock.releaseLock();
+    }
+  }
   if (v) {
     var vLock = LockService.getScriptLock();
     vLock.waitLock(20000);
     try {
       var props = PropertiesService.getScriptProperties();
+      var floor = Number(props.getProperty('SHEET_FLOOR_REV')) || 0;
+      if (floor && v <= floor) return { ok: true, skipped: 'previous_period' };
+      // A reset that stopped part-way: a newer copy is refused (and the
+      // Worker logs it for re-sending) until the reset is run again, so the
+      // rerun cannot clear it (R34-05).
+      if (sheetResetPending_()) return { ok: false, error: 'reset_in_progress' };
       var vKey = 'BALV_' + searchId;
       var haveV = Number(props.getProperty(vKey)) || 0;
       if (v <= haveV) return { ok: true, skipped: 'older' };
-      var applied = adminSetPlayerBalance(userId, newBalance, displayName, suppressPush, 0);
+      var applied = adminSetPlayerBalance(userId, newBalance, displayName, suppressPush, 0, shortIdHint, true);
       props.setProperty(vKey, String(v));
       return applied && applied.ok === false ? applied : { ok: true };
     } finally {
@@ -2808,12 +2835,31 @@ function adminSetPlayerBalance(userId, newBalance, displayName, suppressPush, ve
   const sheet = SpreadsheetApp.openById(SHEET_ID).getSheetByName('Players');
   const data = sheet.getDataRange().getValues();
   const bal = Number(newBalance) || 0;
+  // The row key is the id the Worker sends, except a LINE id, which is filed
+  // under its PL short id with the LINE id in column H. The lookup below and
+  // the insert at the end use the same rule: the insert used to turn
+  // AB123456 into PL123456 while the lookup kept AB123456, so every update
+  // added another row (audit H02, 19 Dec 2026).
+  //
+  // For a LINE id the Worker also sends the player's short id from the ledger
+  // (shortIdHint). Only then may a PL row with no LINE id in column H be taken
+  // as this player's: without it, a row such as PL123456 can just as well be
+  // a player the console made by hand, and a LINE user whose id ends in
+  // 123456 used to write their balance over it (audit R32-04, 19 Dec 2026).
+  const isLine = searchId.startsWith('U');
+  const hint = String(shortIdHint || '').trim().toUpperCase();
+  const vouched = isLine && /^PL[A-Z0-9]{4,40}$/.test(hint);
+  let rowKey = isLine ? (vouched ? hint : ('PL' + searchId.slice(-6).toUpperCase())) : searchId;
   for (let i = 1; i < data.length; i++) {
     const col0 = (data[i][0] || '').toString().trim();
     const col7 = (data[i][7] || '').toString().trim();
-    if (col0 === searchId || col7 === searchId) {
+    const ownRow = col0 === searchId || col7 === searchId || (vouched && col0 === rowKey && col7 === '');
+    if (ownRow) {
       const oldBalance = Number(data[i][2]) || 0;
       sheet.getRange(i + 1, 3).setValue(bal);
+      // A row picked up by its short id gets the LINE id filled in, so the
+      // next update finds it by column H.
+      if (isLine && col7 === '') sheet.getRange(i + 1, 8).setValue(searchId);
       if (displayName && !data[i][1]) {
         sheet.getRange(i + 1, 2).setValue(displayName);
       }
@@ -2838,8 +2884,16 @@ function adminSetPlayerBalance(userId, newBalance, displayName, suppressPush, ve
     }
   }
 
-  // Player not found in sheet: Auto-insert new player record
-  const shortId = searchId.startsWith('PL') ? searchId : ('PL' + searchId.slice(-6).toUpperCase());
+  // Player not found in sheet: Auto-insert new player record. Without the
+  // ledger's short id, never reuse a key another row already holds: take a
+  // longer suffix of the LINE id, as the ledger does on a collision.
+  if (isLine && !vouched) {
+    const keys = {};
+    for (let i = 1; i < data.length; i++) keys[(data[i][0] || '').toString().trim()] = true;
+    const lens = [6, 8, 10, 12, 16, 33];
+    for (let n = 0; n < lens.length && keys[rowKey]; n++) rowKey = 'PL' + searchId.slice(-lens[n]).toUpperCase();
+  }
+  const shortId = rowKey;
   const pName = displayName || ('ผู้เล่น ' + shortId.slice(-4));
   sheet.appendRow([shortId, pName, bal, new Date(), '', '', '', searchId.startsWith('U') ? searchId : '']);
   return getDashboardData();
@@ -3551,28 +3605,91 @@ function simulateTextMessageFromDashboard(text, userId, displayName, targetGroup
 /**
  * Delete spreadsheet database values
  */
-function resetGoogleSheetsDatabase() {
+/** The fence of the last Factory Reset (a Worker ledger revision), or 0. */
+function sheetFloorRev_() {
+  return Number(PropertiesService.getScriptProperties().getProperty('SHEET_FLOOR_REV')) || 0;
+}
+
+/** A fenced reset has started and not finished clearing. */
+function sheetResetPending_() {
+  var props = PropertiesService.getScriptProperties();
+  var floor = Number(props.getProperty('SHEET_FLOOR_REV')) || 0;
+  return Boolean(floor) && (Number(props.getProperty('SHEET_RESET_DONE')) || 0) !== floor;
+}
+
+function resetGoogleSheetsDatabase(fenceRev) {
   const ss = SpreadsheetApp.openById(SHEET_ID);
-  
-  // Reset Players
-  const pSheet = ss.getSheetByName('Players');
-  pSheet.clearContents();
-  pSheet.appendRow(['User ID', 'Display Name', 'Balance (Credits)', 'Registered Date', 'Bank Name', 'Bank Account Number', 'Bank Account Holder Name', 'LINE User ID']);
 
-  // Reset Transactions
-  const tSheet = ss.getSheetByName('Transactions');
-  tSheet.clearContents();
-  tSheet.appendRow(['Tx ID', 'User ID', 'Display Name', 'Requested Amount', 'Actual Amount', 'Bank Ref', 'Status', 'Reason', 'Timestamp']);
+  // Forget the balance versions too (audit M01, 19 Dec 2026). They live in
+  // Script Properties, not in the sheet, so clearing the sheet left them
+  // behind: after a reset the Worker's versions start low again and every
+  // balance for a returning id was skipped as "older", leaving no row.
+  // Under the same lock as the versioned write so none lands half-way.
+  //
+  // The lock is held until every sheet is cleared (audit R32-05): released
+  // after the versions alone, a balance copy could land in between, record a
+  // new version and then lose its row to the clear, and every later copy with
+  // a lower version was skipped as "older".
+  const vLock = LockService.getScriptLock();
+  vLock.waitLock(20000);
+  try {
+    const props = PropertiesService.getScriptProperties();
+    // The fence goes on first (R33-04): if clearing fails part-way, copies
+    // from before the reset are already refused, and running the reset again
+    // finishes the job. It only ever moves up.
+    // A Worker ledger revision is its clock in microseconds (about 1.8e15).
+    // Anything far smaller is not a fence: the console's Apps Script fallback
+    // calls this function with the Danger PIN as its first argument.
+    const given = Number(fenceRev) || 0;
+    const fence = given >= 1e12 ? given : 0;
+    const haveFloor = Number(props.getProperty('SHEET_FLOOR_REV')) || 0;
+    const doneAt = Number(props.getProperty('SHEET_RESET_DONE')) || 0;
+    // Once a fenced reset has run, every clear must name a fence (R34-05):
+    //  - none (an older Worker, the console fallback with its PIN): refused,
+    //    it could wipe rows of the new period;
+    //  - below the floor: a stale or replayed request, refused;
+    //  - equal to the floor and already finished: the same reset again,
+    //    answered without clearing anything written since;
+    //  - equal and not finished: the reset that stopped part-way, resumed
+    //    (Worker copies are refused meanwhile, see sheetResetPending_).
+    if (haveFloor && !fence) {
+      return { success: false, ok: false, error: 'ล้าง Google Sheets ได้เฉพาะผ่าน Factory Reset ของระบบหลัก — ยังไม่ได้ล้าง', skipped: 'fence_required' };
+    }
+    if (fence && fence < haveFloor) {
+      return { success: false, ok: false, error: 'คำสั่งล้างนี้เก่ากว่าการล้างครั้งล่าสุด — ไม่ได้ล้างซ้ำ', skipped: 'stale_reset' };
+    }
+    if (fence && fence === haveFloor && doneAt === fence) {
+      return { success: true, ok: true, alreadyDone: true, fence: fence };
+    }
+    if (fence > haveFloor) props.setProperty('SHEET_FLOOR_REV', String(fence));
+    Object.keys(props.getProperties()).forEach(function (k) {
+      if (k.indexOf('BALV_') === 0) props.deleteProperty(k);
+    });
 
-  // Reset Bets
-  const bSheet = ss.getSheetByName('Bets');
-  bSheet.clearContents();
-  bSheet.appendRow(['Order Number', 'Player Low ID', 'Player Low Name', 'Player High ID', 'Player High Name', 'Amount', 'Type', 'Range Min', 'Range Max', 'Status', 'Winner Name', 'Timestamp']);
+    // Reset Players
+    const pSheet = ss.getSheetByName('Players');
+    pSheet.clearContents();
+    pSheet.appendRow(['User ID', 'Display Name', 'Balance (Credits)', 'Registered Date', 'Bank Name', 'Bank Account Number', 'Bank Account Holder Name', 'LINE User ID']);
 
-  // Reset LineChatLogs
-  const cSheet = ss.getSheetByName('LineChatLogs') || ss.insertSheet('LineChatLogs');
-  cSheet.clearContents();
-  cSheet.appendRow(['Timestamp', 'User ID', 'Display Name', 'Sender', 'Message Text', 'Message Type']);
+    // Reset Transactions
+    const tSheet = ss.getSheetByName('Transactions');
+    tSheet.clearContents();
+    tSheet.appendRow(['Tx ID', 'User ID', 'Display Name', 'Requested Amount', 'Actual Amount', 'Bank Ref', 'Status', 'Reason', 'Timestamp']);
+
+    // Reset Bets
+    const bSheet = ss.getSheetByName('Bets');
+    bSheet.clearContents();
+    bSheet.appendRow(['Order Number', 'Player Low ID', 'Player Low Name', 'Player High ID', 'Player High Name', 'Amount', 'Type', 'Range Min', 'Range Max', 'Status', 'Winner Name', 'Timestamp']);
+
+    // Reset LineChatLogs
+    const cSheet = ss.getSheetByName('LineChatLogs') || ss.insertSheet('LineChatLogs');
+    cSheet.clearContents();
+    cSheet.appendRow(['Timestamp', 'User ID', 'Display Name', 'Sender', 'Message Text', 'Message Type']);
+    // Finished: copies of the new period are written again from here on.
+    if (fence) props.setProperty('SHEET_RESET_DONE', String(fence));
+  } finally {
+    vLock.releaseLock();
+  }
 
   // Invalidate in-memory cache and return fresh dashboard payload
   invalidateDashboardCache();

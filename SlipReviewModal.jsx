@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { slipMessageId, storedBankRef } from './slipRefs.js';
+import { useState, useEffect, useRef } from 'react';
+import { slipMessageId, storedBankRef, isWithdrawalTx } from './slipRefs.js';
 
 /**
  * Pending deposit / withdrawal detail.
@@ -11,7 +11,7 @@ import { slipMessageId, storedBankRef } from './slipRefs.js';
  * see what the player sent.
  *
  * Props: tx, run (runBackendFunction), onClose,
- * onApprove(txId, amount|undefined, bankRef|undefined), onReject(txId, reason),
+ * onApprove(txId, amount|undefined, bankRef|undefined, accountConfirmed), onReject(txId, reason),
  * onRescanned(result).
  *
  * Every deposit approval locks the slip's bank reference so one transfer is
@@ -23,7 +23,7 @@ import { slipMessageId, storedBankRef } from './slipRefs.js';
 const fmt = (n) => Number(n || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject, onRescanned }) {
-  const isWithdrawal = tx.id.startsWith('WD') || tx.type === 'withdraw';
+  const isWithdrawal = isWithdrawalTx(tx);
   const messageId = isWithdrawal ? '' : slipMessageId(tx);
   const stored = Number(tx.requestedAmount) || 0;
   const verified = tx.slipVerified === true && stored > 0;
@@ -36,12 +36,20 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
   const [amount, setAmount] = useState(stored > 0 ? String(stored) : '');
   const [bankRef, setBankRef] = useState('');
   const [busy, setBusy] = useState('');
+  // An entry held before slips recorded their account: the admin confirms
+  // the player now holding the account is the one who sent the slip.
+  const [accountConfirmed, setAccountConfirmed] = useState(false);
   const [msg, setMsg] = useState(null);
+
+  // The parent passes a new `run` on every render; the slip image should load
+  // once per slip, so the effect reads the latest one through a ref.
+  const runRef = useRef(run);
+  useEffect(() => { runRef.current = run; }, [run]);
 
   useEffect(() => {
     if (!messageId) return;
     let live = true;
-    run('getDmImage', [messageId])
+    runRef.current('getDmImage', [messageId])
       .then((res) => {
         if (!live) return;
         if (res?.success && res.dataUrl) setImg(res.dataUrl);
@@ -54,7 +62,8 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
   const typed = Number(amount);
   const cleanRef = bankRef.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const refOk = !needsRef || cleanRef.length >= 8;
-  const amountOk = !duplicate && refOk && (isWithdrawal || verified || (Number.isFinite(typed) && typed > 0));
+  const needsAccountConfirm = !isWithdrawal && !(tx.accountRef && typeof tx.accountRef === 'object');
+  const amountOk = !duplicate && refOk && (!needsAccountConfirm || accountConfirmed) && (isWithdrawal || verified || (Number.isFinite(typed) && typed > 0));
   const approveAmount = isWithdrawal ? stored : verified ? stored : typed;
 
   const rescan = async () => {
@@ -222,6 +231,12 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
           >
             ปิดหน้าต่าง
           </button>
+          {pending && needsAccountConfirm && (
+            <label className="flex items-start gap-2 text-[12px] text-[#3B424C] max-w-[320px]">
+              <input type="checkbox" checked={accountConfirmed} onChange={(e) => setAccountConfirmed(e.target.checked)} className="mt-0.5" />
+              <span>รายการนี้ค้างมาจากก่อนระบบบันทึกรุ่นบัญชี ตรวจแล้วว่าผู้เล่นตอนนี้คือคนที่ส่งสลิปนี้</span>
+            </label>
+          )}
           {pending && (
             <div className="flex gap-2">
               <button
@@ -235,10 +250,10 @@ export default function SlipReviewModal({ tx, run, onClose, onApprove, onReject,
               <button
                 type="button"
                 disabled={!!busy || !amountOk}
-                onClick={() => onApprove(tx.id, isWithdrawal || verified ? undefined : typed, needsRef ? bankRef.trim() : undefined)}
+                onClick={() => onApprove(tx.id, isWithdrawal || verified ? undefined : typed, needsRef ? bankRef.trim() : undefined, needsAccountConfirm && accountConfirmed)}
                 className="px-5 py-2 bg-[#1B6E43] hover:bg-[#155a36] text-white rounded-lg text-xs font-semibold disabled:opacity-40"
               >
-                {duplicate ? 'อนุมัติไม่ได้ (สลิปซ้ำ)' : !refOk ? 'กรอกเลขอ้างอิงก่อนอนุมัติ' : amountOk ? `อนุมัติ ${fmt(approveAmount)} THB` : 'กรอกยอดก่อนอนุมัติ'}
+                {duplicate ? 'อนุมัติไม่ได้ (สลิปซ้ำ)' : !refOk ? 'กรอกเลขอ้างอิงก่อนอนุมัติ' : needsAccountConfirm && !accountConfirmed ? 'ติ๊กยืนยันผู้รับก่อนอนุมัติ' : amountOk ? `อนุมัติ ${fmt(approveAmount)} THB` : 'กรอกยอดก่อนอนุมัติ'}
               </button>
             </div>
           )}

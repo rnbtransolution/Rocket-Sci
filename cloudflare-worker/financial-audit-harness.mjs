@@ -191,9 +191,22 @@ function makeCtx() {
   };
 }
 
+// Test setup, kept apart from rpc() so a call to one API is never quietly
+// answered by another (Codex review R32, section 5). A player not on the books
+// yet is added the way the console adds one, with its starting credit; one
+// that is gets an absolute edit carrying the balance the dashboard shows,
+// as the console sends it.
+async function seedBalance(env, ctx, id, balance, name) {
+  const d = await rpc(env, ctx, 'getDashboardData', []);
+  const pl = (d?.players || []).find((p) => p && [p.id, p.shortId, p.lineUserId].includes(id));
+  const res = pl
+    ? await rpc(env, ctx, 'adminSetPlayerBalance', [id, balance, name, Number(pl.balance) || 0])
+    : await rpc(env, ctx, 'adminCreatePlayer', [id, name, balance]);
+  if (!res || res.success !== true) throw new Error(`seedBalance ${id}: ${JSON.stringify(res)}`);
+  return res;
+}
+
 async function rpc(env, ctx, functionName, args = []) {
-  // The console sends the balance it showed; absolute edits need it now.
-  if (functionName === 'adminSetPlayerBalance' && args.length < 4) { const __d = await rpc(env, ctx, 'getDashboardData', []); const __pl = (__d?.players || []).find((p) => p && [p.id, p.shortId, p.lineUserId].includes(args[0])); args = [...args.slice(0, 3), Number(__pl?.balance) || 0]; }
   const req = new Request('https://worker.test/api/run', {
     method: 'POST',
     headers: {
@@ -300,8 +313,8 @@ try {
     await rpc(env, ctx, 'adminOpenRound', ['บั้งไฟสด 123', 400, 450]);
 
     // 1. Admin sets both players to 1,000 pt
-    await rpc(env, ctx, 'adminSetPlayerBalance', [ITT_ID, 1000, 'ITT (อิท)']);
-    await rpc(env, ctx, 'adminSetPlayerBalance', [AK_ID, 1000, 'A-K']);
+    await seedBalance(env, ctx, ITT_ID, 1000, 'ITT (อิท)');
+    await seedBalance(env, ctx, AK_ID, 1000, 'A-K');
 
     let bals = await getPlayerBalances(env, ctx);
     assert.equal(bals.PLC76E26, 1000, 'ITT initial balance should be 1000');
@@ -420,8 +433,8 @@ try {
     const ctx = makeCtx();
     await env.KV_CACHE.put('ACTIVE_GROUP_ID', TEST_GROUP_ID);
     await rpc(env, ctx, 'adminOpenRound', ['บั้งไฟเสมอ', 300, 350]);
-    await rpc(env, ctx, 'adminSetPlayerBalance', [ITT_ID, 1000, 'ITT (อิท)']);
-    await rpc(env, ctx, 'adminSetPlayerBalance', [AK_ID, 1000, 'A-K']);
+    await seedBalance(env, ctx, ITT_ID, 1000, 'ITT (อิท)');
+    await seedBalance(env, ctx, AK_ID, 1000, 'A-K');
 
     // Release quote 300-350
     await rpc(env, ctx, 'adminBroadcastQuote', ['ALL', 'บั้งไฟเสมอ', 300, 350, false]);
@@ -453,8 +466,8 @@ try {
     const ctx = makeCtx();
     await env.KV_CACHE.put('ACTIVE_GROUP_ID', TEST_GROUP_ID);
     await rpc(env, ctx, 'adminOpenRound', ['บั้งไฟไม่มีราคาช่าง', 330, 380]);
-    await rpc(env, ctx, 'adminSetPlayerBalance', [ITT_ID, 1000, 'ITT (อิท)']);
-    await rpc(env, ctx, 'adminSetPlayerBalance', [AK_ID, 1000, 'A-K']);
+    await seedBalance(env, ctx, ITT_ID, 1000, 'ITT (อิท)');
+    await seedBalance(env, ctx, AK_ID, 1000, 'A-K');
 
     // 1. Pre-quote order (matched, but Admin NEVER sends quote)
     await sendGroupLineEvent(env, ctx, ITT_ID, 'ชล400');
@@ -492,9 +505,9 @@ try {
     const ctx = makeCtx();
     await env.KV_CACHE.put('ACTIVE_GROUP_ID', TEST_GROUP_ID);
     await rpc(env, ctx, 'adminOpenRound', ['บั้งไฟทดสอบ Race', 330, 380]);
-    await rpc(env, ctx, 'adminSetPlayerBalance', [ITT_ID, 1000, 'ITT (อิท)']);
-    await rpc(env, ctx, 'adminSetPlayerBalance', [AK_ID, 1000, 'A-K']);
-    await rpc(env, ctx, 'adminSetPlayerBalance', [P3_ID, 1000, 'PlayerThree']);
+    await seedBalance(env, ctx, ITT_ID, 1000, 'ITT (อิท)');
+    await seedBalance(env, ctx, AK_ID, 1000, 'A-K');
+    await seedBalance(env, ctx, P3_ID, 1000, 'PlayerThree');
 
     // ITT opens 300-350ล500
     await sendGroupLineEvent(env, ctx, ITT_ID, '300-350ล500');
@@ -548,8 +561,8 @@ try {
     const ctx = makeCtx();
     await env.KV_CACHE.put('ACTIVE_GROUP_ID', TEST_GROUP_ID);
     await rpc(env, ctx, 'adminOpenRound', ['บั้งไฟ A', 300, 350]);
-    await rpc(env, ctx, 'adminSetPlayerBalance', [ITT_ID, 1000, 'ITT (อิท)']);
-    await rpc(env, ctx, 'adminSetPlayerBalance', [AK_ID, 1000, 'A-K']);
+    await seedBalance(env, ctx, ITT_ID, 1000, 'ITT (อิท)');
+    await seedBalance(env, ctx, AK_ID, 1000, 'A-K');
 
     // Rocket A: quote 300-350, ITT bets 400 HIGH, A-K matches LOW
     await rpc(env, ctx, 'adminBroadcastQuote', ['ALL', 'บั้งไฟ A', 300, 350, false]);

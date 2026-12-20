@@ -45,13 +45,18 @@ await build({
 });
 
 const players = [1, 2, 3, 4].map((n) => ({
-  shortId: `PL00000${n}`, lineUserId: `Uaaaaa000000000${n}`, name: `PLAYER ${n}`,
+  shortId: `PL00000${n}`, lineUserId: `U${'a'.repeat(26)}00000${n}`, name: `PLAYER ${n}`,
 }));
 const [P1, P2, P3, P4] = players;
 
 console.log('OWNER DECISIONS HARNESS\n');
 
 const mf = new Miniflare({
+  // Nothing leaves the machine. LINE answers the way it answers the fake
+  // token these tests carry (401); any other host is refused.
+  outboundService: (req) => /^https:\/\/api(-data)?\.line\.me\//.test(req.url)
+    ? new Response('{"message":"Authentication failed (offline test stub)."}', { status: 401, headers: { 'content-type': 'application/json' } })
+    : new Response('offline test', { status: 503 }),
   modules: true, scriptPath: bundlePath, modulesRoot: outDir,
   compatibilityDate: '2024-09-01', compatibilityFlags: ['nodejs_compat'],
   kvNamespaces: { KV_CACHE: 'od-cache', KV_ORDERS: 'od-orders' },
@@ -80,7 +85,9 @@ await kvC.put('ACTIVE_ROUND', JSON.stringify({
 const slipTx = (id, extra) => ({
   id, playerId: P2.shortId, lineUserId: P2.lineUserId, playerName: P2.name,
   requestedAmount: 0, actualAmount: 0, slipRef: 'REF700', status: 'escalated',
-  reviewReason: 'test', timestamp: '10:00:00', type: 'deposit', createdAt: CREATED_AT, ...extra,
+  reviewReason: 'test', timestamp: '10:00:00', type: 'deposit', createdAt: CREATED_AT,
+  // The account the slip arrived for, as every held slip records it (R44-02).
+  accountRef: { accountId: '', registeredAt: CREATED_AT }, ...extra,
 });
 await kvC.put('TRANSACTIONS_LIST', JSON.stringify([
   slipTx('TXVERIFIED1', { requestedAmount: 700, slipVerified: true }),
@@ -91,6 +98,7 @@ await kvC.put('TRANSACTIONS_LIST', JSON.stringify([
 const call = async (functionName, args = []) => {
   // The console sends the balance it showed; absolute edits need it now.
   if (functionName === 'adminSetPlayerBalance' && args.length < 4) { const __d = (await call('getDashboardData', [])).body; const __pl = (__d?.players || []).find((p) => p && [p.id, p.shortId, p.lineUserId].includes(args[0])); args = [...args.slice(0, 3), Number(__pl?.balance) || 0]; }
+  args = await shownAccount(functionName, args || [], call);
   const res = await mf.dispatchFetch('http://localhost/api/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },
@@ -209,3 +217,19 @@ console.log(`\nRESULT: ${pass} passed, ${fail} failed\n`);
 await mf.dispose();
 try { rmSync(outDir, { recursive: true }); } catch (_) {}
 if (fail > 0) process.exit(1);
+
+// Every caller sends the account it was looking at (Round 50, R46-04 rest),
+// as the console does from its player list. A call here that leaves it out
+// acts like a console that has just loaded the list; a call that sends one,
+// old or current, is passed on unchanged.
+async function shownAccount(functionName, args, send) {
+  const at = { adminSetPlayerBalance: 4, adminSetPlayerBank: 4, adminUpdatePlayerName: 2, adminDeletePlayer: 1 }[functionName];
+  if (at === undefined || args.length > at) return args;
+  const r = await send('getDashboardData', []);
+  const d = [r, r?.body, r?.data, r?.body?.data, r?.data?.data].find((x) => x && Array.isArray(x.players)) || {};
+  const p = [...(d.players || []), ...(d.playersHeld || [])].find((x) => x && [x.id, x.shortId, x.lineUserId].includes(args[0]));
+  const out = [...args];
+  while (out.length < at) out.push(undefined);
+  out[at] = { accountId: p?.accountId || '', registeredAt: p?.registeredAt || 0 };
+  return out;
+}

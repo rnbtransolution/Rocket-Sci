@@ -14,12 +14,13 @@ const getApiBaseUrl = () => {
   if (typeof window !== 'undefined') {
     const stored = localStorage.getItem('rocket_api_base_url');
     if (stored) return stored.replace(/\/+$/, '');
-    const { hostname, port } = window.location;
-    if (port === '3001') return '';
+    const { hostname } = window.location;
+    // Local dev talks to `wrangler dev` (cloudflare-worker, port 8787); the
+    // Express server that used to run on :3001 is gone (audit M04).
     if (hostname === 'localhost' || hostname === '127.0.0.1') {
-      return 'http://localhost:3001';
+      return (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || 'http://localhost:8787';
     }
-    if (hostname.includes('github.io') || hostname.includes('bangfai-rocket.cloud') || (!isGASHost && port !== '3001')) {
+    if (hostname.includes('github.io') || hostname.includes('bangfai-rocket.cloud') || !isGASHost) {
       // Custom domain, GitHub Pages, or external portal: talk directly to Cloudflare Worker
       return CF_WORKER_BASE_URL;
     }

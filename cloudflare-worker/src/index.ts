@@ -5,6 +5,7 @@ import { state, withAdminActor, type TxnSpec } from './state.js';
 import { getBankSettings, getPaymentBank, setActivePaymentBank, setPaymentBank } from './paymentBank.js';
 import { slipClaims, slipRefAlias, slipRefExact, SLIP_APPROVAL_MAX_AGE_MS } from './slipRef.js';
 import { scanSlipImage } from './slipScanner.js';
+import { amountInput } from './balance.js';
 import {
   setAdminPassword,
   verifyAdminLogin,
@@ -49,8 +50,8 @@ import {
   voidAllRoundOrders,
   getPendingOrdersList,
   getPlayersList,
+  getPlayersView,
   getOrCreatePlayerProfile,
-  savePlayerProfile,
   getTransactionsList,
   getTransactionsListStrict,
   getTxRecord,
@@ -72,6 +73,7 @@ import {
   refundOrderOnce,
   deduplicatePlayers,
   getInFlightRounds,
+  readInFlightRoundsStrict,
   saveInFlightRounds,
   parkCurrentRoundToInFlight,
   unfinishedSettlementBlock,
@@ -83,9 +85,15 @@ import {
   getDailySettledOrders,
   voidInFlightRound,
   hasPayoutAccount,
-  applyPayoutAccount,
   RECENT_BANK_CHANGE_MS,
   retryPendingSlips,
+  ledgerWithReceipt,
+  storedProfileOf,
+  syncBalanceToSheets,
+  isLineUserId,
+  cleanLineUserId,
+  mirrorRecovered,
+  lineIdForShort,
 } from './queueHandler.js';
 import {
   generateRuleGuideFlex,
@@ -171,6 +179,91 @@ const groupArgument = new Map<string, number>([
   ['adminBroadcastVoidRound', 0], ['adminBroadcastRuleGuide', 0], ['adminBroadcastScamWarning', 0],
   ['adminTestPushGroupMessage', 0], ['sendAdminMessageToLine', 0],
 ]);
+
+/**
+ * A console edit of a player's name or payout account, made in the Durable
+ * Object in one step (R38-01). Every refusal is reported; nothing is saved
+ * when the player cannot be told apart from another one.
+ */
+/**
+ * The account a console screen was showing, as the player list gave it
+ * ({accountId, registeredAt}), or null when an older console sent none. An
+ * edit read from an account deleted and opened again since is refused
+ * (R44-02).
+ */
+/**
+ * A deposit is credited only to the account its slip arrived for (R44-02):
+ * the one named in the entry, or, for an entry from before that was kept,
+ * an account already open when the slip came in.
+ */
+function slipAccountCheck(tx: any): { expectAccount?: { accountId: string; registeredAt: number }; openedBy?: number } {
+  if (tx?.accountRef && typeof tx.accountRef === 'object') return { expectAccount: tx.accountRef };
+  return Number(tx?.createdAt) > 0 ? { openedBy: Number(tx.createdAt) } : {};
+}
+
+function screenAccount(v: unknown): { accountId: string; registeredAt: number } | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const o = v as any;
+  // Both fields must be there, as the console sends them: an empty object
+  // named no account and still matched a legacy one with neither (Round 51).
+  if (!('accountId' in o) || !('registeredAt' in o)) return null;
+  // And of the types the console sends: {accountId: 123, registeredAt: 'bad'}
+  // read as an empty account and matched a legacy one (Round 53).
+  if (typeof o.accountId !== 'string' || typeof o.registeredAt !== 'number' || !Number.isFinite(o.registeredAt) || o.registeredAt < 0) return null;
+  return { accountId: o.accountId, registeredAt: o.registeredAt };
+}
+
+/** How far ahead of this Worker's clock a claim's time may be and still be read (Round 53). */
+const CLAIM_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * Could this be the account a console read from a record whose opening time
+ * is below zero? Then the screen is current and the record is not, and
+ * reloading would never help (Round 55 review). Confirmed against the stored
+ * record before the answer changes; the call is refused either way.
+ */
+function brokenOpening(v: unknown): boolean {
+  const o = v as any;
+  return !!o && typeof o === 'object' && !Array.isArray(o) && typeof o.accountId === 'string'
+    && typeof o.registeredAt === 'number' && o.registeredAt < 0;
+}
+
+const BROKEN_OPENING_TEXT = 'ข้อมูลเวลาเปิดบัญชีของผู้เล่นนี้ผิดรูป (ติดลบ) — ยังไม่ได้บันทึก ปัญหาอยู่ที่ข้อมูลของผู้เล่น ไม่ใช่หน้าจอ ต้องตรวจแก้ข้อมูลผู้เล่นคนนี้ก่อน';
+
+const REFRESH_SCREEN_TEXT = 'หน้านี้เป็นรุ่นเก่าที่ไม่ได้ส่งข้อมูลรุ่นบัญชีมา — ยังไม่ได้บันทึก กรุณารีเฟรชหน้าแล้วทำรายการอีกครั้ง';
+
+const STALE_ACCOUNT_TEXT = 'บัญชีนี้ถูกลบและเปิดใหม่หลังจากที่หน้าจอนี้โหลดไว้ — ยังไม่ได้บันทึก รีเฟรชหน้าแล้วตรวจผู้เล่นอีกครั้ง';
+
+async function editPlayerFields(env: Env, ctx: ExecutionContext, id: string, patch: Record<string, unknown>): Promise<any> {
+  let done: any;
+  try {
+    done = await state(env).editPlayer(id, patch);
+  } catch (err) {
+    if (/actor_revoked|auth_store_unavailable/.test(String((err as Error)?.message || ''))) throw err;
+    return { success: false, error: 'ฐานข้อมูลหลักไม่พร้อม — ยังไม่ได้บันทึก ลองอีกครั้ง' };
+  }
+  if (done.ok) {
+    syncBalanceToSheets(env, done.profile, ctx);
+    return { success: true };
+  }
+  switch (done.reason) {
+    case 'not_found':
+      return { success: false, error: 'ไม่พบผู้เล่นนี้ — ยังไม่ได้บันทึก', playerNotFound: true };
+    case 'identity_conflict':
+      return { success: false, error: 'ยังบันทึกไม่ได้ — ข้อมูลเจ้าของบัญชีขัดกัน (รหัสผู้เล่นกับ LINE ID ไม่ตรงกัน) ต้องตรวจข้อมูลก่อน', identityConflict: true };
+    case 'owner_review':
+      // R40-09: the LINE id is named by more than one record.
+      return { success: false, error: 'ยังเปลี่ยนบัญชีรับเงินไม่ได้ — LINE ID นี้มีข้อมูลผู้เล่นมากกว่าหนึ่งรายการ ต้องให้เจ้าของระบบตรวจก่อน', identityConflict: true, ownerReview: true };
+    case 'corrupt_record':
+      return { success: false, error: 'ยังบันทึกไม่ได้ — อ่านข้อมูลผู้เล่นไม่ได้ ต้องตรวจข้อมูลก่อน' };
+    case 'closing':
+      return { success: false, error: 'กำลังล้างระบบอยู่ — ลองอีกครั้งเมื่อเสร็จ' };
+    case 'stale':
+      return { success: false, error: STALE_ACCOUNT_TEXT, staleAccount: true };
+    default:
+      return { success: false, error: `บันทึกไม่สำเร็จ (${done.reason || 'error'})` };
+  }
+}
 
 async function connectedGroupIds(env: Env): Promise<string[]> {
   const targetSet = new Set<string>();
@@ -459,10 +552,14 @@ function recentBankChange(p: any, now = Date.now()): { bankFlag: '' | 'changed' 
 
 /**
  * Opaque version of a payout account: staff confirm this exact account, and
- * a reservation sent with an older version is refused (R6-3).
+ * a reservation sent with an older version is refused (R6-3). It includes
+ * the opening of the player's account, so a screen read before the player
+ * was deleted and opened again cannot reserve from the new account even when
+ * the bank details are the same (R48-01).
  */
-async function destinationRev(d: { bankName?: unknown; accountNumber?: unknown; accountName?: unknown }): Promise<string> {
-  const text = JSON.stringify([String(d.bankName || ''), String(d.accountNumber || ''), String(d.accountName || '')]);
+async function destinationRev(d: { bankName?: unknown; accountNumber?: unknown; accountName?: unknown }, account?: { accountId?: unknown; registeredAt?: unknown }): Promise<string> {
+  const text = JSON.stringify([String(d.bankName || ''), String(d.accountNumber || ''), String(d.accountName || ''),
+    String(account?.accountId || ''), Number(account?.registeredAt) || 0]);
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(hash)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -800,6 +897,28 @@ export default {
             : 'admin';
         // Bank, LINE groups and audits: Super Admin or the manager-level Admin.
         const isFullAdmin = isSuperAdminKeyAuth || hasFullAdmin(adminRole);
+        // A console screen edits or deletes a player only with the account
+        // it showed (R46-04): from a screen loaded before the player was
+        // deleted and registered again, the edit landed on the new account.
+        // The console always sends it now; a caller that does not is an
+        // older page and is asked to reload. This holds for the server key
+        // too: the console can run on a key kept in the browser, and a script
+        // that retries late is just as stale (R46-04, rest).
+        const ACCOUNT_ARG: Record<string, number> = { adminSetPlayerBalance: 4, adminSetPlayerBank: 4, adminUpdatePlayerName: 2, adminDeletePlayer: 1 };
+        if (isAdmin && ACCOUNT_ARG[functionName] !== undefined && !screenAccount(args[ACCOUNT_ARG[functionName]])) {
+          let broken = brokenOpening(args[ACCOUNT_ARG[functionName]]);
+          if (broken) {
+            const id = String(args[0] || '').trim();
+            const stored = await storedProfileOf(env, id.startsWith('U') ? undefined : id, id.startsWith('U') ? id : undefined).catch(() => null);
+            broken = Number(stored?.registeredAt) < 0;
+          }
+          return new Response(JSON.stringify({ data: broken
+            ? { success: false, accountDataInvalid: true, error: BROKEN_OPENING_TEXT }
+            : { success: false, refreshRequired: true, error: REFRESH_SCREEN_TEXT } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders },
+          });
+        }
         // The Factory Reset PIN and Factory Reset itself. A session token keeps
         // its role for up to 8 hours, so an account moved down from Super Admin
         // would otherwise keep these until its token expired. Read the stored
@@ -873,7 +992,7 @@ if (
         if (groupArg !== undefined && !privateSummary && !silentOpen) {
           const selected = args[groupArg];
           if (functionName === 'sendAdminMessageToLine' && typeof selected === 'string' && /^(U|PL)/.test(selected)) {
-            const line = selected.startsWith('PL') ? await state(env).get(`RAW_LINE_${selected}`) : selected;
+            const line = selected.startsWith('PL') ? await lineIdForShort(env, selected) : selected;
             if (line?.startsWith('U')) groupTargets = [line];
           } else {
             const available = await connectedGroupIds(env);
@@ -893,7 +1012,7 @@ if (
         if (functionName === 'getDashboardData') {
           // One batched RPC for the scalar keys (instead of five separate round-trips),
           // with the list-shaped aggregates fetched in parallel alongside it.
-          const [scalars, pendingBets, matchedBets, players, transactions, inFlightRounds] = await Promise.all([
+          const [scalars, pendingBets, matchedBets, playersView, transactions, inFlightRounds] = await Promise.all([
             state(env).multi([
               'ACTIVE_ROUND',
               'ACTIVE_GROUP_ID',
@@ -906,11 +1025,12 @@ if (
             ]),
             getPendingOrdersList(env),
             getMatchedOrdersList(env),
-            getPlayersList(env),
+            getPlayersView(env),
             getTransactionsList(env),
             getInFlightRounds(env),
           ]);
           const [roundStr, activeGroupId, lineGroupsRaw, chatLogsRaw, cachedQuotaRaw] = scalars;
+          const players = playersView.players;
 
           const allOrders = [...pendingBets, ...matchedBets];
           const formattedBets = allOrders.map(formatOrderForDashboard);
@@ -977,6 +1097,8 @@ if (
           if (isAdmin) {
             result = {
               players,
+              // Rows and records left out of the list, for the console to flag (R42-08).
+              playersHeld: playersView.held,
               transactions: (transactions as any[]).map(maskPayoutTx),
               bets: formattedBets,
               inFlightRounds: formattedInFlightRounds,
@@ -1368,6 +1490,8 @@ if (
             const typed = Number(args[1]);
             const hasTyped = !isWithdrawal && args[1] !== undefined && args[1] !== null && args[1] !== '';
             const verified = (targetTx as any).slipVerified === true && stored > 0;
+            const hasAccountRef = Boolean((targetTx as any).accountRef && typeof (targetTx as any).accountRef === 'object');
+            const operator = String((sessionClaims as any)?.username || (sessionClaims as any)?.sub || adminRole);
             let amountError = '';
             // The slip's bank reference. Every deposit approval takes the one
             // SLIP:<ref> claim per bank transfer, in the same step as the
@@ -1388,6 +1512,12 @@ if (
               amountError = 'สลิปนี้โอนเข้าบัญชีที่ไม่ใช่ของเรา อนุมัติไม่ได้';
             } else if (!isWithdrawal && (targetTx as any).slipDuplicate === true) {
               amountError = `สลิปนี้ (เลขอ้างอิง ${targetTx.slipRef}) ถูกเติมเครดิตไปแล้ว อนุมัติซ้ำไม่ได้ กรุณากดปฏิเสธรายการนี้`;
+            } else if (!isWithdrawal && !hasAccountRef && args[3] !== true) {
+              // Held before slips recorded their account: the time alone does
+              // not prove which opening of the account the slip came for
+              // (R46-05). The admin confirms it separately, and the
+              // confirmation is kept on the entry.
+              amountError = 'รายการนี้ค้างมาจากก่อนที่ระบบจะบันทึกรุ่นบัญชีไว้ จึงยืนยันไม่ได้ว่าผู้เล่นตอนนี้คือเจ้าของสลิป — ตรวจหลักฐานการโอนกับผู้เล่นแล้วติ๊กยืนยันก่อนอนุมัติ';
             } else if (!isWithdrawal && !bankRef) {
               amountError = 'กรอกเลขอ้างอิงจากสลิปก่อนอนุมัติ (ใช้กันเติมซ้ำ)';
             } else if (!isWithdrawal && !storedRef && slipRefAlias(typedRef).length < 8) {
@@ -1425,11 +1555,12 @@ if (
                     ? { status: 'success', requestedAmount: requested, actualAmount: requested, reviewReason: `Manually approved: ${requested} THB entered by admin` }
                     : { status: 'success', actualAmount: requested }),
                   ...(!isWithdrawal && bankRef && !storedRef ? { slipRef: bankRef, ...(rowMessageId ? { messageId: rowMessageId } : {}) } : {}),
+                  ...(!isWithdrawal && !hasAccountRef ? { accountConfirmedBy: operator, accountConfirmedAt: Date.now() } : {}),
                 },
                 creditRequested: !typedCredit && !isWithdrawal && requested > 0,
               }],
               ...(typedCredit
-                ? { balances: [{ shortId: targetTx.playerId, lineUserId: targetTx.lineUserId, delta: requested }] }
+                ? { balances: [{ shortId: targetTx.playerId, lineUserId: targetTx.lineUserId, delta: requested, ...slipAccountCheck(targetTx) }] }
                 : {}),
             }, ctx);
 
@@ -1440,13 +1571,16 @@ if (
                 ? { success: false, duplicate: true, error: String(res.detail || '').startsWith('SLIP_ALIAS:')
                     ? `มีสลิปเลขอ้างอิงใกล้เคียง ${bankRef} (ต่างแค่ตัวพิมพ์หรือขีด) เติมไปแล้ว — ไม่ได้เติม ตรวจกับบัญชีธนาคารก่อน`
                     : `สลิป ${bankRef} ถูกเติมเครดิตไปแล้ว — ไม่ได้เติมซ้ำ กรุณากดปฏิเสธรายการนี้`, txId }
+                : res.reason === 'stale_account'
+                ? { success: false, staleAccount: true, txId,
+                    error: 'สลิปนี้ส่งมาก่อนที่บัญชีผู้เล่นจะถูกลบและเปิดใหม่ จึงไม่เติมให้บัญชีใหม่อัตโนมัติ — ตรวจว่าเป็นเจ้าของเดียวกันจริง แล้วปรับยอดเองพร้อมบันทึกเหตุผล หรือปฏิเสธรายการนี้' }
                 : { success: false, error: `อนุมัติไม่สำเร็จ (${res.reason}) — ไม่มีการเปลี่ยนแปลงยอดเงิน`, txId, ledgerFailure: true };
             } else {
               const tx = res.transactions[txId] || targetTx;
               const credited = res.balances[0];
               const effectiveLine = credited?.lineUserId ||
                 (tx.lineUserId && tx.lineUserId.startsWith('U') ? tx.lineUserId : '') ||
-                (await state(env).get(`RAW_LINE_${tx.playerId}`)) || '';
+                (await lineIdForShort(env, tx.playerId)) || '';
               mirrorTransactionToSheets(tx, env, ctx);
 
               if (effectiveLine && effectiveLine.startsWith('U')) {
@@ -1578,7 +1712,7 @@ if (
               const credited = res.balances[0];
               const effectiveLine = credited?.lineUserId ||
                 (tx.lineUserId && tx.lineUserId.startsWith('U') ? tx.lineUserId : '') ||
-                (await state(env).get(`RAW_LINE_${tx.playerId}`)) || '';
+                (await lineIdForShort(env, tx.playerId)) || '';
               mirrorTransactionToSheets(tx, env, ctx);
 
               if (effectiveLine && effectiveLine.startsWith('U')) {
@@ -1727,9 +1861,11 @@ if (
         } else if (functionName === 'adminSetPlayerBalance') {
           const userId = args[0];
           // An empty or mistyped amount used to become 0 and wipe the balance.
-          const newBalRaw = args[1] === '' || args[1] === null || args[1] === undefined ? NaN : Number(args[1]);
+          // Two decimals at most: 1.005 used to be stored as 1 (R44-10).
+          const newBalIn = amountInput(args[1], true);
+          const newBalRaw = newBalIn === null ? NaN : newBalIn;
           if (!Number.isFinite(newBalRaw) || newBalRaw < 0) {
-            return new Response(JSON.stringify({ success: false, error: 'ยอดเครดิตต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป — ยอดเงินไม่เปลี่ยนแปลง' }), {
+            return new Response(JSON.stringify({ success: false, error: 'ยอดเครดิตต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป ทศนิยมไม่เกิน 2 ตำแหน่ง — ยอดเงินไม่เปลี่ยนแปลง' }), {
               status: 400,
               headers: { 'Content-Type': 'application/json', ...corsHeaders },
             });
@@ -1737,47 +1873,9 @@ if (
           const newBal = newBalRaw;
           const passedName = args[2] ? String(args[2]).trim() : '';
 
-          const players = await getPlayersList(env);
-          const player = players.find(p => p.id === userId || p.lineUserId === userId || (p.shortId && p.shortId === userId));
-          const targetLineUserId = player?.lineUserId || (await state(env).get(`RAW_LINE_${userId}`)) || (userId.startsWith('U') ? userId : '');
-          const shortId = player?.shortId || (userId.startsWith('PL') ? userId : `PL${(targetLineUserId || userId).slice(-6).toUpperCase()}`);
-          const displayName = player?.name || player?.displayName || passedName || 'ผู้เล่น';
-          let oldBal = player ? (Number(player.balance) || 0) : 0;
-
-          // Fetch authoritative profile via getOrCreatePlayerProfile so oldBal is never stale
-          const lookupKey = targetLineUserId || shortId || userId;
-          let existingProfile: PlayerProfile | null = null;
-          if (lookupKey) {
-            try {
-              existingProfile = await getOrCreatePlayerProfile(lookupKey, env, ctx);
-            } catch (_) {}
-          }
-          if (existingProfile && existingProfile.balance !== undefined) {
-            oldBal = Number(existingProfile.balance) || 0;
-          }
-
-          const updatedProfile: PlayerProfile = {
-            ...(existingProfile || {}),
-            shortId: existingProfile?.shortId || shortId,
-            lineUserId: targetLineUserId || existingProfile?.lineUserId || shortId,
-            displayName: passedName || existingProfile?.displayName || displayName,
-            balance: newBal,
-            bankName: existingProfile?.bankName || player?.bankName || '',
-            accountNumber: existingProfile?.accountNumber || player?.bankAccount || player?.accountNumber || '',
-            accountName: existingProfile?.accountName || player?.accountName || displayName,
-            registeredAt: existingProfile?.registeredAt || player?.registeredAt || Date.now(),
-            updatedAt: Date.now(),
-          };
-
-          // Set the balance atomically. The old value comes from the commit
-          // itself, so the ledger records the real delta, and a bet or payout
-          // landing at the same moment is not silently overwritten by a value
-          // computed from an earlier read.
-          await savePlayerProfile(updatedProfile, env, ctx); // name / bank fields; never the balance
-          // The audit entry is written in the same commit as the balance, with
-          // the real before/after. args[3] is the balance the admin was looking
-          // at: if a bet or payout changed it meanwhile, the edit is refused
-          // rather than overwriting the newer balance.
+          // args[3] is the balance the admin was looking at: if a bet or payout
+          // changed it meanwhile, the edit is refused rather than overwriting
+          // the newer balance. Checked before anything is written.
           const seenRaw = args[3] === '' || args[3] === null || args[3] === undefined ? NaN : Number(args[3]);
           if (!Number.isFinite(seenRaw)) {
             // Older consoles did not send what they showed; an absolute edit
@@ -1787,109 +1885,268 @@ if (
               headers: { 'Content-Type': 'application/json', ...corsHeaders },
             });
           }
-          const setRes = await ledger(env, {
-            balances: [{
-              shortId: updatedProfile.shortId,
-              lineUserId: updatedProfile.lineUserId,
-              set: newBal,
-              displayName: updatedProfile.displayName,
-              expectBefore: seenRaw,
-            }],
-            journal: {
-              idPrefix: 'ADJ',
-              slipRef: 'ADMIN_ADJUST',
-              type: 'deposit',
-              reason: 'Admin set balance: {before} → {after}',
-              fields: { operator: String((sessionClaims as any)?.username || (sessionClaims as any)?.sub || adminRole) },
-              timestamp: formatTime(),
-            },
-          }, ctx);
-          if (!setRes.ok) {
-            result = setRes.reason === 'stale_balance'
-              ? { success: false, error: `ยอดของผู้เล่นเปลี่ยนไประหว่างนี้ (ตอนนี้ ${Number(setRes.current?.balance) || 0} pt) — ยังไม่ได้ปรับ เปิดใหม่แล้วตรวจอีกครั้ง`, staleBalance: true }
-              : { success: false, error: `ปรับยอดไม่สำเร็จ (${setRes.reason}) — ยอดเงินไม่เปลี่ยนแปลง`, ledgerFailure: true };
+
+          // Identify the player without creating anything. The ledger resolves
+          // the stored profile (PL…, a LINE id, or a legacy id such as
+          // AB123456) and refuses with player_not_found if there is none.
+          //
+          // Audit C01 (19 Dec 2026): this used to save the profile with the new
+          // balance first. For an id the ledger could not resolve, that save
+          // wrote the balance directly and the ledger then answered "not
+          // found", so the console said nothing changed while it had. The
+          // balance now moves only inside the ledger commit, together with its
+          // ADMIN_ADJUST entry, or not at all.
+          const uid = String(userId || '').trim();
+          const players = await getPlayersList(env);
+          const player = players.find(p => p.id === uid || p.lineUserId === uid || (p.shortId && p.shortId === uid));
+          // Hints only: the ledger checks the owner of every key it writes
+          // and refuses a pair that is not one player (R34-01). Only a
+          // well-formed LINE id is passed as one (R34-07).
+          const lineHint = (isLineUserId(player?.lineUserId) ? String(player!.lineUserId) : '')
+            || (isLineUserId(uid) ? uid : '')
+            || (await lineIdForShort(env, uid)) || '';
+          const shortHint = player?.shortId || (isLineUserId(uid) ? '' : uid);
+          if (!uid || (!lineHint && !shortHint)) {
+            result = { success: false, error: 'ไม่พบผู้เล่นนี้ — ยอดเงินไม่เปลี่ยนแปลง', playerNotFound: true };
           } else {
-            oldBal = setRes.balances[0]?.before ?? oldBal;
-            const entry = Object.values(setRes.transactions || {})[0];
-            if (entry) mirrorTransactionToSheets(entry as any, env, ctx);
-          }
-
-          // Push DM to LINE user so they are immediately aware of their updated credit amount
-          if (result === null && targetLineUserId && targetLineUserId.startsWith('U')) {
-            try {
-              const adjustFlex = generateCreditAdjustmentFlex(displayName, oldBal, newBal);
-              const pushTask = Promise.all([
-                pushToLine(targetLineUserId, adjustFlex, env).catch(e => console.error(e)),
-                appendChatLog(env, {
-                  timestamp: formatTime(),
-                  userId: targetLineUserId,
-                  displayName: 'แอดมิน',
-                  sender: 'admin',
-                  text: `💰 แจ้งเตือนปรับยอดเครดิต: ${oldBal.toLocaleString()} pt → ${newBal.toLocaleString()} pt`,
-                  type: 'flex',
-                }).catch(e => console.error(e))
-              ]);
-              if (typeof ctx?.waitUntil === 'function') {
-                ctx.waitUntil(pushTask);
+            // No displayName here: the name is saved by adminUpdatePlayerName.
+            // The console sends the name it opened with, and writing that back
+            // undid a rename another admin made meanwhile (audit R32-06).
+            const setRes = await ledgerWithReceipt(env, {
+              balances: [{
+                shortId: shortHint || undefined,
+                lineUserId: lineHint || undefined,
+                set: newBal,
+                expectBefore: seenRaw,
+                rejectMalformedLine: true,
+                // args[4]: the account the screen showed (R44-02).
+                ...(screenAccount(args[4]) ? { expectAccount: screenAccount(args[4])! } : {}),
+              }],
+              journal: {
+                idPrefix: 'ADJ',
+                slipRef: 'ADMIN_ADJUST',
+                type: 'deposit',
+                reason: 'Admin set balance: {before} → {after}',
+                fields: { operator: String((sessionClaims as any)?.username || (sessionClaims as any)?.sub || adminRole) },
+                timestamp: formatTime(),
+              },
+            } as any, ctx);
+            if (!setRes.ok && setRes.uncertain && setRes.settled !== 'not_committed') {
+              // The answer was lost. 'committed': the edit landed. 'unknown':
+              // it may have. Either way "unchanged" would be false (R32-02).
+              const nowP = await storedProfileOf(env, shortHint, lineHint);
+              const nowBal = nowP ? Number(nowP.balance) || 0 : null;
+              if (setRes.settled === 'committed') {
+                // The exact committed entry and balance, from the receipt (R33-03).
+                const mirrored = await mirrorRecovered(env, setRes.receipt, ctx);
+                // What this edit set, from its receipt, and separately what the
+                // balance is now: another move may have landed since (R34-08).
+                // The typed amount is never reported as the stored one.
+                const setTo = Number((setRes.receipt?.balances || [])[0]?.after);
+                const committedBal = Number.isFinite(setTo) ? setTo : null;
+                result = { success: true, confirmedLate: true, balance: committedBal, currentBalance: nowBal, dmQueued: false,
+                  ...(mirrored.pending ? { sheetsPending: mirrored.pending } : {}),
+                  note: 'ปรับยอดสำเร็จแล้ว (ยืนยันจากบันทึกหลังการเชื่อมต่อขัดข้อง) — ระบบไม่ได้ส่งแจ้งเตือน LINE ให้รายการนี้' +
+                    (committedBal !== null && nowBal !== null && nowBal !== committedBal ? ` · ยอดตอนนี้ ${nowBal.toLocaleString()} pt (มีรายการอื่นหลังการปรับนี้)` : '') +
+                    (mirrored.pending ? ` · ส่งประวัติไป Google Sheets ไม่ได้ ${mirrored.pending} รายการ (บันทึกไว้ในรายการส่งไม่สำเร็จ)` : '') };
+              } else {
+                result = { success: false, uncertain: true, currentBalance: nowBal,
+                  error: `ยังยืนยันผลการปรับยอดไม่ได้ (การเชื่อมต่อขัดข้องระหว่างบันทึก)${nowBal !== null ? ` — ยอดที่อ่านได้ตอนนี้ ${nowBal.toLocaleString()} pt` : ''} ตรวจยอดและประวัติรายการ ADMIN_ADJUST ก่อนทำซ้ำ` };
               }
-            } catch (pushErr) {
-              console.error('[Worker] Error pushing credit adjustment to DM:', pushErr);
+            } else if (!setRes.ok) {
+              result = setRes.reason === 'stale_account'
+                ? { success: false, error: STALE_ACCOUNT_TEXT, staleAccount: true }
+                : setRes.reason === 'stale_balance'
+                ? { success: false, error: `ยอดของผู้เล่นเปลี่ยนไประหว่างนี้ (ตอนนี้ ${Number(setRes.current?.balance) || 0} pt) — ยังไม่ได้ปรับ เปิดใหม่แล้วตรวจอีกครั้ง`, staleBalance: true }
+                : setRes.reason === 'player_not_found'
+                  ? { success: false, error: 'ไม่พบผู้เล่นนี้ในระบบบัญชี — ยอดเงินไม่เปลี่ยนแปลง', playerNotFound: true }
+                  : setRes.reason === 'identity_conflict'
+                    ? { success: false, error: 'ข้อมูลเจ้าของบัญชีนี้ขัดกัน (รหัสผู้เล่นกับ LINE ID ไม่ตรงกัน) — ยอดเงินไม่เปลี่ยนแปลง ต้องตรวจข้อมูลผู้เล่นก่อน', identityConflict: true }
+                    : setRes.reason === 'invalid_line_id'
+                      ? { success: false, error: 'LINE ID ของผู้เล่นนี้ไม่ถูกรูปแบบ — ยอดเงินไม่เปลี่ยนแปลง ต้องตรวจข้อมูลผู้เล่นก่อน', invalidLineId: true }
+                      : { success: false, error: `ปรับยอดไม่สำเร็จ (${setRes.reason}) — ยอดเงินไม่เปลี่ยนแปลง`, ledgerFailure: true };
+            } else {
+              const done = setRes.balances[0];
+              const oldBal = Number(done?.before) || 0;
+              const finalBal = Number(done?.after ?? newBal);
+              const entry = Object.values(setRes.transactions || {})[0];
+              if (entry) mirrorTransactionToSheets(entry as any, env, ctx);
+
+              // Tell the player over LINE. The DM goes out in the background,
+              // so the answer says it was queued, not delivered.
+              const targetLineUserId = isLineUserId(done?.lineUserId) ? String(done!.lineUserId) : '';
+              let dmQueued = false;
+              if (targetLineUserId) {
+                try {
+                  const displayName = done?.displayName || passedName || player?.name || 'ผู้เล่น';
+                  const adjustFlex = generateCreditAdjustmentFlex(displayName, oldBal, finalBal);
+                  const pushTask = Promise.all([
+                    pushToLine(targetLineUserId, adjustFlex, env).catch(e => console.error(e)),
+                    appendChatLog(env, {
+                      timestamp: formatTime(),
+                      userId: targetLineUserId,
+                      displayName: 'แอดมิน',
+                      sender: 'admin',
+                      text: `💰 แจ้งเตือนปรับยอดเครดิต: ${oldBal.toLocaleString()} pt → ${finalBal.toLocaleString()} pt`,
+                      type: 'flex',
+                    }).catch(e => console.error(e))
+                  ]);
+                  if (typeof ctx?.waitUntil === 'function') ctx.waitUntil(pushTask);
+                  dmQueued = true;
+                } catch (pushErr) {
+                  console.error('[Worker] Error pushing credit adjustment to DM:', pushErr);
+                }
+              }
+              result = { success: true, balance: finalBal, before: oldBal, dmQueued };
             }
           }
-
-          if (result === null) result = { success: true, balance: newBal };
         } else if (functionName === 'adminCreatePlayer') {
-          const lineId = args[0];
-          const name = args[1];
-          const bal = Number(args[2]) || 0;
-          const shortId = lineId && lineId.length <= 8 ? lineId.toUpperCase() : `PL${lineId.slice(-6).toUpperCase()}`;
-          const newP = {
-            shortId,
-            lineUserId: lineId,
-            displayName: name || 'ผู้เล่นใหม่',
-            balance: bal,
-            registeredAt: Date.now(),
-            updatedAt: Date.now(),
-          };
-          await savePlayerProfile(newP, env, ctx);
-          // savePlayerProfile never overwrites an existing balance; an explicit
-          // starting balance is applied through the ledger.
-          if (newP.balance !== bal) {
-            const setRes = await ledger(env, { balances: [{ shortId, lineUserId: lineId, set: bal }] }, ctx);
-            if (setRes.ok) newP.balance = bal;
-          }
-
-          if (bal > 0 && lineId && lineId.startsWith('U')) {
-            try {
-              const adjustFlex = generateCreditAdjustmentFlex(newP.displayName, 0, bal);
-              ctx?.waitUntil(Promise.all([
-                pushToLine(lineId, adjustFlex, env).catch(e => console.error(e)),
-                appendChatLog(env, {
+          // New players carry a PL short id (PL + 4–12 letters/digits) or a
+          // LINE user id. Any other shape, such as the AB123456 the old console
+          // generated, is refused: the ledger and the Sheets mirror key players
+          // by PL/U ids, and a third format is what produced audit C01 and H02.
+          const lineIdRaw = String(args[0] ?? '').trim();
+          const name = String(args[1] ?? '').trim();
+          // Two decimals at most, as every money input (R44-10).
+          const balIn = args[2] === '' || args[2] === null || args[2] === undefined ? 0 : amountInput(args[2], true);
+          const balRaw = balIn === null ? NaN : balIn;
+          // One LINE id rule everywhere (R32-07, R33-05): U + 32 lowercase hex,
+          // exactly as LINE issues it. Nothing is re-cased to make it fit.
+          const lineClean = cleanLineUserId(lineIdRaw);
+          const isLine = lineClean !== '';
+          const shortInput = lineIdRaw.toUpperCase();
+          const isShort = !isLine && /^PL[A-Z0-9]{4,12}$/.test(shortInput);
+          const lineId = isLine ? lineClean : shortInput;
+          const players = isLine || isShort ? await getPlayersList(env) : [];
+          // A record whose LINE id differs from this one only in case is a
+          // conflict for staff to look at, not a new player or the same one.
+          const caseTwin = isLine && players.some(p => [p.lineUserId, p.id].some(
+            (x: unknown) => typeof x === 'string' && x !== lineId && x.toLowerCase() === lineId.toLowerCase()));
+          if (!isLine && !isShort) {
+            result = { success: false, error: 'รหัสผู้เล่นต้องขึ้นต้นด้วย PL ตามด้วยตัวอักษรหรือตัวเลข 4–12 ตัว (เช่น PL123456) หรือเป็น LINE User ID ตามรูปแบบของ LINE (U ตามด้วยตัวเลขฐานสิบหกตัวเล็ก 32 ตัว) — ยังไม่ได้สร้างผู้เล่น' };
+          } else if (!Number.isFinite(balRaw) || balRaw < 0) {
+            result = { success: false, error: 'เครดิตเริ่มต้นต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป ทศนิยมไม่เกิน 2 ตำแหน่ง — ยังไม่ได้สร้างผู้เล่น' };
+          } else if (caseTwin) {
+            result = { success: false, ambiguous: true, error: `มีผู้เล่นที่ LINE ID ต่างจาก ${lineId} แค่ตัวพิมพ์เล็ก/ใหญ่ — ยังไม่ได้สร้าง ให้ตรวจว่าเป็นคนเดียวกันหรือไม่ก่อน` };
+          } else {
+            const bal = balRaw;
+            // Audit C02: a repeat create used to save over the stored profile
+            // and reset its credit. An id already on record is refused here,
+            // and the ledger refuses (player_exists) if one appears between
+            // this check and the commit.
+            const already = isLine
+              ? (await state(env).get(`USER_${lineId}`)) !== null || players.some(p => p.lineUserId === lineId)
+              : (await Promise.all([state(env).get(`USER_${lineId}`), state(env).get(`RAW_LINE_${lineId}`)])).some(v => v !== null) ||
+                players.some(p => p.id === lineId || p.shortId === lineId);
+            // A LINE player's short id is chosen inside the ledger commit, by
+            // the same rule as a registration from LINE (R33-01, R33-07).
+            const shortId = isShort ? lineId : '';
+            if (already) {
+              result = { success: false, error: `มีผู้เล่นรหัส ${lineId} อยู่แล้ว — ไม่ได้สร้างซ้ำ และยอดเดิมไม่เปลี่ยนแปลง`, exists: true };
+            } else {
+              // Audit R32-03: the profile and its starting credit, with its
+              // ADMIN_ADJUST entry, are one ledger commit. Either the player
+              // exists with that credit, or nothing was written.
+              const displayName = name || 'ผู้เล่นใหม่';
+              const made = await ledgerWithReceipt(env, {
+                create: { profile: { shortId: shortId || undefined, lineUserId: lineId, displayName, registeredAt: Date.now() } },
+                balances: [{ shortId: shortId || undefined, lineUserId: isLine ? lineId : undefined, set: bal }],
+                journal: {
+                  idPrefix: 'ADJ',
+                  slipRef: 'ADMIN_ADJUST',
+                  type: 'deposit',
+                  reason: 'Admin starting balance: {before} → {after}',
+                  fields: { operator: String((sessionClaims as any)?.username || (sessionClaims as any)?.sub || adminRole) },
                   timestamp: formatTime(),
-                  userId: lineId,
-                  displayName: 'แอดมิน',
-                  sender: 'admin',
-                  text: `💰 แจ้งเตือนยอดเครดิตเริ่มต้น: ${bal.toLocaleString()} pt`,
-                  type: 'flex',
-                }).catch(e => console.error(e))
-              ]));
-            } catch (pushErr) {
-              console.error('[Worker] Error pushing initial credit to DM:', pushErr);
+                },
+              } as any, ctx);
+              if (made.ok) {
+                const done = made.balances[0];
+                // The figure the ledger stored (it rounds to 0.01), not the one
+                // typed in: the answer and the LINE message use it (R32-08).
+                const finalBal = Number(done?.after) || 0;
+                const newP: PlayerProfile = {
+                  shortId: String(done?.shortId || shortId),
+                  lineUserId: lineId,
+                  displayName,
+                  balance: finalBal,
+                  registeredAt: Date.now(),
+                  updatedAt: Date.now(),
+                };
+                const entry = Object.values(made.transactions || {})[0];
+                if (entry) mirrorTransactionToSheets(entry as any, env, ctx);
+                if (finalBal > 0 && isLine) {
+                  try {
+                    const adjustFlex = generateCreditAdjustmentFlex(displayName, 0, finalBal);
+                    ctx?.waitUntil(Promise.all([
+                      pushToLine(lineId, adjustFlex, env).catch(e => console.error(e)),
+                      appendChatLog(env, {
+                        timestamp: formatTime(),
+                        userId: lineId,
+                        displayName: 'แอดมิน',
+                        sender: 'admin',
+                        text: `💰 แจ้งเตือนยอดเครดิตเริ่มต้น: ${finalBal.toLocaleString()} pt`,
+                        type: 'flex',
+                      }).catch(e => console.error(e))
+                    ]));
+                  } catch (pushErr) {
+                    console.error('[Worker] Error pushing initial credit to DM:', pushErr);
+                  }
+                }
+                result = { success: true, player: newP, players: await getPlayersList(env) };
+              } else if (made.uncertain && made.settled === 'committed') {
+                // The commit landed; only its answer was lost. Report what is stored.
+                const stored = await storedProfileOf(env, shortId || undefined, isLine ? lineId : undefined);
+                // The exact committed entry and balance, from the receipt (R33-03).
+                const mirrored = await mirrorRecovered(env, made.receipt, ctx);
+                // The starting credit this create committed, from its receipt (R34-08).
+                const startAt = Number((made.receipt?.balances || [])[0]?.after);
+                result = {
+                  success: true, confirmedLate: true,
+                  player: stored || { shortId, lineUserId: lineId, displayName, balance: Number.isFinite(startAt) ? startAt : null },
+                  startingBalance: Number.isFinite(startAt) ? startAt : null,
+                  players: await getPlayersList(env),
+                  ...(mirrored.pending ? { sheetsPending: mirrored.pending } : {}),
+                  note: 'สร้างผู้เล่นสำเร็จแล้ว (ยืนยันจากบันทึกหลังการเชื่อมต่อขัดข้อง) — ระบบไม่ได้ส่งแจ้งเตือน LINE ให้รายการนี้' +
+                    (mirrored.pending ? ` · ส่งประวัติไป Google Sheets ไม่ได้ ${mirrored.pending} รายการ (บันทึกไว้ในรายการส่งไม่สำเร็จ)` : ''),
+                };
+              } else if (made.uncertain && made.settled !== 'not_committed') {
+                const stored = await storedProfileOf(env, shortId || undefined, isLine ? lineId : undefined);
+                result = {
+                  success: false, uncertain: true,
+                  error: `ยังยืนยันไม่ได้ว่าสร้างผู้เล่น ${shortId || lineId} แล้วหรือไม่ (การเชื่อมต่อขัดข้องระหว่างบันทึก)` +
+                    (stored ? ` — พบบัญชีนี้ในระบบ ยอด ${(Number(stored.balance) || 0).toLocaleString()} pt` : '') +
+                    ' รีเฟรชรายชื่อแล้วตรวจก่อนสร้างซ้ำ',
+                };
+              } else if (made.reason === 'player_exists') {
+                result = { success: false, error: `มีผู้เล่นรหัส ${shortId || lineId} อยู่แล้ว — ไม่ได้สร้างซ้ำ และยอดเดิมไม่เปลี่ยนแปลง`, exists: true };
+              } else if (made.reason === 'owner_review' || made.reason === 'identity_conflict') {
+                result = { success: false, error: `ข้อมูลเจ้าของของ ${shortId || lineId} ขัดกันหรือมีมากกว่าหนึ่งบัญชี — ยังไม่ได้สร้าง ต้องตรวจข้อมูลผู้เล่นก่อน`, ownerReview: true };
+              } else if (made.reason === 'no_free_id') {
+                result = { success: false, error: 'หารหัสผู้เล่นที่ไม่ซ้ำให้ LINE ID นี้ไม่ได้ — ยังไม่ได้สร้างผู้เล่น' };
+              } else {
+                result = { success: false, error: `สร้างผู้เล่นไม่สำเร็จ (${made.reason || 'error'}) — ไม่มีการสร้างบัญชีหรือใส่เครดิต ลองอีกครั้ง` };
+              }
             }
           }
-
-          result = { success: true, player: newP };
         } else if (functionName === 'adminUpdatePlayerName') {
-          const userId = args[0];
-          const newName = args[1];
-          const rawLine = await state(env).get(`RAW_LINE_${userId}`) || userId;
-          const profileRaw = await state(env).get(`USER_${rawLine}`);
-          if (profileRaw) {
-            const p = JSON.parse(profileRaw);
-            p.displayName = newName;
-            await savePlayerProfile(p, env, ctx);
+          // Audit H03: this answered success even when no profile was found or
+          // the save failed.
+          const userId = String(args[0] ?? '').trim();
+          const newName = String(args[1] ?? '').trim();
+          if (!userId || !newName) {
+            result = { success: false, error: 'กรุณาระบุผู้เล่นและชื่อใหม่' };
+          } else {
+            // Found and renamed in one step in the Durable Object, by the
+            // ledger's rules: a record that names another owner is never
+            // followed to that owner (R33-02, R38-01).
+            result = await editPlayerFields(env, ctx, userId, {
+              displayName: newName,
+              // args[2]: the account the screen showed (R46-04).
+              ...(screenAccount(args[2]) ? { expectAccount: screenAccount(args[2]) } : {}),
+            });
+            if (result.success) result.name = newName;
           }
-          result = { success: true };
         } else if (functionName === 'adminDeletePlayer') {
           // Accepts any identifier an admin is likely to hold: the Short ID
           // (PLxxxxxx), the LINE user ID (Uxxxxx), or a full storage key
@@ -1905,85 +2162,55 @@ if (
           if (!input) {
             result = { success: false, error: 'กรุณาระบุรหัสผู้เล่นที่ต้องการลบ' };
           } else {
-            const bare = input.replace(/^(?:USER_|RAW_LINE_)/, '').trim();
-
-            // Gather every identifier this player is known by.
-            const [byShortId, byLineId, rawLine] = await Promise.all([
-              state(env).get(`RAW_LINE_${bare}`),
-              state(env).get(`USER_${bare}`),
-              state(env).get(`USER_${bare}`),
-            ]);
-            const lineUserId = byShortId || (byLineId ? safeJson<any>(byLineId)?.lineUserId : undefined) || '';
-            const shortId = byLineId ? safeJson<any>(byLineId)?.shortId : undefined;
-
-            const idsToDelete = new Set<string>();
-            if (bare) idsToDelete.add(bare);
-            if (lineUserId) idsToDelete.add(lineUserId);
-            if (shortId) idsToDelete.add(shortId);
-
-            // A player with an order still open or awaiting its result cannot
-            // be deleted: settling or refunding that order needs both player
-            // records, so the other side's stake would be stuck with it.
-            const [livePending, liveMatched, liveInFlight] = await Promise.all([
-              getPendingOrdersList(env), getMatchedOrdersList(env), getInFlightRounds(env),
-            ]);
-            const liveOrders = [
-              ...livePending,
-              ...liveMatched,
-              ...liveInFlight.flatMap((r) => r.matchedOrders || []),
-            ].filter((o: any) => o && [o.creatorId, o.creatorLineUserId, o.matcherId, o.matcherLineUserId]
-              .some((id) => typeof id === 'string' && idsToDelete.has(id)));
-            if (liveOrders.length > 0) {
-              return new Response(JSON.stringify({
-                success: false,
-                error: `ลบผู้เล่นนี้ยังไม่ได้ — มีแผลค้างอยู่ ${liveOrders.length} แผล (#${liveOrders.slice(0, 5).map((o: any) => o.orderNumber).join(', #')}) รอให้ตัดสินผลหรือยกเลิกก่อน`,
-              }), { status: 409, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+            // One step in the Durable Object: the player is resolved by the
+            // ledger's rules, and the ownership, balance and open-order checks
+            // run together with the delete, so nothing can change in between
+            // (R34-01, R36-03).
+            const refuse = (status: number, error: string, extra: Record<string, unknown> = {}) =>
+              new Response(JSON.stringify({ success: false, error, ...extra }), { status, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+            let done: any;
+            try {
+              // args[1]: the account the screen showed (R46-04).
+              done = await state(env).deletePlayer(input, false, screenAccount(args[1]) || undefined);
+            } catch (err) {
+              return refuse(503, 'ฐานข้อมูลหลักไม่พร้อม — ยังไม่ทราบว่าลบแล้วหรือไม่ รีเฟรชรายชื่อแล้วตรวจก่อนลบซ้ำ');
             }
-
-            // Points are money. Deleting the record would make a balance vanish
-            // with nothing in the ledger, so it has to be paid out or set to 0
-            // first; both of those leave an entry.
-            const heldRecords = await Promise.all([...idsToDelete].map((id) => state(env).get(`USER_${id}`)));
-            const heldBalance = heldRecords.reduce((max, raw) => {
-              const b = Number(raw ? safeJson<any>(raw)?.balance : 0);
-              return Number.isFinite(b) && b > max ? b : max;
-            }, 0);
-            if (heldBalance > 0) {
-              return new Response(JSON.stringify({
-                success: false,
-                error: `ลบผู้เล่นนี้ยังไม่ได้ — ยังมีเครดิต ${heldBalance.toLocaleString()} pt จ่ายคืนหรือปรับยอดเป็น 0 ก่อน`,
-              }), { status: 409, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+            if (!done.ok) {
+              return done.reason === 'has_balance'
+                ? (Number(done.balance) < 0
+                  // A debt, e.g. left by a corrected result (R40-03).
+                  ? refuse(409, `ลบผู้เล่นนี้ยังไม่ได้ — ยอดติดลบ ${(Number(done.balance) || 0).toLocaleString()} pt (ค้างชำระ) ต้องเคลียร์ยอดเป็น 0 ก่อน`)
+                  : refuse(409, `ลบผู้เล่นนี้ยังไม่ได้ — ยังมีเครดิต ${(Number(done.balance) || 0).toLocaleString()} pt จ่ายคืนหรือปรับยอดเป็น 0 ก่อน`))
+                : done.reason === 'open_orders'
+                  ? refuse(409, `ลบผู้เล่นนี้ยังไม่ได้ — มีแผลค้างอยู่ ${Number(done.count) || 0} แผล (#${(done.orders || []).join(', #')}) รอให้ตัดสินผลหรือยกเลิกก่อน`)
+                  : done.reason === 'open_payouts'
+                    ? refuse(409, `ลบผู้เล่นนี้ยังไม่ได้ — มีรายการโอนที่จองยอดไว้หรือกำลังโอนอยู่ ${Number(done.count) || 0} รายการ ต้องบันทึกโอนสำเร็จหรือยกเลิกให้เสร็จก่อน`)
+                  : done.reason === 'identity_conflict'
+                    ? refuse(409, 'ลบผู้เล่นนี้ยังไม่ได้ — ข้อมูลเจ้าของบัญชีขัดกัน (รหัสผู้เล่นกับ LINE ID ไม่ตรงกัน) ต้องตรวจข้อมูลก่อน', { identityConflict: true })
+                    : done.reason === 'orders_unreadable' || done.reason === 'corrupt_record'
+                      ? refuse(409, 'ลบผู้เล่นนี้ยังไม่ได้ — อ่านข้อมูลผู้เล่นหรือรายการแผลไม่ได้ ต้องตรวจข้อมูลก่อน')
+                      : done.reason === 'closing'
+                        ? refuse(409, 'กำลังล้างระบบอยู่ — ลองอีกครั้งเมื่อเสร็จ')
+                        : done.reason === 'stale'
+                        ? refuse(409, STALE_ACCOUNT_TEXT, { staleAccount: true })
+                        : done.reason === 'owner_review' && /rows disagree$/.test(String(done.detail || ''))
+                        // Directory rows that differ in accountId stop at the
+                        // resolve step, before the duplicate-row check (Round 55 review).
+                        ? refuse(409, 'ลบผู้เล่นนี้ยังไม่ได้ — รายชื่อผู้เล่นมีแถวซ้ำของรหัสนี้ที่ข้อมูลบัญชีไม่ตรงกัน ต้องตรวจแก้แถวซ้ำในรายชื่อก่อน', { directoryConflict: true })
+                        : done.reason === 'owner_review'
+                        ? refuse(409, 'ลบผู้เล่นนี้ยังไม่ได้ — ข้อมูลเจ้าของบัญชีของรหัสนี้ขัดกัน ต้องตรวจข้อมูลก่อน', { ownerReview: true })
+                        : done.reason === 'directory_conflict'
+                        ? refuse(409, `ลบผู้เล่นนี้ยังไม่ได้ — รายชื่อผู้เล่นมีแถวซ้ำของรหัสนี้ ${Number(done.count) || 0} แถวที่เวลาเปิดบัญชีไม่ตรงกัน ต้องตรวจแก้แถวซ้ำในรายชื่อก่อน`, { directoryConflict: true })
+                        : refuse(409, `ลบผู้เล่นไม่สำเร็จ (${done.reason || 'error'})`);
             }
-
-            const keysToDelete: string[] = [];
-            for (const id of idsToDelete) {
-              keysToDelete.push(`USER_${id}`);
-              keysToDelete.push(`RAW_LINE_${id}`);
-            }
-
-            await Promise.all(keysToDelete.map((k) => state(env).delete(k)));
-
-            // Drop the directory entry, matching on any known identifier.
-            const listRaw = await state(env).get('PLAYERS_LIST');
-            let removedFromList = 0;
-            if (listRaw) {
-              const list = JSON.parse(listRaw);
-              const filtered = list.filter(
-                (p: any) =>
-                  p &&
-                  !idsToDelete.has(p.shortId) &&
-                  !idsToDelete.has(p.id) &&
-                  !idsToDelete.has(p.lineUserId)
-              );
-              removedFromList = list.length - filtered.length;
-              await state(env).put('PLAYERS_LIST', JSON.stringify(filtered));
-            }
+            // The KV copies of the same keys, so a fallback read cannot bring them back.
+            await Promise.all((done.keys || []).map((k: string) => env.KV_CACHE.delete(k).catch(() => {})));
 
             result = {
               success: true,
-              deletedIds: Array.from(idsToDelete),
-              deletedKeys: keysToDelete,
-              removedFromDirectory: removedFromList,
+              deletedIds: done.ids || [],
+              deletedKeys: done.keys || [],
+              removedFromDirectory: Number(done.removedFromDirectory) || 0,
             };
           }
         } else if (
@@ -2201,18 +2428,31 @@ if (
           const { voided, failed: closeFailed } = await voidAllRoundOrders(env, ctx);
           let voidedInFlight = 0;
           let failedInFlight = 0;
-          const inFlightList = await getInFlightRounds(env);
-          for (const flt of inFlightList) {
+          // Read strictly: a list that cannot be read is not "no parked
+          // rounds" (R44-04).
+          const inFlightList = await readInFlightRoundsStrict(env);
+          if (inFlightList === null) failedInFlight++;
+          for (const flt of inFlightList || []) {
             const vr = await voidInFlightRound(flt.roundId, env, ctx);
             voidedInFlight += vr.voided;
             failedInFlight += vr.failed;
           }
-          if (closeFailed + failedInFlight > 0) {
+          // Last, the order records themselves: an order still holding a
+          // stake that no list names (one left 'refunding', for one) is money
+          // the close would otherwise leave behind (R44-04). It is not
+          // refunded here: the owner decides how a stuck order is settled.
+          const holding = closeFailed + failedInFlight > 0 ? null : await state(env).ordersHoldingStake();
+          const leftOpen = holding ? holding.open.length + holding.unreadable.length : 0;
+          if (closeFailed + failedInFlight > 0 || leftOpen > 0) {
             // The round stays locked (CLOSED) with those orders still listed,
             // so pressing the button again finishes the job.
+            const left = holding ? [...holding.open.map((o) => `#${o.orderNumber} (${o.status})`), ...holding.unreadable] : [];
             return new Response(JSON.stringify({
               success: false,
-              error: `ปิดรอบไม่ครบ — คืนแต้มแล้ว ${voided + voidedInFlight} แผล แต่อีก ${closeFailed + failedInFlight} แผลคืนไม่สำเร็จ รอบยังล็อกอยู่ กดปิดรอบซ้ำได้ (แผลที่คืนแล้วจะไม่ถูกคืนซ้ำ)`,
+              error: leftOpen > 0
+                ? `ปิดรอบไม่ได้ — ยังมีแผลที่ถือเงินค้างอยู่นอกรายการ ${leftOpen} แผล (${left.slice(0, 5).join(', ')}) ต้องตรวจและจัดการก่อน รอบยังล็อกอยู่`
+                : `ปิดรอบไม่ครบ — คืนแต้มแล้ว ${voided + voidedInFlight} แผล แต่อีก ${closeFailed + failedInFlight} แผลคืนไม่สำเร็จหรืออ่านข้อมูลไม่ได้ รอบยังล็อกอยู่ ต้องตรวจก่อนกดปิดรอบซ้ำ (แผลที่คืนแล้วจะไม่ถูกคืนซ้ำ)`,
+              ...(leftOpen > 0 ? { ordersHoldingStake: left.slice(0, 20) } : {}),
             }), { status: 409, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
           }
 
@@ -2381,7 +2621,7 @@ if (
               ? {
                   success: false,
                   openEntries: open,
-                  error: `ยังมี ${open.length} รายการค้าง (รอโอน / กำลังโอน / ฝากรอตรวจ) ปิดทุกรายการก่อนล้างระบบ: ${open.slice(0, 5).map((t) => `${t.playerName || t.id} ${t.amount}`).join(', ')}${open.length > 5 ? ' …' : ''}`,
+                  error: `ยังมี ${open.length} รายการค้าง (รอโอน / กำลังโอน / ฝากรอตรวจ / สถานะอ่านไม่ได้) ปิดหรือตรวจแก้ทุกรายการก่อนล้างระบบ: ${open.slice(0, 5).map((t) => `${t.playerName || t.id} ${t.amount}`).join(', ')}${open.length > 5 ? ' …' : ''}`,
                 }
               : { success: false, error: 'ฐานข้อมูลหลักไม่พร้อม ยังไม่ได้ล้างอะไร ลองใหม่ภายหลัง' };
           } else {
@@ -2474,14 +2714,28 @@ if (
               // admins thinking the reset had failed when it had not.
               let sheetsResetResult: any = null;
               let sheetsWarning: string | null = null;
-              if (env.GAS_FALLBACK_URL) {
+              // The fence: taken after the last sweep of player records, so
+              // every copy from before the reset is at or below it (R33-04).
+              // A player created in the moment after the sweep is not lost:
+              // its next change carries a higher revision and is written.
+              let fenceRev = 0;
+              try {
+                const fence = await state(env).periodClose('fence', { closeId });
+                fenceRev = fence?.ok ? Number(fence.rev) || 0 : 0;
+              } catch (_) { fenceRev = 0; }
+              // Without a fence the sheet is not cleared at all: a clear the
+              // mirror cannot date would let old copies back, and a replay of
+              // it could wipe newer rows (Round 35). Running the reset again
+              // takes a fence and clears the sheet.
+              if (!fenceRev) sheetsWarning = 'Google Sheets was NOT cleared: no ledger revision could be taken for its reset. The ledger itself was reset. Run Factory Reset again to clear the sheet.';
+              if (env.GAS_FALLBACK_URL && fenceRev) {
                 try {
                   const res = await fetch(env.GAS_FALLBACK_URL, {
                     method: 'POST',
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                     body: JSON.stringify({
                       functionName: 'resetGoogleSheetsDatabase',
-                      args: [],
+                      args: fenceRev ? [fenceRev] : [],
                       apiKey: env.ADMIN_API_KEY,
                     }),
                   });
@@ -2699,7 +2953,7 @@ if (
                 payload = generateRuleGuideFlex();
               } else if (clean === 'เช็คยอด' || clean === 'คงเหลือ' || clean === 'balance') {
                 const primaryTarget = targets[0];
-                const rawLine = (await state(env).get(`RAW_LINE_${primaryTarget}`)) || primaryTarget;
+                const rawLine = (await lineIdForShort(env, primaryTarget)) || primaryTarget;
                 const profileRaw = await state(env).get(`USER_${rawLine}`);
                 const profile = profileRaw ? JSON.parse(profileRaw) : null;
                 payload = generateBalanceFlex(profile?.displayName || 'ผู้เล่น', profile?.balance || 0);
@@ -3090,14 +3344,24 @@ if (
             };
           }
         } else if (functionName === 'adminTestDepositInvoice') {
-          const target = args[0] || 'Ua34bcbb1d365c657cc1a7f3576c76e26';
+          // The recipient is always named by the caller. A real person's LINE
+          // id used to be the default, so a call with no target messaged
+          // them (R44-12).
+          const target = isLineUserId(args[0]) ? String(args[0]) : '';
           const amt = Number(args[1]) || 1000;
-          const invoiceFlex = generateDepositInvoiceFlex(amt);
-          const pushResult = await pushToLine(target, invoiceFlex, env);
-          result = { success: pushResult.success, pushResult, invoiceFlex };
+          if (!target) {
+            result = { success: false, error: 'ระบุ LINE ID ของผู้รับก่อน' };
+          } else {
+            const invoiceFlex = generateDepositInvoiceFlex(amt);
+            const pushResult = await pushToLine(target, invoiceFlex, env);
+            result = { success: pushResult.success, pushResult, invoiceFlex };
+          }
+        } else if (functionName === 'adminSimulatePrivateUserMessage' && !isLineUserId(args[1])) {
+          // Same as above: no built-in player to act as (R44-12).
+          result = { success: false, error: 'ระบุ LINE ID ของผู้เล่นที่จะจำลองก่อน' };
         } else if (functionName === 'adminSimulatePrivateUserMessage') {
           const text = args[0] || '1000';
-          const userId = args[1] || 'Ua34bcbb1d365c657cc1a7f3576c76e26';
+          const userId = String(args[1]);
           const mockEvent: LineEvent = {
             type: 'message',
             timestamp: Date.now(),
@@ -3144,15 +3408,15 @@ if (
           const bankName = args[1] || '';
           const bankAccount = args[2] || '';
           const accountName = args[3] || '';
-          const rawLine = (await state(env).get(`RAW_LINE_${userId}`)) || userId;
-          const profileRaw = await state(env).get(`USER_${rawLine}`);
-          if (profileRaw) {
-            const p = JSON.parse(profileRaw);
-            applyPayoutAccount(p, { bankName, accountNumber: bankAccount, accountName }, 'admin');
-            p.updatedAt = Date.now();
-            await savePlayerProfile(p, env, ctx);
-          }
-          result = { success: true };
+          // Same single step as a rename: the account lands on the player the
+          // id names or nowhere, and a failure is reported (R38-01).
+          result = String(userId || '').trim()
+            ? await editPlayerFields(env, ctx, String(userId).trim(), {
+              bank: { bankName, accountNumber: bankAccount, accountName }, by: 'admin',
+              // args[4]: the account the screen showed (R44-02).
+              ...(screenAccount(args[4]) ? { expectAccount: screenAccount(args[4]) } : {}),
+            })
+            : { success: false, error: 'กรุณาระบุผู้เล่น' };
         } else if (functionName === 'adminListCorrectableRounds') {
           const rounds = await correctableRounds(env);
           result = {
@@ -3310,7 +3574,7 @@ if (
                   const f = recentBankChange(p);
                   return { ...f, previousBank: f.previousBank ? { ...f.previousBank, accountNumber: maskAcc(f.previousBank.accountNumber) } : null };
                 })(),
-                destRev: await destinationRev({ bankName: p.bankName, accountNumber: p.accountNumber || p.bankAccount, accountName: p.accountName }),
+                destRev: await destinationRev({ bankName: p.bankName, accountNumber: p.accountNumber || p.bankAccount, accountName: p.accountName }, p),
               }))))
               .sort((a, b) => b.balance - a.balance);
             const today = bangkokDay();
@@ -3371,7 +3635,10 @@ if (
               accountName: String(p.accountName || ''),
             } : null;
             const twoDp = (n: number) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6;
-            const currentDestRev = destination ? await destinationRev(destination) : '';
+            const currentDestRev = destination ? await destinationRev(destination, p) : '';
+            // The opening the reservation is for, checked again inside the
+            // ledger step and kept on the reservation (R48-01).
+            const accountRef = p ? { accountId: typeof p.accountId === 'string' ? p.accountId : '', registeredAt: Number(p.registeredAt) || 0 } : null;
             if (!/^[A-Za-z0-9_-]{6,40}$/.test(requestId)) {
               result = { success: false, error: 'คำขอไม่ถูกต้อง รีเฟรชหน้าแล้วลองใหม่' };
             } else if (!seenDestRev) {
@@ -3401,8 +3668,8 @@ if (
               const pid = String(p.shortId || p.id);
               const bankLine = `${destination!.bankName || '-'} ${maskAcc(destination!.accountNumber) || '-'}`;
               const res = await ledger(env, {
-                claims: [{ key: `PAYOUT:${requestId}`, payload: { txId, playerId: pid, amount, destination, at: Date.now() }, ttlMs: 400 * 24 * 60 * 60 * 1000 }],
-                balances: [{ shortId: pid, lineUserId: p.lineUserId, delta: -amount, requireSufficient: true, expectDestination: destination! }],
+                claims: [{ key: `PAYOUT:${requestId}`, payload: { txId, playerId: pid, amount, destination, accountRef, at: Date.now() }, ttlMs: 400 * 24 * 60 * 60 * 1000 }],
+                balances: [{ shortId: pid, lineUserId: p.lineUserId, delta: -amount, requireSufficient: true, expectDestination: destination!, expectAccount: accountRef! }],
                 transactions: [{
                   id: txId,
                   insert: {
@@ -3415,6 +3682,7 @@ if (
                     slipRef: 'ADMIN_PAYOUT',
                     status: 'reserved',
                     destination,
+                    accountRef,
                     reservedBy: login,
                     reviewReason: `จองยอดโอน ${amount.toLocaleString()} บาท เข้า ${bankLine} (รอโอน)`,
                     timestamp: formatTime(),
@@ -3432,13 +3700,29 @@ if (
                   claim = raw ? JSON.parse(raw) : null;
                   prev = await getTxRecord(txId, env);
                 } catch (_) { /* reported below */ }
+                // A claim from before Round 50 names no account: it is the
+                // same request only if the account was opened before the
+                // claim was made (Round 51). That needs a time the claim
+                // could have been written at; with none, or one like
+                // "Infinity" or a year ahead, nothing is guessed (Round 53).
+                const legacy = claim && claim.accountRef === undefined;
+                // A number, or a string of digits; an array or true is not a time (Round 55 review).
+                const claimAt = legacy && (typeof claim.at === 'number' || (typeof claim.at === 'string' && /^\d+$/.test(claim.at))) ? Number(claim.at) : NaN;
+                const atReadable = Number.isFinite(claimAt) && claimAt > 0 && claimAt <= Date.now() + CLAIM_CLOCK_SKEW_MS;
                 const same = claim && claim.playerId === pid && Number(claim.amount) === amount
-                  && JSON.stringify(claim.destination || {}) === JSON.stringify(destination);
+                  && JSON.stringify(claim.destination || {}) === JSON.stringify(destination)
+                  && (legacy
+                    ? atReadable && !((Number(accountRef?.registeredAt) || 0) > claimAt)
+                    : JSON.stringify(claim.accountRef) === JSON.stringify(accountRef));
                 result = !claim || !prev
                   ? { success: false, error: 'ตรวจคำขอเดิมไม่ได้ รีเฟรชหน้าแล้วดูรายการรอโอน' }
+                  : legacy && !atReadable
+                    ? { success: false, unverifiable: true, error: 'คำขอนี้เป็นรายการรุ่นเก่าที่อ่านเวลาสร้างไม่ได้ — ยืนยันไม่ได้ว่าเป็นคำขอเดิม ยังไม่ได้จองเพิ่ม ตรวจรายการรอโอนของผู้เล่นนี้ก่อนจองใหม่' }
                   : !same
                     ? { success: false, conflict: true, error: 'คำขอนี้เคยใช้กับยอดหรือบัญชีอื่นแล้ว รีเฟรชหน้าแล้วตรวจรายการรอโอน' }
                     : { success: true, duplicate: true, payout: maskPayoutTx(prev) };
+              } else if (!res.ok && res.reason === 'stale_account') {
+                result = { success: false, staleAccount: true, error: STALE_ACCOUNT_TEXT };
               } else if (!res.ok && res.reason === 'destination_changed') {
                 result = {
                   success: false,
@@ -4005,7 +4289,7 @@ if (
           // unless the caller passes markRead === false (background refresh of
           // a thread the admin is not looking at).
           const userId = String(args[0] || '').trim();
-          if (!/^U[0-9a-f]{32}$/i.test(userId)) {
+          if (!isLineUserId(userId)) {
             result = { success: false, error: 'รหัสผู้ใช้ LINE ไม่ถูกต้อง' };
           } else {
             const raw = await state(env).get(`DM_THREAD_${userId}`);
@@ -4020,7 +4304,7 @@ if (
           // text goes straight to the player and is never parsed as a command.
           const userId = String(args[0] || '').trim();
           const text = String(args[1] || '').trim();
-          if (!/^U[0-9a-f]{32}$/i.test(userId)) {
+          if (!isLineUserId(userId)) {
             result = { success: false, error: 'รหัสผู้ใช้ LINE ไม่ถูกต้อง' };
           } else if (!text) {
             result = { success: false, error: 'กรุณาพิมพ์ข้อความ' };
@@ -4112,53 +4396,11 @@ if (
               };
             }
           }
-        } else if (functionName === 'adminResetTestData' && (adminRole !== 'superadmin' || env.ENVIRONMENT === 'production')) {
-          // A test fixture: it overwrites one real player's balance to 1900 and
-          // blanks the pending board (stranding every pending stake). It must
-          // never be reachable on the live platform.
-          result = { success: false, error: 'Forbidden: adminResetTestData ใช้ได้เฉพาะสภาพแวดล้อมทดสอบ (Super Admin) เท่านั้น' };
         } else if (functionName === 'adminResetTestData') {
-          // 1. Clean pending bets list
-          await state(env).put('PENDING_ORDERS_LIST', JSON.stringify([]));
-
-          // 2. Fix player balance to 1900 and deduplicate PLAYERS_LIST
-          const targetUserId = 'Ua34bcbb1d365c657cc1a7f3576c76e26';
-          const targetShortId = 'PLC76E26';
-          const cleanProfile = {
-            shortId: targetShortId,
-            lineUserId: targetUserId,
-            displayName: 'ITT (อิท)',
-            balance: 1900,
-            bankName: 'GSB',
-            accountNumber: '085739573623',
-            accountName: 'เอกราช ลครศรี',
-            registeredAt: 1790662664117,
-            updatedAt: Date.now(),
-          };
-          await state(env).put(`USER_${targetUserId}`, JSON.stringify(cleanProfile));
-          await state(env).put(`USER_${targetShortId}`, JSON.stringify(cleanProfile));
-          await state(env).put(`RAW_LINE_${targetShortId}`, targetUserId);
-
-          const listRaw = await state(env).get('PLAYERS_LIST');
-          let list = listRaw ? JSON.parse(listRaw) : [];
-          if (!Array.isArray(list)) list = [];
-          const deduped = list.filter((p: any) => p.lineUserId !== targetUserId && p.shortId !== targetShortId && p.id !== targetShortId);
-          deduped.push({
-            id: targetShortId,
-            name: cleanProfile.displayName,
-            displayName: cleanProfile.displayName,
-            shortId: targetShortId,
-            lineUserId: targetUserId,
-            balance: 1900,
-            bankName: cleanProfile.bankName,
-            accountNumber: cleanProfile.accountNumber,
-            bankAccount: cleanProfile.accountNumber,
-            accountName: cleanProfile.accountName,
-            registeredAt: cleanProfile.registeredAt,
-            updatedAt: cleanProfile.updatedAt,
-          });
-          await state(env).put('PLAYERS_LIST', JSON.stringify(deduped));
-          result = { success: true, restoredBalance: 1900, pendingCleared: true };
+          // Retired (R42-13). It wrote one real player's records key by key,
+          // outside the ledger, to a fixed balance and blanked the pending
+          // board. Tests use their own made-up players in the harnesses.
+          result = { success: false, error: 'adminResetTestData ถูกยกเลิกแล้ว' };
         }
 
         // Conditional-request support for the dashboard poll.

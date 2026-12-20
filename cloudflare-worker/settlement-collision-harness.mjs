@@ -75,6 +75,11 @@ const WINNER = { shortId: 'PL000002', lineUserId: 'Uaaaaa0000000002', name: 'WIN
  */
 async function settleMatched({ amount, offsetConfirmedAt, finalSeconds, label }) {
   const mf = new Miniflare({
+  // Nothing leaves the machine. LINE answers the way it answers the fake
+  // token these tests carry (401); any other host is refused.
+  outboundService: (req) => /^https:\/\/api(-data)?\.line\.me\//.test(req.url)
+    ? new Response('{"message":"Authentication failed (offline test stub)."}', { status: 401, headers: { 'content-type': 'application/json' } })
+    : new Response('offline test', { status: 503 }),
     modules: true, scriptPath: bundlePath, modulesRoot: outDir,
     compatibilityDate: '2024-09-01', compatibilityFlags: ['nodejs_compat'],
     kvNamespaces: { KV_CACHE: `sc-c-${label}`, KV_ORDERS: `sc-o-${label}` },

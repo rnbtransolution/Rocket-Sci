@@ -67,6 +67,13 @@ async function scenario(method, target, expected, groups = [main, test]) {
       ok: true, orders: Object.fromEntries(orders.map(o => [o.orderNumber, { ...o, finalTime: 285 }])), balances: [], transactions: {}, writes: [],
     }),
     manageGroup: async id => ({ approved: groups.includes(id), writes: [] }),
+    // Since R33-01/07 a LINE user's player is found (or registered) by this DO
+    // method. This stub only returns a player already in the store; nothing
+    // here registers anyone.
+    registerLinePlayer: async line => {
+      const raw = store.get('USER_' + line);
+      return JSON.stringify(raw ? { ok: true, status: 'existing', profile: JSON.parse(raw) } : { ok: false, reason: 'not_in_fixture' });
+    },
     removeInFlight: async () => {
       store.set('IN_FLIGHT_ROUNDS', '[]');
       return JSON.stringify(round);

@@ -37,22 +37,8 @@ import {
 import { CorrectionPanel, PayoutPanel } from './MoneyPanels.jsx';
 import ChatPanel from './ChatPanel.jsx';
 import SlipReviewModal from './SlipReviewModal.jsx';
-import { storedBankRef } from './slipRefs.js';
-
-// Money leaving a player: the daily payout (PO… ids, slipRef ADMIN_PAYOUT,
-// type 'withdraw') and the old WD… withdrawal requests.
-// A row's own type decides. The old guesses (an id, reference or note that
-// happens to contain "WD"/"withdraw") only apply to legacy rows with no type,
-// because a deposit whose slip reference contained "WD" was shown as money out.
-const isWithdrawalTx = (tx) => {
-  if (!tx) return false;
-  if (tx.slipRef === 'ADMIN_PAYOUT' || tx.type === 'withdraw') return true;
-  if (tx.type) return false;
-  const id = String(tx.id || '');
-  if (id.startsWith('WD')) return true;
-  if (tx.slipRef && tx.slipRef.toString().toUpperCase().includes('WD')) return true;
-  return Boolean(tx.reviewReason && tx.reviewReason.toString().toLowerCase().includes('withdraw'));
-};
+import { storedBankRef, isWithdrawalTx } from './slipRefs.js';
+import { applyPlayerEdit, editedBalance } from './playerEdit.js';
 
 const INITIAL_PLAYERS = [];
 
@@ -100,19 +86,18 @@ export default function App() {
 
   // Resilient API Base URL resolution:
   // 1. Inside GAS iframe: empty string (routes via google.script.run)
-  // 2. Running on local Node (localhost:3001) or local Vite dev (localhost:5173):
-  //    - If window.location.port is 3001, use '' (same-origin)
-  //    - If localhost / 127.0.0.1 on port 5173, target 'http://localhost:3001'
+  // 2. Local Vite dev (localhost / 127.0.0.1): the Worker started with
+  //    `npm run dev` in cloudflare-worker (wrangler dev, http://localhost:8787).
+  //    The old Express server on :3001 no longer exists (audit M04).
   // 3. Explicit VITE_API_BASE_URL environment variable if configured
   // 4. Default fallback: same-origin ''
   const getApiBaseUrl = () => {
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('rocket_api_base_url');
       if (stored) return stored.replace(/\/+$/, '');
-      const { hostname, port } = window.location;
-      if (port === '3001') return '';
+      const { hostname } = window.location;
       if (hostname === 'localhost' || hostname === '127.0.0.1') {
-        return 'http://localhost:3001';
+        return import.meta.env.VITE_API_BASE_URL || 'http://localhost:8787';
       }
     }
     // Authoritative Cloudflare Worker Edge API (sub-second response across GAS, GitHub Pages, and web portals)
@@ -145,6 +130,8 @@ export default function App() {
   };
 
   const runBackendFunction = async (functionName, args = []) => {
+    // An error the Worker itself gave is its answer, not a failed connection.
+    const answered = (message) => Object.assign(new Error(message), { workerAnswered: true });
     const targetBase = API_BASE_URL || CF_WORKER_BASE_URL;
     const targetUrl = `${targetBase}/api/run`;
     const session = getAdminSession();
@@ -173,14 +160,24 @@ export default function App() {
         clearAdminSession();
         setAdminAuthenticated(false);
       }
-      if (getAdminSession() !== session) throw new Error('เปลี่ยนผู้ใช้แล้ว คำขอเดิมไม่มีผล');
-      if (!res.ok) throw new Error(json.error || 'เกิดข้อผิดพลาด');
+      if (getAdminSession() !== session) throw answered('เปลี่ยนผู้ใช้แล้ว คำขอเดิมไม่มีผล');
+      if (!res.ok) throw answered(json.error || 'เกิดข้อผิดพลาด');
       return json.data;
     } catch (fetchErr) {
+      // The Worker answered (a refusal, 401, 409): that is final. Retrying it
+      // through Apps Script showed a refused delete as done (Round 55 review).
+      if (fetchErr?.workerAnswered) throw fetchErr;
       // Legacy GAS cannot honor a result destination or safely replay a payout.
+      // A reset goes through the Worker only: Apps Script alone would clear
+      // the sheet while the ledger keeps every player (R36-08).
       if (functionName.startsWith('adminBroadcast') || [
         'adminResolveBets', 'adminResolveInFlightRound', 'adminCorrectFlightTime', 'adminVoidInFlightRound',
         'adminOpenNextRocket', 'sendAdminMessageToLine', 'adminTestPushGroupMessage', 'adminGetDailySummary',
+        'resetGoogleSheetsDatabase',
+        // Account commands: only the ledger checks the account the screen
+        // showed. Apps Script would edit or delete the sheet row by id alone,
+        // and the sheet would no longer match the ledger.
+        'adminSetPlayerBalance', 'adminSetPlayerBank', 'adminUpdatePlayerName', 'adminDeletePlayer',
       ].includes(functionName)) throw fetchErr;
       // Fallback to GAS if network fetch fails and running inside Google Apps Script iframe
       if (isGAS && typeof window !== 'undefined' && window.google?.script?.run) {
@@ -252,7 +249,9 @@ export default function App() {
   const [showRecoveryCodes, setShowRecoveryCodes] = useState(false);
 
   // Fetch expiry/counts so the header can warn before the 30-day hard block.
-  const refreshPasswordStatus = useCallback(async () => {
+  // Only called from handlers, so a plain function: wrapped in useCallback it
+  // was rebuilt every render anyway (runBackendFunction changes each render).
+  const refreshPasswordStatus = async () => {
     if (!getAdminSession()) return;
     try {
       const res = await runBackendFunction('adminGetPasswordStatus', []);
@@ -260,7 +259,7 @@ export default function App() {
     } catch {
       // Non-fatal — the header simply omits the expiry hint.
     }
-  }, [runBackendFunction]);
+  };
 
   // Logging out is reversible, so it no longer asks first.
   const handleAdminLogout = () => {
@@ -348,6 +347,9 @@ export default function App() {
   const [transactions, setTransactions] = useState(initialCache?.transactions || []);
   const [bets, setBets] = useState(initialCache?.bets || []);
   const [storageWarning, setStorageWarning] = useState(null);
+  // Directory rows and player records the server left out of the list
+  // (another owner, a balance it cannot read, duplicates that disagree).
+  const [playersHeld, setPlayersHeld] = useState([]);
   useEffect(() => {
     setWipePrivateState(() => {
       setPlayers(INITIAL_PLAYERS);
@@ -427,6 +429,10 @@ export default function App() {
         setBankError(true);
       });
     return () => { cancelled = true; };
+    // Loads once per sign-in. runBackendFunction is a new function on every
+    // render (it reads the current role and API base), so listing it would
+    // refetch the bank settings after every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminAuthenticated]);
 
   const handleSavePaymentBank = async () => {
@@ -656,6 +662,7 @@ export default function App() {
       // the screen with private data.
       if (!playerUserId && !getAdminSession()) return;
       if (Array.isArray(data.players)) setPlayers(deduplicatePlayersList(data.players));
+      if (Array.isArray(data.playersHeld)) setPlayersHeld(data.playersHeld);
       if (Array.isArray(data.transactions)) setTransactions(data.transactions);
       if (Array.isArray(data.bets)) setBets(data.bets);
       if (Array.isArray(data.flights)) setFlights(data.flights);
@@ -948,7 +955,7 @@ export default function App() {
           tone: 'danger',
           body: data?.error || 'ระบบไม่ได้ยืนยันว่าล้างสำเร็จ',
           items: [
-            ...open.slice(0, 10).map((t) => `${t.playerName || t.id} · ${t.status === 'escalated' || t.status === 'pending' ? 'ฝากรอตรวจ' : t.status === 'sending' ? 'กำลังโอน' : 'รอโอน'} · ${Number(t.amount || 0).toLocaleString()}`),
+            ...open.slice(0, 10).map((t) => `${t.playerName || t.id} · ${typeof t.status !== 'string' ? 'สถานะอ่านไม่ได้ ต้องตรวจแก้' : t.status === 'escalated' || t.status === 'pending' ? 'ฝากรอตรวจ' : t.status === 'sending' ? 'กำลังโอน' : 'รอโอน'} · ${Number(t.amount || 0).toLocaleString()}`),
             ...(open.length > 10 ? [`และอีก ${open.length - 10} รายการ`] : []),
             ...(data?.remaining ? Object.entries(data.remaining).map(([k, n]) => `เหลือ ${k} ${n}`) : []),
             ...(data?.incomplete ? ['เงินยังถูกพักไว้ทั้งระบบ กดล้างระบบอีกครั้งเพื่อทำต่อจนครบ'] : []),
@@ -1195,7 +1202,7 @@ export default function App() {
   };
 
   // Admin Manual Slip Reviews
-  const handleAdminApproveReview = (txId, typedAmount, typedRef) => {
+  const handleAdminApproveReview = (txId, typedAmount, typedRef, accountConfirmed) => {
     const targetTx = transactions.find(t => t.id === txId);
     if (!targetTx || targetTx.status !== 'escalated') {
       addToast('รายการนี้ถูกดำเนินการไปแล้วหรือไม่อยู่ในสถานะรอตรวจสอบ', 'warning');
@@ -1221,7 +1228,7 @@ export default function App() {
     addToast(txId.startsWith('WD') ? `แอดมินอนุมัติคำขอถอนเงินยอด ${targetTx.requestedAmount} THB โอนเงินแล้วเรียบร้อย (ส่งข้อความ LINE บอกผู้เล่นแล้ว)` : `แอดมินอนุมัติเครดิตเติมเงินยอด ${approvedAmount} THB แมนนวลเรียบร้อย (ส่งข้อความ LINE บอกผู้เล่นแล้ว)`, 'success');
 
     // Run backend via Cloudflare Worker Edge API
-    runBackendFunction('adminApproveTransaction', [txId, hasTyped ? typedAmount : null, typedRef || null])
+    runBackendFunction('adminApproveTransaction', [txId, hasTyped ? typedAmount : null, typedRef || null, accountConfirmed === true])
       .then((res) => {
         if (res && res.success === false) throw new Error(res.error || 'อนุมัติไม่สำเร็จ');
         if (typeof window !== 'undefined' && typeof window.forceSyncFreshData === 'function') {
@@ -3200,10 +3207,13 @@ export default function App() {
                 </div>
                 <button
                   onClick={() => { 
-                    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-                    const randomId = chars[Math.floor(Math.random() * 26)] + 
-                                     chars[Math.floor(Math.random() * 26)] + 
-                                     Math.floor(100000 + Math.random() * 900000).toString();
+                    // PL + M + 6 digits. PL keeps the shape the ledger and the
+                    // Sheets mirror key players by (the old two-letter ids,
+                    // e.g. AB123456, broke credit edits and sheet sync). The M
+                    // is not a hex digit, so a hand-made id can never equal
+                    // the PL id a LINE user gets from the end of their LINE id
+                    // (audit R32-01: PL123456 could belong to either).
+                    const randomId = 'PLM' + Math.floor(100000 + Math.random() * 900000).toString();
                     setCreatePlayerModal(true); 
                     setCreatePlayerForm({ lineId: randomId, name: '', balance: 0 }); 
                   }}
@@ -3212,6 +3222,17 @@ export default function App() {
                   <span>＋ เพิ่มผู้เล่น</span>
                 </button>
               </div>
+
+              {playersHeld.length > 0 && (
+                <div role="alert" className="rounded-lg border border-[#E7B4AE] bg-[#FBEAE8] px-4 py-2.5 text-sm text-[#B42318]">
+                  <p className="font-medium">มี {playersHeld.length} รายการที่ไม่ได้แสดงในตาราง เพราะข้อมูลขัดกันหรืออ่านยอดไม่ได้ ต้องตรวจก่อนจ่ายเงิน</p>
+                  <ul className="mt-1 text-xs list-disc pl-5">
+                    {playersHeld.slice(0, 10).map((h, i) => (
+                      <li key={`${h.id}-${i}`}><span className="font-mono">{h.id || '(ไม่มีรหัส)'}</span> · {h.reason}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {/* Player Table */}
               <div className="overflow-x-auto rounded-lg border border-[#D9DDE2]">
@@ -4038,17 +4059,29 @@ export default function App() {
                       }
                       setPlayerEditSaving(true);
                       let nameSaved = false;
+                      let savedName;
                       try {
                         let lastData = null;
                         if (nameChanged) {
-                          lastData = await runBackendFunction('adminUpdatePlayerName', [p.id, playerEditForm.name.trim()]);
+                          lastData = await runBackendFunction('adminUpdatePlayerName', [p.id, playerEditForm.name.trim(), { accountId: p.accountId || '', registeredAt: p.registeredAt || 0 }]);
                           if (lastData && lastData.success === false) throw new Error(lastData.error || 'บันทึกชื่อไม่สำเร็จ');
                           nameSaved = true;
+                          // The name the server stored, when it says.
+                          savedName = (lastData && typeof lastData.name === 'string' && lastData.name) || playerEditForm.name.trim();
                         }
                         if (balChanged) {
                           // p.balance = what the admin saw; the server refuses if it moved since.
-                          lastData = await runBackendFunction('adminSetPlayerBalance', [p.id, newBalance, playerEditForm.name.trim(), p.balance]);
+                          // The account opening it showed, so the edit cannot land on an
+                          // account deleted and opened again meanwhile.
+                          lastData = await runBackendFunction('adminSetPlayerBalance', [p.id, newBalance, playerEditForm.name.trim(), p.balance, { accountId: p.accountId || '', registeredAt: p.registeredAt || 0 }]);
                           if (lastData && lastData.success === false) {
+                            // Unconfirmed (the answer was lost mid-save): the
+                            // edit may have landed, so never say "unchanged";
+                            // reload so the list shows what is stored.
+                            if (lastData.uncertain) {
+                              if (typeof window !== 'undefined' && typeof window.forceSyncFreshData === 'function') window.forceSyncFreshData();
+                              throw new Error(lastData.error || 'ยังยืนยันผลการปรับยอดไม่ได้ ตรวจยอดและประวัติก่อนทำซ้ำ');
+                            }
                             throw new Error(nameSaved
                               ? `บันทึกชื่อแล้ว แต่ยอดเครดิตยังไม่เปลี่ยน: ${lastData.error || 'ปรับยอดไม่สำเร็จ'}`
                               : (lastData.error || 'ปรับยอดไม่สำเร็จ'));
@@ -4056,15 +4089,39 @@ export default function App() {
                         }
                         if (!nameChanged && !balChanged) lastData = await runBackendFunction('getDashboardData', []);
                         
-                        setPlayers(prev => deduplicatePlayersList(prev.map(pl => pl.id === p.id ? { ...pl, name: playerEditForm.name.trim(), balance: newBalance } : pl)));
+                        // The ledger's figures, never the typed amount: what this
+                        // edit set, and the balance now if another move landed
+                        // after a late confirmation (R34-08).
+                        const figures = balChanged ? editedBalance(lastData) : { setTo: null, current: null, listBalance: null };
+                        // Only what was changed, as the server stored it: a
+                        // balance-only edit leaves the name alone (R33-06).
+                        setPlayers(prev => deduplicatePlayersList(applyPlayerEdit(prev, p.id, {
+                          name: nameSaved ? savedName : undefined,
+                          balance: balChanged && figures.listBalance !== null ? figures.listBalance : undefined,
+                        })));
+                        if (balChanged && figures.listBalance === null && typeof window !== 'undefined' && typeof window.forceSyncFreshData === 'function') window.forceSyncFreshData();
                         if (lastData && lastData.players) setPlayers(deduplicatePlayersList(lastData.players));
                         if (lastData && lastData.transactions) setTransactions(lastData.transactions);
                         setPlayerEditSaving(false);
                         setPlayerEditModal(null);
-                        addToast(balChanged ? `ปรับเครดิต ${playerEditForm.name} เป็น ${newBalance.toLocaleString()} pt (ส่ง DM เรียบร้อย)` : `อัปเดตข้อมูล ${p.name} สำเร็จ`, 'success');
+                        // The DM is sent in the background after the answer, so
+                        // the toast says it was queued, not that it arrived.
+                        const balData = balChanged ? lastData : null;
+                        const dmNote = balData && balData.dmQueued ? ' · กำลังส่งแจ้งเตือนทาง LINE' : (balChanged ? ' · ผู้เล่นนี้ไม่มี LINE จึงไม่ได้ส่งแจ้งเตือน' : '');
+                        const lateNote = balData && balData.confirmedLate
+                          ? ' (ยืนยันผลหลังการเชื่อมต่อขัดข้อง ไม่ได้ส่งแจ้งเตือน LINE)' +
+                            (figures.current !== null && figures.setTo !== null && figures.current !== figures.setTo ? ` · ยอดตอนนี้ ${figures.current.toLocaleString()} pt (มีรายการอื่นหลังการปรับนี้)` : '') +
+                            (balData.sheetsPending ? ` · ส่งประวัติไป Google Sheets ไม่ได้ ${balData.sheetsPending} รายการ` : '')
+                          : dmNote;
+                        const whoName = nameSaved ? savedName : p.name;
+                        addToast(balChanged
+                          ? (figures.setTo !== null ? `ปรับเครดิต ${whoName} เป็น ${figures.setTo.toLocaleString()} pt${lateNote}` : `ปรับเครดิต ${whoName} แล้ว${lateNote} — กำลังโหลดยอดล่าสุด`)
+                          : `อัปเดตข้อมูล ${p.name} สำเร็จ`, 'success');
                       } catch (err) {
                         setPlayerEditSaving(false);
                         addToast('' + (err.message || err), 'error');
+                        // The name went through even though the credit did not: show it now, then reload.
+                        if (nameSaved) setPlayers(prev => deduplicatePlayersList(applyPlayerEdit(prev, p.id, { name: savedName })));
                         if (nameSaved && typeof window !== 'undefined' && typeof window.forceSyncFreshData === 'function') window.forceSyncFreshData();
                       }
                     }}
@@ -4157,7 +4214,10 @@ export default function App() {
                       setBankEditSaving(true);
                       const p = bankEditModal.player;
                       try {
-                        const data = await runBackendFunction('adminSetPlayerBank', [p.id, bankEditForm.bankName, bankEditForm.bankAccount, bankEditForm.accountName]);
+                        const data = await runBackendFunction('adminSetPlayerBank', [p.id, bankEditForm.bankName, bankEditForm.bankAccount, bankEditForm.accountName, { accountId: p.accountId || '', registeredAt: p.registeredAt || 0 }]);
+                        // A refusal can come back as a normal answer (account
+                        // opened again, page needs a reload): nothing was saved.
+                        if (data && data.success === false) throw new Error(data.error || 'บันทึกบัญชีธนาคารไม่สำเร็จ');
                         setPlayers(prev => deduplicatePlayersList(prev.map(pl =>
                           pl.id === p.id
                             ? { ...pl, bankName: bankEditForm.bankName, bankAccount: bankEditForm.bankAccount, accountName: bankEditForm.accountName }
@@ -4204,10 +4264,10 @@ export default function App() {
                     <strong>วิธีหา LINE ID:</strong> ให้ผู้เล่นส่งข้อความมาใน LINE OA ก่อน แล้วดู ID ในหน้า LINE Chat ของแดชบอร์ดนี้
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#3B424C] block">LINE User ID <span className="text-[#B42318]">*</span></label>
+                    <label className="text-xs font-bold text-[#3B424C] block">LINE User ID หรือรหัส PL <span className="text-[#B42318]">*</span></label>
                     <input
                       type="text"
-                      placeholder="U1234567890abcdef..."
+                      placeholder="U1234567890abcdef... หรือ PL123456"
                       value={createPlayerForm.lineId}
                       onChange={e => setCreatePlayerForm(f => ({ ...f, lineId: e.target.value }))}
                       className="w-full px-3 py-2 border border-[#D9DDE2] rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
@@ -4244,11 +4304,19 @@ export default function App() {
                       const avatars = ['🐉','🐯','🦅','🦁','🐻','🐼','🦊','🦉'];
                       try {
                         const data = await runBackendFunction('adminCreatePlayer', [lineId.trim(), name.trim(), balance]);
-                        setPlayers(prev => deduplicatePlayersList([...prev, { id: lineId.trim(), name: name.trim(), balance, bankName: '', bankAccount: '', accountName: '', avatar: avatars[prev.length % avatars.length] }]));
-                        if (data && data.players) setPlayers(deduplicatePlayersList(data.players));
+                        // Only a confirmed success is shown as one: a refused or
+                        // failed create must not add a row that does not exist.
+                        if (!data || data.success !== true) {
+                          // Unconfirmed: the player may exist now. Reload the list.
+                          if (data && (data.partial || data.uncertain) && typeof window !== 'undefined' && typeof window.forceSyncFreshData === 'function') window.forceSyncFreshData();
+                          throw new Error((data && data.error) || 'สร้างบัญชีไม่สำเร็จ');
+                        }
+                        const made = data.player || {};
+                        if (data.players) setPlayers(deduplicatePlayersList(data.players));
+                        else setPlayers(prev => deduplicatePlayersList([...prev, { id: made.shortId || lineId.trim(), shortId: made.shortId, lineUserId: made.lineUserId || '', name: name.trim(), balance: Number(made.balance) || 0, bankName: '', bankAccount: '', accountName: '', avatar: avatars[prev.length % avatars.length] }]));
                         setCreatePlayerSaving(false);
                         setCreatePlayerModal(false);
-                        addToast(`สร้างบัญชี ${name} สำเร็จ`, 'success');
+                        addToast(`สร้างบัญชี ${name} (${made.shortId || lineId.trim()}) สำเร็จ${data.confirmedLate ? ' (ยืนยันผลหลังการเชื่อมต่อขัดข้อง)' : ''}${data.sheetsPending ? ` · ส่งประวัติไป Google Sheets ไม่ได้ ${data.sheetsPending} รายการ` : ''}`, 'success');
                       } catch (err) {
                         setCreatePlayerSaving(false);
                         addToast('' + (err.message || err), 'error');
@@ -4296,7 +4364,8 @@ export default function App() {
                       setDeleteSaving(true);
                       const p = confirmDelete.player;
                       try {
-                        const data = await runBackendFunction('adminDeletePlayer', [p.id]);
+                        const data = await runBackendFunction('adminDeletePlayer', [p.id, { accountId: p.accountId || '', registeredAt: p.registeredAt || 0 }]);
+                        if (data && data.success === false) throw new Error(data.error || 'ลบผู้เล่นไม่สำเร็จ');
                         setPlayers(prev => deduplicatePlayersList(prev.filter(pl => pl.id !== p.id)));
                         if (data && data.players) setPlayers(deduplicatePlayersList(data.players));
                         setDeleteSaving(false);
@@ -4323,7 +4392,7 @@ export default function App() {
               tx={txDetailModal}
               run={runBackendFunction}
               onClose={() => setTxDetailModal(null)}
-              onApprove={(id, amount, ref) => { handleAdminApproveReview(id, amount, ref); setTxDetailModal(null); }}
+              onApprove={(id, amount, ref, confirmed) => { handleAdminApproveReview(id, amount, ref, confirmed); setTxDetailModal(null); }}
               onReject={(id, reason) => { handleAdminRejectReview(id, reason); setTxDetailModal(null); }}
               onRescanned={(res) => {
                 setTxDetailModal(null);

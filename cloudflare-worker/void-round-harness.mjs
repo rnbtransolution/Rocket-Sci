@@ -70,6 +70,11 @@ const B = { shortId: 'PL000002', lineUserId: 'Uaaaaa0000000002', name: 'PLAYER B
  */
 async function runVoid({ amount = 500, extraOrders = [], before = null }) {
   const mf = new Miniflare({
+  // Nothing leaves the machine. LINE answers the way it answers the fake
+  // token these tests carry (401); any other host is refused.
+  outboundService: (req) => /^https:\/\/api(-data)?\.line\.me\//.test(req.url)
+    ? new Response('{"message":"Authentication failed (offline test stub)."}', { status: 401, headers: { 'content-type': 'application/json' } })
+    : new Response('offline test', { status: 503 }),
     modules: true, scriptPath: bundlePath, modulesRoot: outDir,
     compatibilityDate: '2024-09-01', compatibilityFlags: ['nodejs_compat'],
     kvNamespaces: { KV_CACHE: `void-cache-${amount}-${extraOrders.length}`, KV_ORDERS: `void-ord-${amount}-${extraOrders.length}` },
@@ -194,6 +199,11 @@ console.log('\nPENDING ORDER — creator only');
 console.log('\nIDEMPOTENCE — voiding an already-voided round');
 {
   const mf = new Miniflare({
+  // Nothing leaves the machine. LINE answers the way it answers the fake
+  // token these tests carry (401); any other host is refused.
+  outboundService: (req) => /^https:\/\/api(-data)?\.line\.me\//.test(req.url)
+    ? new Response('{"message":"Authentication failed (offline test stub)."}', { status: 401, headers: { 'content-type': 'application/json' } })
+    : new Response('offline test', { status: 503 }),
     modules: true, scriptPath: bundlePath, modulesRoot: outDir,
     compatibilityDate: '2024-09-01', compatibilityFlags: ['nodejs_compat'],
     kvNamespaces: { KV_CACHE: 'void-idem-cache', KV_ORDERS: 'void-idem-ord' },

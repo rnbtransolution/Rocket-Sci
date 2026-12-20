@@ -81,8 +81,11 @@ console.log('\nREPORTS');
 const fin = readFileSync('../useFinanceReport.js', 'utf8');
 check('one effective time: paidAt, else createdAt', /export const txTime = tx => Number\(tx\.paidAt\) \|\| Number\(tx\.createdAt\) \|\| 0;/.test(fin));
 check('PDF sorts by the same time', /sort\(\(a, b\) => txTime\(a\) - txTime\(b\)\)/.test(readFileSync('../financePdf.js', 'utf8')));
-const wdSrc = app.match(/const isWithdrawalTx = \(tx\) => \{[\s\S]*?\n\};/)[0];
-const isWithdrawalTx = eval('(' + wdSrc.replace('const isWithdrawalTx = ', '').replace(/;$/, '') + ')');
+// Shared by App.jsx and SlipReviewModal.jsx since audit M03 (19 Dec 2026).
+const { isWithdrawalTx } = await import('../slipRefs.js');
+check('App and the slip window use the one shared rule',
+  /import \{[^}]*isWithdrawalTx[^}]*\} from '\.\/slipRefs\.js'/.test(app) &&
+  /isWithdrawalTx\(tx\)/.test(readFileSync('../SlipReviewModal.jsx', 'utf8')) && !/const isWithdrawalTx/.test(app));
 check('a typed deposit whose reference contains "WD" stays a deposit', isWithdrawalTx({ type: 'deposit', slipRef: 'ABCWD123' }) === false);
 check('a payout is money out', isWithdrawalTx({ type: 'withdraw', slipRef: 'ADMIN_PAYOUT' }) === true);
 check('legacy untyped WD row still money out', isWithdrawalTx({ id: 'WD123' }) === true);

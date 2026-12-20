@@ -99,11 +99,16 @@ interface DOStub {
   dmAppend(userId: string, entryJson: string, displayName: string | null, threadLimit?: number, inboxLimit?: number): Promise<void>;
   dmMarkRead(userId: string): Promise<void>;
   writeMany(entries: Array<[string, string]>, expiresAt?: number): Promise<void>;
-  saveProfile(profileJson: string, entryJson: string, limit?: number): Promise<string | null>;
+  saveProfile(profileJson: string, entryJson: string, limit?: number, createOnly?: boolean): Promise<string | null>;
+  registerLinePlayer(lineUserId: string, displayName?: string): Promise<string>;
   periodClose(action: string, argJson?: string): Promise<string>;
   storageStats(limitMb?: number): Promise<string>;
   txn(specJson: string): Promise<string>;
-  putIfAbsent(key: string, value: string): Promise<string>;
+  putIfAbsent(key: string, value: string, expiresAt?: number): Promise<string>;
+  deletePlayer(input: string, dryRun?: boolean, expectAccount?: string): Promise<string>;
+  editPlayer(input: string, patchJson: string): Promise<string>;
+  playerDirectory(): Promise<string>;
+  ordersHoldingStake(): Promise<string>;
   parkMatched(metaJson: string, force: boolean): Promise<string>;
   removeInFlight(roundId: string): Promise<string | null>;
   rateLimit(key: string): Promise<{ count: number; resetAt: number }>;
@@ -301,7 +306,7 @@ export class StateStore {
    * Factory Reset steps in the Durable Object (see RocketStateDO.periodClose).
    * DO only: there is no KV fallback that could report a deletion it did not do.
    */
-  async periodClose(action: 'begin' | 'wipe' | 'count' | 'fail' | 'end', arg: unknown = []): Promise<any> {
+  async periodClose(action: 'begin' | 'wipe' | 'count' | 'fence' | 'fail' | 'end', arg: unknown = []): Promise<any> {
     const stub = this.stub();
     if (!stub) throw new Error('Durable Object unavailable');
     return JSON.parse(await stub.periodClose(action, JSON.stringify(arg)));
@@ -510,16 +515,65 @@ export class StateStore {
    * AND PLAYERS_LIST to KV_CACHE so that if the Durable Object ever trips quota or
    * falls back to KV_CACHE mid-round, KV_CACHE never serves a stale pre-bet balance!
    */
-  async saveProfile(profile: unknown, entry: unknown): Promise<boolean> {
+  /**
+   * Find or register a LINE user's player in the Durable Object, atomically
+   * (R33-01, R33-07). No KV fallback: if the store cannot answer, this throws,
+   * and nothing is treated as free or as registered (R33 invariants 7, 8).
+   */
+  /** Change a player's name or payout account in the Durable Object (see RocketStateDO.editPlayer). No KV fallback. */
+  async editPlayer(input: string, patch: Record<string, unknown>): Promise<any> {
+    const stub = this.stub();
+    if (!stub) throw new Error('state store offline');
+    return JSON.parse(await stub.editPlayer(input, JSON.stringify(patch)));
+  }
+
+  /**
+   * The directory with rows that conflict with the stored records held back
+   * (see RocketStateDO.playerDirectory). null without the Durable Object.
+   */
+  async playerDirectory(): Promise<{ ok: boolean; rows?: any[]; held?: Array<{ id: string; reason: string }>; reason?: string } | null> {
+    const stub = this.stub();
+    if (!stub) return null;
+    return JSON.parse(await stub.playerDirectory());
+  }
+
+  /** Order records still holding a stake (see RocketStateDO.ordersHoldingStake), or null with no Durable Object. */
+  async ordersHoldingStake(): Promise<{ ok: boolean; open: Array<{ orderNumber: string; status: string }>; unreadable: string[] } | null> {
+    const stub = this.stub();
+    if (!stub) return null;
+    return JSON.parse(await stub.ordersHoldingStake());
+  }
+
+  /** Delete a player atomically in the Durable Object (see RocketStateDO.deletePlayer). No KV fallback. */
+  async deletePlayer(input: string, dryRun = false, expectAccount?: { accountId?: string; registeredAt?: number }): Promise<any> {
+    const stub = this.stub();
+    if (!stub) throw new Error('state store offline');
+    return JSON.parse(await stub.deletePlayer(input, dryRun, expectAccount ? JSON.stringify(expectAccount) : undefined));
+  }
+
+  async registerLinePlayer(lineUserId: string, displayName = ''): Promise<{ ok: boolean; status?: string; reason?: string; profile?: any }> {
+    const stub = this.stub();
+    if (!stub) throw new Error('state store offline');
+    return JSON.parse(await stub.registerLinePlayer(lineUserId, displayName));
+  }
+
+  async saveProfile(profile: unknown, entry: unknown, createOnly = false): Promise<boolean> {
     const stub = this.stub();
     if (!stub) return false;
     try {
       const p0 = profile as any;
-      const saved = await stub.saveProfile(JSON.stringify(profile), JSON.stringify(entry));
+      const saved = createOnly
+        ? await stub.saveProfile(JSON.stringify(profile), JSON.stringify(entry), 5000, true)
+        : await stub.saveProfile(JSON.stringify(profile), JSON.stringify(entry));
       if (!saved) return false;
       // The DO keeps the stored balance; reflect it back to the caller's object.
       const stored = JSON.parse(saved);
-      if (p0 && typeof p0 === 'object') p0.balance = stored.balance;
+      // The stored balance and the revision this save was given, so the
+      // caller's Sheets copy carries it (Round 35 notes).
+      if (p0 && typeof p0 === 'object') {
+        p0.balance = stored.balance;
+        if (stored._rev) p0._rev = stored._rev;
+      }
       const profileJson = saved;
       // Cold KV mirror of ALL profile keys + PLAYERS_LIST so fallback reads are 100% consistent.
       const p = profile as any;
@@ -605,9 +659,42 @@ export class StateStore {
       }
       this.tripCircuit(err);
       console.error('[StateStore] txn failed:', err);
-      return fail('unavailable', String((err as Error)?.message || err));
+      // The request reached (or may have reached) the Durable Object: it can
+      // have committed with only the answer lost. Callers must not report
+      // this as "nothing changed" (audit R32-02, 19 Dec 2026).
+      return { ...fail('unavailable', String((err as Error)?.message || err)), uncertain: true };
     }
   }
+
+  /**
+   * Settle whether a ledger commit that carried the claim `claimKey` happened,
+   * after its answer was lost. If the claim is stored, it committed. If not,
+   * a void marker is stored under the same key, so that commit can no longer
+   * land later (it would be refused as already claimed): it did not happen.
+   * 'unknown' when the Durable Object cannot be reached to tell.
+   */
+  async settleReceipt(claimKey: string): Promise<{ state: 'committed' | 'not_committed' | 'unknown'; payload?: any }> {
+    const stub = this.stub();
+    if (!stub) return { state: 'unknown' };
+    const key = `CLAIM_${claimKey}`;
+    const marker = JSON.stringify({ void: true, at: Date.now() });
+    try {
+      // Kept as long as a committed receipt (30 days). A commit carrying this
+      // receipt is in flight for seconds, never days, so the marker outlives
+      // anything it has to stop; it no longer accumulates forever.
+      const stored = await stub.putIfAbsent(key, marker, Date.now() + 30 * 86_400_000);
+      if (stored === marker) return { state: 'not_committed' };
+      let payload: any = null;
+      try { payload = JSON.parse(stored); } catch (_) { payload = null; }
+      // A void marker from an earlier settle means it never committed.
+      if (payload && payload.void === true) return { state: 'not_committed' };
+      return { state: 'committed', payload };
+    } catch (err) {
+      console.error('[StateStore] settleReceipt failed:', err);
+      return { state: 'unknown' };
+    }
+  }
+
 
   /** Copy committed rows to KV: orders awaited (audit tools read KV_ORDERS), the rest best-effort. */
   private async mirror(writes: Array<[string, string]>): Promise<void> {
@@ -891,7 +978,7 @@ export interface AdminActor { user: string; role: string; gen: string }
 const ACTOR_CHECKED = new Set([
   'put', 'delete', 'writeMany', 'putIfAbsent', 'compareAndPut',
   'txn', 'saveProfile', 'upsertTransaction', 'patchTransactionStatus',
-  'periodClose', 'parkMatched', 'removeInFlight', 'manageGroup',
+  'periodClose', 'parkMatched', 'removeInFlight', 'manageGroup', 'deletePlayer', 'editPlayer',
 ]);
 
 /**

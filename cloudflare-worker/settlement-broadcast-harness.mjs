@@ -53,9 +53,9 @@ await build({
   logLevel: 'error',
 });
 
-const P1 = { shortId: 'PL000001', lineUserId: 'Uaaaaa0000000001', name: 'ALPHA' };
-const P2 = { shortId: 'PL000002', lineUserId: 'Uaaaaa0000000002', name: 'BRAVO' };
-const GHOST = { shortId: 'PL000009', lineUserId: 'Uaaaaa0000000009', name: 'GHOST' };
+const P1 = { shortId: 'PL000001', lineUserId: 'U' + 'a'.repeat(26) + '000001', name: 'ALPHA' };
+const P2 = { shortId: 'PL000002', lineUserId: 'U' + 'a'.repeat(26) + '000002', name: 'BRAVO' };
+const GHOST = { shortId: 'PL000009', lineUserId: 'U' + 'a'.repeat(26) + '000009', name: 'GHOST' };
 const STAKE = 200;
 const prof = (p, bal) => ({ shortId: p.shortId, lineUserId: p.lineUserId, displayName: p.name, balance: bal, registeredAt: CREATED_AT, updatedAt: CREATED_AT });
 
@@ -140,8 +140,9 @@ async function scenario(label, { inFlight }) {
   // The DO never reads KV back after its first boot, so the missing player is
   // created the way an admin would: through the console.
   await kvC.put(`RAW_LINE_${GHOST.shortId}`, GHOST.lineUserId);
-  const ghostNow = Number(((await rpc('getDashboardData', [])).players || []).find((p) => p.lineUserId === GHOST.lineUserId)?.balance) || 0;
-  const fix = await rpc('adminSetPlayerBalance', [GHOST.lineUserId, 1000 - STAKE, GHOST.name, ghostNow]);
+  // Since audit C01 (19 Dec 2026) a balance edit never creates a player, so
+  // the missing one is added with "add player" and its starting credit.
+  const fix = await rpc('adminCreatePlayer', [GHOST.lineUserId, GHOST.name, 1000 - STAKE]);
   check('missing player created via the console', fix?.success === true, JSON.stringify(fix));
   // ── a retry on a different flight time (or range) is refused ──
   const p1Before = Number(((await rpc('getDashboardData', [])).players || []).find((x) => x.shortId === P1.shortId)?.balance);

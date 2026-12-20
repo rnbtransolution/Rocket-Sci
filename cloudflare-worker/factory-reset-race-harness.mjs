@@ -51,6 +51,11 @@ let survivedRounds = 0;
 let restoredCredit = 0;
 for (let round = 0; round < ROUNDS; round++) {
   const mf = new Miniflare({
+  // Nothing leaves the machine. LINE answers the way it answers the fake
+  // token these tests carry (401); any other host is refused.
+  outboundService: (req) => /^https:\/\/api(-data)?\.line\.me\//.test(req.url)
+    ? new Response('{"message":"Authentication failed (offline test stub)."}', { status: 401, headers: { 'content-type': 'application/json' } })
+    : new Response('offline test', { status: 503 }),
     modules: true, scriptPath: bundlePath, modulesRoot: outDir,
     compatibilityDate: '2024-09-01', compatibilityFlags: ['nodejs_compat'],
     kvNamespaces: { KV_CACHE: `rr-c-${round}`, KV_ORDERS: `rr-o-${round}` },

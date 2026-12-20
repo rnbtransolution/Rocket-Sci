@@ -66,6 +66,7 @@ const boot = (label) => new Miniflare({
   },
 });
 const rpcOf = (mf) => async (functionName, args = []) => {
+  args = await shownAccount(functionName, args || [], rpcOf(mf));
   const res = await mf.dispatchFetch('http://localhost/api/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },
@@ -74,7 +75,7 @@ const rpcOf = (mf) => async (functionName, args = []) => {
   return (await res.json().catch(() => null))?.data;
 };
 
-const ITT = { shortId: 'PLC266BD', lineUserId: 'Uaaaaaaaaaaaaaaaaaaaaaaaaac266bd', name: 'ITT' };
+const ITT = { shortId: 'PLC266BD', lineUserId: 'Uaaaaaaaaaaaaaaaaaaaaaaaaaac266bd', name: 'ITT' };
 const prof = (p, bal) => ({ shortId: p.shortId, lineUserId: p.lineUserId, displayName: p.name, balance: bal, registeredAt: NOW, updatedAt: NOW });
 
 console.log('KV RESURRECTION HARNESS\n');
@@ -173,3 +174,19 @@ console.log('\n[2] First boot copies every lasting KV key once');
 rmSync(outDir, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
+
+// Every caller sends the account it was looking at (Round 50, R46-04 rest),
+// as the console does from its player list. A call here that leaves it out
+// acts like a console that has just loaded the list; a call that sends one,
+// old or current, is passed on unchanged.
+async function shownAccount(functionName, args, send) {
+  const at = { adminSetPlayerBalance: 4, adminSetPlayerBank: 4, adminUpdatePlayerName: 2, adminDeletePlayer: 1 }[functionName];
+  if (at === undefined || args.length > at) return args;
+  const r = await send('getDashboardData', []);
+  const d = [r, r?.body, r?.data, r?.body?.data, r?.data?.data].find((x) => x && Array.isArray(x.players)) || {};
+  const p = [...(d.players || []), ...(d.playersHeld || [])].find((x) => x && [x.id, x.shortId, x.lineUserId].includes(args[0]));
+  const out = [...args];
+  while (out.length < at) out.push(undefined);
+  out[at] = { accountId: p?.accountId || '', registeredAt: p?.registeredAt || 0 };
+  return out;
+}

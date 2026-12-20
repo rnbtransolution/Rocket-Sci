@@ -68,6 +68,11 @@ console.log('\nBANK FLAG');
 const players = [1, 2].map((n) => ({ shortId: `PL00000${n}`, lineUserId: `Uaaaaa000000000${n}`, name: `PLAYER ${n}` }));
 const [P1, P2] = players;
 const mf = new Miniflare({
+  // Nothing leaves the machine. LINE answers the way it answers the fake
+  // token these tests carry (401); any other host is refused.
+  outboundService: (req) => /^https:\/\/api(-data)?\.line\.me\//.test(req.url)
+    ? new Response('{"message":"Authentication failed (offline test stub)."}', { status: 401, headers: { 'content-type': 'application/json' } })
+    : new Response('offline test', { status: 503 }),
   modules: true, scriptPath: bundlePath, modulesRoot: outDir,
   compatibilityDate: '2024-09-01', compatibilityFlags: ['nodejs_compat'],
   kvNamespaces: { KV_CACHE: 'bb-cache', KV_ORDERS: 'bb-orders' },
@@ -98,6 +103,7 @@ const call = async (functionName, args = []) => {
     const l = (await call('adminListPayouts', ['devListdevListdevList'])).body;
     args = [args[0], args[1], args[2], args[3] === true, (l?.players || []).find((r) => r.playerId === args[0])?.destRev || 'none'];
   }
+  args = await shownAccount(functionName, args || [], call);
   const res = await mf.dispatchFetch('http://localhost/api/run', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },
     body: JSON.stringify({ functionName, args }),
@@ -181,3 +187,19 @@ check('  and a payout needs no extra confirmation', plain.body?.success === true
 await mf.dispose();
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
+
+// Every caller sends the account it was looking at (Round 50, R46-04 rest),
+// as the console does from its player list. A call here that leaves it out
+// acts like a console that has just loaded the list; a call that sends one,
+// old or current, is passed on unchanged.
+async function shownAccount(functionName, args, send) {
+  const at = { adminSetPlayerBalance: 4, adminSetPlayerBank: 4, adminUpdatePlayerName: 2, adminDeletePlayer: 1 }[functionName];
+  if (at === undefined || args.length > at) return args;
+  const r = await send('getDashboardData', []);
+  const d = [r, r?.body, r?.data, r?.body?.data, r?.data?.data].find((x) => x && Array.isArray(x.players)) || {};
+  const p = [...(d.players || []), ...(d.playersHeld || [])].find((x) => x && [x.id, x.shortId, x.lineUserId].includes(args[0]));
+  const out = [...args];
+  while (out.length < at) out.push(undefined);
+  out[at] = { accountId: p?.accountId || '', registeredAt: p?.registeredAt || 0 };
+  return out;
+}
