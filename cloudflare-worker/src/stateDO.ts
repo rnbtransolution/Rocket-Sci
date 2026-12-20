@@ -1077,8 +1077,10 @@ export class RocketStateDO extends DurableObject<Env> {
    * Factory Reset, done safely (R6-1). One close at a time, identified by
    * the closeId that `begin` hands out; every later step must name it.
    *   begin  → refuse while any entry is open (a payout reserved or being
-   *            sent, a deposit waiting for review) or while another close is
-   *            running. A close that failed earlier is taken over (resumed).
+   *            sent, a deposit waiting for review, a status that is not
+   *            text) or while another close is running. A close that failed
+   *            earlier is taken over (resumed) after the same check: if it
+   *            had not wiped anything yet it is called off instead.
    *            Sets LEDGER_CLOSING: txn() refuses every money movement and
    *            new ledger entries are parked under CLOSE_DEFERRED_<id>, a
    *            prefix the reset never deletes, until the close ends.
@@ -1104,18 +1106,37 @@ export class RocketStateDO extends DurableObject<Env> {
       if (closing && closing.state === 'running' && Date.now() - Number(closing.at || 0) < 10 * 60_000) {
         return JSON.stringify({ ok: false, reason: 'close_in_progress', since: closing.at });
       }
-      if (!closing) {
-        // A resumed close skips this: its list may already be half deleted.
-        // The same rule as the list trims: an entry whose status is not text
-        // may still hold money, so it blocks the reset as an open one does,
-        // instead of being wiped with its evidence (Round 55 review).
-        const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
-        const open = list.filter((t) => t && txStillOpen(t))
-          .map((t) => ({ id: t.id, status: t.status, playerName: t.playerName || '', amount: Number(t.requestedAmount) || 0, type: t.type || '' }));
-        if (open.length > 0) return JSON.stringify({ ok: false, reason: 'open_entries', open });
+      // The same rule as the list trims: an entry whose status is not text
+      // may still hold money, so it blocks the reset as an open one does,
+      // instead of being wiped with its evidence (Round 55 review).
+      // A resumed close is checked too (Round 58 review): a close left by an
+      // earlier version never ran this check. Every version deletes the list
+      // before it wipes the records, and nothing writes the list while a close
+      // holds, so an entry still listed here has not been deleted yet.
+      const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
+      const open = (Array.isArray(list) ? list : []).filter((t) => t && txStillOpen(t))
+        .map((t) => ({ id: t.id, status: t.status, playerName: t.playerName || '', amount: Number(t.requestedAmount) || 0, type: t.type || '' }));
+      if (open.length > 0 && !closing) return JSON.stringify({ ok: false, reason: 'open_entries', open });
+      if (open.length > 0) {
+        // Did that close already wipe the permanent records? The wipe starts a
+        // new period, so a period start at or after the close began says yes.
+        const startedAt = Number(closing.firstAt ?? closing.at) || 0;
+        const periodStart = Number(this.live('LEDGER_PERIOD_START')) || 0;
+        if (closing.wipedAt || (startedAt > 0 && periodStart >= startedAt)) {
+          // The records are gone and the list is the only evidence left:
+          // neither finish the reset nor reopen money on a half-wiped ledger.
+          return JSON.stringify({ ok: false, reason: 'resume_blocked', open });
+        }
+        // Nothing of the ledger was deleted: call the old close off, as end
+        // would, so the entries can be settled, then refuse like a new reset.
+        const restored = this.liftClose();
+        return JSON.stringify({ ok: false, reason: 'open_entries', open, cancelledClose: true, restored });
       }
       const closeId = crypto.randomUUID();
-      this.commit([['LEDGER_CLOSING', JSON.stringify({ closeId, at: Date.now(), state: 'running', resumedFrom: closing?.closeId || null }), 0]]);
+      // firstAt: when the first close of a resumed chain began, so a later
+      // resume can still tell whether the records were wiped.
+      const firstAt = (closing && Number(closing.firstAt ?? closing.at)) || Date.now();
+      this.commit([['LEDGER_CLOSING', JSON.stringify({ closeId, at: Date.now(), firstAt, state: 'running', resumedFrom: closing?.closeId || null, ...(closing?.wipedAt ? { wipedAt: closing.wipedAt } : {}) }), 0]]);
       return JSON.stringify({ ok: true, closeId, resumed: Boolean(closing), rev: Number(this.live('LEDGER_REV')) || 0 });
     }
     if (action === 'count') {
@@ -1140,7 +1161,8 @@ export class RocketStateDO extends DurableObject<Env> {
       const storage: any = this.ctx.storage;
       if (typeof storage.transactionSync === 'function') storage.transactionSync(apply);
       else apply();
-      this.commit([['LEDGER_RECORDS_SINCE', String(now), 0], ['LEDGER_PERIOD_START', String(now), 0]]);
+      this.commit([['LEDGER_RECORDS_SINCE', String(now), 0], ['LEDGER_PERIOD_START', String(now), 0],
+        ['LEDGER_CLOSING', JSON.stringify({ ...closing, wipedAt: now }), 0]]);
       return this.periodClose('count', JSON.stringify(['TXREC_', 'TXDAY_']));
     }
     if (action === 'fence') {
@@ -1160,23 +1182,29 @@ export class RocketStateDO extends DurableObject<Env> {
     }
     if (action === 'end') {
       // Parked entries go into the new period, then the freeze is lifted.
-      const parked = (sql.exec("SELECT k, v FROM state WHERE k GLOB 'CLOSE_DEFERRED_*'").toArray() as any[])
-        .map((r) => { try { return { k: String(r.k), v: JSON.parse(String(r.v)) }; } catch (_) { return null; } })
-        .filter((x): x is { k: string; v: any } => Boolean(x && x.v && x.v.id));
-      const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
-      const restored = parked.map((x) => x.v).filter((t) => !list.some((l) => l && l.id === t.id));
-      const rows: Array<[string, string, number]> = [];
-      if (restored.length) {
-        rows.push(['TRANSACTIONS_LIST', JSON.stringify([...restored, ...list]), 0]);
-        rows.push(...this.txRecordRows(restored));
-      }
-      this.commit(rows);
-      for (const x of parked) { sql.exec('DELETE FROM state WHERE k = ?', x.k); this.cache.delete(x.k); }
-      sql.exec("DELETE FROM state WHERE k = 'LEDGER_CLOSING'");
-      this.cache.delete('LEDGER_CLOSING');
-      return JSON.stringify({ ok: true, restored: restored.length });
+      return JSON.stringify({ ok: true, restored: this.liftClose() });
     }
     return JSON.stringify({ ok: false, reason: 'bad_action' });
+  }
+
+  /** Put the entries parked during a close back in the list and lift the freeze. */
+  private liftClose(): number {
+    const sql = this.ctx.storage.sql;
+    const parked = (sql.exec("SELECT k, v FROM state WHERE k GLOB 'CLOSE_DEFERRED_*'").toArray() as any[])
+      .map((r) => { try { return { k: String(r.k), v: JSON.parse(String(r.v)) }; } catch (_) { return null; } })
+      .filter((x): x is { k: string; v: any } => Boolean(x && x.v && x.v.id));
+    const list = this.liveJson<any[]>('TRANSACTIONS_LIST') || [];
+    const restored = parked.map((x) => x.v).filter((t) => !list.some((l) => l && l.id === t.id));
+    const rows: Array<[string, string, number]> = [];
+    if (restored.length) {
+      rows.push(['TRANSACTIONS_LIST', JSON.stringify([...restored, ...list]), 0]);
+      rows.push(...this.txRecordRows(restored));
+    }
+    this.commit(rows);
+    for (const x of parked) { sql.exec('DELETE FROM state WHERE k = ?', x.k); this.cache.delete(x.k); }
+    sql.exec("DELETE FROM state WHERE k = 'LEDGER_CLOSING'");
+    this.cache.delete('LEDGER_CLOSING');
+    return restored.length;
   }
 
   /**
