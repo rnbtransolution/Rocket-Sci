@@ -2628,6 +2628,14 @@ if (
                   ...(closing.cancelledClose ? { cancelledClose: true } : {}),
                   error: `${closing.cancelledClose ? 'ยกเลิกการล้างระบบที่ค้างจากครั้งก่อนแล้ว (ยังไม่ได้ลบข้อมูลการเงิน) และปลดการพักเงินแล้ว ' : ''}ยังมี ${listOpen(open)}`,
                 }
+              : closing.reason === 'list_unreadable'
+              ? {
+                  success: false,
+                  listUnreadable: true,
+                  error: closing.resumed
+                    ? 'รายการเงิน (TRANSACTIONS_LIST) อ่านเป็นรายการไม่ได้ ระบบไม่ล้างต่อ และการล้างที่ค้างจากครั้งก่อนยังพักเงินไว้ ห้ามกดล้างซ้ำ ให้ผู้ดูแลระบบตรวจแก้ข้อมูลก่อน'
+                    : 'รายการเงิน (TRANSACTIONS_LIST) อ่านเป็นรายการไม่ได้ ยังไม่ได้ล้างอะไร ให้ผู้ดูแลระบบตรวจแก้ข้อมูลก่อนล้างระบบ',
+                }
               : closing.reason === 'resume_blocked'
               ? {
                   success: false,

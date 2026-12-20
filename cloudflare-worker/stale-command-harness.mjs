@@ -620,5 +620,58 @@ async function resumeOver({ status = null, closing = {}, listGone = false, wiped
   check('control: old close that already deleted the list: the reset resumes and completes', gone.reset.success === true && gone.closingAfter === null, JSON.stringify(gone.reset).slice(0, 200));
 }
 
+console.log('\nROUND 62 · A FACTORY RESET REFUSES A TRANSACTION LIST IT CANNOT READ AS A LIST');
+// R61-02: a list stored as JSON that is not an array (or not JSON at all) was
+// read as empty, so the reset went on and deleted it with everything else.
+async function resetWithList(raw, { oldClose = null } = {}) {
+  const { state, rpc, profile } = fresh();
+  const PIN = '7391';
+  await rpc('adminCreatePlayer', [S, 'First', 500]);
+  await rpc('adminSetDangerPin', [PIN]);
+  if (raw === undefined) await state.delete('TRANSACTIONS_LIST'); else await state.put('TRANSACTIONS_LIST', raw);
+  // oldClose: the state an earlier close was left in, an hour ago.
+  if (oldClose) await state.put('LEDGER_CLOSING', JSON.stringify({ closeId: 'old-close', at: Date.now() - 60 * 60_000, state: oldClose }));
+  const reset = await rpc('resetGoogleSheetsDatabase', [PIN]);
+  const closingAfter = await state.get('LEDGER_CLOSING');
+  const listAfter = await state.get('TRANSACTIONS_LIST');
+  const player = await profile(S);
+  // Only under an old close is a money movement tried, to see it is still
+  // held. Without one it would write over a list that is not JSON (a fault
+  // from before this round, backlog item 26), so it is not run there.
+  // The balance the console shows (500) goes with the change, as it does.
+  const move = oldClose ? await rpc('adminSetPlayerBalance', [S, 900, '', 500, refOf(player)]) : null;
+  return { reset, player, listAfter, closingAfter, move };
+}
+{
+  const obj = await resetWithList('{"notAnArray":true}');
+  check('list stored as an object: the reset is refused and says the list cannot be read; nothing deleted, nothing frozen',
+    obj.reset.success === false && obj.reset.listUnreadable === true && /อ่านเป็นรายการไม่ได้ ยังไม่ได้ล้างอะไร/.test(obj.reset.error || '') && !/ห้ามกดล้างซ้ำ/.test(obj.reset.error || '') && Boolean(obj.player) && obj.listAfter === '{"notAnArray":true}' && obj.closingAfter === null,
+    JSON.stringify({ reset: obj.reset, player: Boolean(obj.player), list: obj.listAfter, closing: obj.closingAfter }).slice(0, 300));
+  const txt = await resetWithList('not json');
+  check('list that is not JSON: also refused, the stored text stays', txt.reset.success === false && txt.reset.listUnreadable === true && Boolean(txt.player) && txt.listAfter === 'not json' && txt.closingAfter === null, JSON.stringify({ reset: txt.reset, list: String(txt.listAfter).slice(0, 60) }).slice(0, 300));
+  const num = await resetWithList('7');
+  check('list stored as a number: also refused, the number stays', num.reset.success === false && num.reset.listUnreadable === true && Boolean(num.player) && num.listAfter === '7', JSON.stringify({ reset: num.reset, list: num.listAfter }).slice(0, 200));
+  // JSON values that read as "nothing" (null, false, 0, ""): the same check
+  // refuses them, so a later change cannot let them through as an empty list.
+  const falsy = [];
+  for (const raw of ['null', 'false', '0', '""']) falsy.push({ raw, r: await resetWithList(raw) });
+  check('list stored as null, false, 0 or an empty string: each refused, each value stays',
+    falsy.every(({ raw, r }) => r.reset.success === false && r.reset.listUnreadable === true && Boolean(r.player) && r.listAfter === raw && r.closingAfter === null),
+    JSON.stringify(falsy.map(({ raw, r }) => ({ raw, ok: r.reset.success, unreadable: r.reset.listUnreadable, list: r.listAfter }))).slice(0, 400));
+  const old = await resetWithList('{"notAnArray":true}', { oldClose: 'failed' });
+  check('an older close resumed over such a list: refused (told not to run it again), the list stays, money stays frozen',
+    old.reset.success === false && old.reset.listUnreadable === true && /ห้ามกดล้างซ้ำ/.test(old.reset.error || '') && old.listAfter === '{"notAnArray":true}' && old.closingAfter !== null && old.move.success === false && /\(closing\)/.test(old.move.error || ''),
+    JSON.stringify({ move: old.move, list: old.listAfter, closing: Boolean(old.closingAfter) }).slice(0, 400));
+  // A close still marked running but older than ten minutes is resumed too.
+  const stale = await resetWithList('not json', { oldClose: 'running' });
+  check('a close left running over a list that is not JSON: refused (told not to run it again), the text stays, money stays frozen',
+    stale.reset.success === false && stale.reset.listUnreadable === true && /ห้ามกดล้างซ้ำ/.test(stale.reset.error || '') && stale.listAfter === 'not json' && stale.closingAfter !== null && stale.move.success === false && /\(closing\)/.test(stale.move.error || ''),
+    JSON.stringify({ reset: stale.reset, move: stale.move, list: stale.listAfter, closing: Boolean(stale.closingAfter) }).slice(0, 400));
+  const none = await resetWithList(undefined);
+  check('control: no list stored at all: the reset goes ahead and completes', none.reset.success === true && !none.player && none.closingAfter === null, JSON.stringify(none.reset).slice(0, 200));
+  const empty = await resetWithList('[]');
+  check('control: an empty list: the reset goes ahead and completes', empty.reset.success === true && !empty.player, JSON.stringify(empty.reset).slice(0, 200));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
