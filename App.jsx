@@ -18,7 +18,6 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
-  Zap,
   Info,
   ShieldAlert,
   Trophy,
@@ -32,7 +31,9 @@ import {
   Banknote,
   ChevronDown,
   Check,
-  MessageCircle
+  MessageCircle,
+  LayoutGrid,
+  Timer
 } from 'lucide-react';
 import { CorrectionPanel, PayoutPanel } from './MoneyPanels.jsx';
 import ChatPanel from './ChatPanel.jsx';
@@ -41,6 +42,13 @@ import { storedBankRef, isWithdrawalTx } from './slipRefs.js';
 import { applyPlayerEdit, editedBalance } from './playerEdit.js';
 
 const INITIAL_PLAYERS = [];
+
+// Keyboard shortcuts for the console pages, shown on the home tiles.
+const SHORTCUT_TABS = {
+  '0': 'home', '1': 'next_rocket', '2': 'quote', '3': 'bets', '4': 'settle',
+  '5': 'broadcast', '6': 'chat', '7': 'review', '8': 'payout', '9': 'players',
+};
+const shortcutOf = (tab) => Object.keys(SHORTCUT_TABS).find((k) => SHORTCUT_TABS[k] === tab) || null;
 
 // Clears the private lists from memory on logout or session expiry. Set by the
 // console component once its state exists.
@@ -361,7 +369,7 @@ export default function App() {
   const [flights, setFlights] = useState([]);
   
   // Dashboard & Navigation controls (default to quote setup first)
-  const [adminTab, changeAdminTab] = useState('quote'); // 'quote' | 'settle' | 'bets' | 'review' | 'players' | 'logs' | 'broadcast' | 'bank'
+  const [adminTab, changeAdminTab] = useState('home'); // 'home' | 'quote' | 'settle' | 'bets' | 'review' | 'players' | 'logs' | 'broadcast' | 'bank'
   const [customBroadcastText, setCustomBroadcastText] = useState('');
   // Admin chat: inbox (polled for the nav badge) and a player to open from the player list.
   const [dmInbox, setDmInbox] = useState({ threads: [], unreadTotal: 0 });
@@ -1453,6 +1461,31 @@ export default function App() {
     return () => clearInterval(t);
   }, [adminAuthenticated, playerUserId, adminTab, refreshDmInbox]);
 
+  // Number keys jump between pages at peak time (see SHORTCUT_TABS). Ignored
+  // while typing, with a modifier key, or while any overlay (dialog, slip
+  // review, account menu) is open.
+  useEffect(() => {
+    if (!adminAuthenticated || playerUserId) return undefined;
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      const el = e.target;
+      const tag = el?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
+      if (document.querySelector('.fixed.inset-0')) return;
+      const tab = SHORTCUT_TABS[e.key];
+      if (!tab) return;
+      e.preventDefault();
+      if (tab === 'review') setTxStatusFilter('escalated');
+      if (tab !== adminTab) {
+        setDestination('');
+        setSummaryPreview(null);
+      }
+      changeAdminTab(tab);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [adminAuthenticated, playerUserId, adminTab]);
+
   if (playerUserId) {
     const matchedPlayer = players.find(p => p.id === playerUserId) || {
       name: playerUserId,
@@ -1642,6 +1675,8 @@ export default function App() {
   const navItems = [
     {
       id: 'next_rocket',
+      color: '#C2410C',
+      desc: 'ตั้งชื่อลำ เปิดรับแผล',
       activeMatch: (t) => t === 'next_rocket',
       label: FLOW_STEPS[0].label,
       step: 1,
@@ -1652,6 +1687,8 @@ export default function App() {
     },
     {
       id: 'quote',
+      color: '#1E4DB7',
+      desc: 'ประกาศช่วงเวลาราคา',
       activeMatch: (t) => t === 'quote' || t === 'rocket',
       label: FLOW_STEPS[1].label,
       step: 2,
@@ -1660,6 +1697,8 @@ export default function App() {
     },
     {
       id: 'bets',
+      color: '#0B7A75',
+      desc: 'ดูคู่ดวล กดบั้งไฟออก',
       activeMatch: (t) => t === 'bets',
       label: FLOW_STEPS[2].label,
       step: 3,
@@ -1669,16 +1708,20 @@ export default function App() {
     },
     {
       id: 'settle',
+      color: '#A16207',
+      desc: 'ใส่เวลาบิน ตัดสินผล',
       activeMatch: (t) => t === 'settle',
       label: FLOW_STEPS[3].label,
       step: 4,
-      icon: Zap,
+      icon: Timer,
       section: 'รอบแข่ง',
       badge: inFlightRounds.length > 0 ? inFlightRounds.length : null,
       attention: inFlightRounds.length > 0,
     },
     {
       id: 'broadcast',
+      color: '#B42318',
+      desc: 'ส่งข้อความ โมฆะรอบ',
       activeMatch: (t) => t === 'broadcast',
       label: 'ประกาศและสรุปรายวัน',
       icon: Radio,
@@ -1687,6 +1730,8 @@ export default function App() {
     },
     {
       id: 'chat',
+      color: '#1B6E43',
+      desc: 'ตอบข้อความผู้เล่น',
       activeMatch: (t) => t === 'chat',
       label: 'แชตผู้เล่น',
       icon: MessageCircle,
@@ -1696,6 +1741,8 @@ export default function App() {
     },
     {
       id: 'review',
+      color: '#8A4B00',
+      desc: 'สลิปที่ระบบตรวจไม่ผ่าน',
       activeMatch: (t) => t === 'review',
       onClick: () => { setAdminTab('review'); setTxStatusFilter('escalated'); },
       label: 'สลิปรอตรวจ',
@@ -1706,6 +1753,8 @@ export default function App() {
     },
     {
       id: 'payout',
+      color: '#166534',
+      desc: 'โอนเงินให้ผู้เล่น',
       activeMatch: (t) => t === 'payout',
       label: 'จ่ายเงินรายวัน',
       icon: Banknote,
@@ -1713,6 +1762,8 @@ export default function App() {
     },
     {
       id: 'players',
+      color: '#0369A1',
+      desc: 'เครดิตและประวัติ',
       activeMatch: (t) => t === 'players',
       label: 'ผู้เล่นและเครดิต',
       icon: Users,
@@ -1721,6 +1772,8 @@ export default function App() {
     },
     {
       id: 'logs',
+      color: '#3B424C',
+      desc: 'ยอดรวม ส่งออก PDF',
       activeMatch: (t) => t === 'logs',
       onClick: () => { setAdminTab('logs'); setTxStatusFilter('all'); },
       label: 'สรุปการเงินและธุรกรรม',
@@ -1729,13 +1782,48 @@ export default function App() {
     },
     {
       id: 'bank',
+      color: '#7C5A2E',
+      desc: 'บัญชีที่ผู้เล่นโอนเข้า',
       activeMatch: (t) => t === 'bank',
       label: 'บัญชีรับเงิน',
       icon: Landmark,
       section: 'การตั้งค่า',
     },
   ];
-  const activeNav = navItems.find((item) => item.activeMatch(adminTab));
+  const homeNav = { id: 'home', label: 'หน้าหลัก', icon: LayoutGrid, section: null };
+  const openNav = (item) => (item.onClick ? item.onClick() : setAdminTab(item.id));
+  // One sidebar row: coloured icon, short name, and a count when there is one.
+  // The step the round is on gets a small "ตอนนี้" tag.
+  const sideNavButton = (item, isActive, onClick) => {
+    const IconComp = item.icon;
+    const isNow = item.step && item.step === flowCurrent;
+    const hasBadge = item.badge !== null && item.badge !== undefined;
+    return (
+      <button
+        key={item.id}
+        onClick={onClick}
+        aria-current={isActive ? 'page' : undefined}
+        className={`w-full min-h-[34px] flex items-center justify-between gap-2 px-2 rounded-md text-left text-sm cursor-pointer ${
+          isActive ? 'bg-[#2A2F36] text-white font-medium' : 'text-[#C9CED6] hover:bg-[#1F242A] hover:text-white'
+        }`}
+      >
+        <span className="flex items-center gap-2.5 min-w-0">
+          <IconComp size={20} className="shrink-0" style={{ color: isActive ? '#FFFFFF' : (item.color ? `color-mix(in srgb, ${item.color} 55%, white)` : '#C9CED6') }} />
+          <span className="truncate">{item.label}</span>
+        </span>
+        {isNow ? (
+          <span className="shrink-0 px-1.5 py-0.5 rounded bg-[#1E4DB7] text-white text-[11px] font-semibold">ตอนนี้</span>
+        ) : hasBadge && (
+          <span className={`text-[11px] font-mono tabular-nums shrink-0 ${
+            item.attention ? 'px-1.5 py-0.5 rounded bg-[#F0C46A] text-[#16191D] font-semibold' : 'text-[#8A929D]'
+          }`}>
+            {item.badge}
+          </span>
+        )}
+      </button>
+    );
+  };
+  const activeNav = adminTab === 'home' ? homeNav : navItems.find((item) => item.activeMatch(adminTab));
   const isConnected = Boolean(window.isNodeJS || isGAS);
   const roundStateLabel = isRoundOpen
     ? (activeRoundObj?.quoteReleased ? 'เปิดราคาแล้ว' : 'รอราคาช่าง')
@@ -1812,100 +1900,77 @@ export default function App() {
       {/* ═══ LEFT SIDEBAR NAVIGATION (fixed on desktop) ═══ */}
       <aside className="hidden lg:flex lg:fixed lg:inset-y-0 lg:left-0 lg:w-[240px] lg:z-40 flex-col justify-between select-none bg-[#16191D] text-[#C9CED6]">
         <div className="min-h-0 flex flex-col">
-          <div className="px-5 pt-5 pb-4 flex flex-col gap-0.5">
-            <span className="text-[15px] font-bold text-white">Bangfai Commander</span>
-            <span className="text-xs text-[#9AA2AD]">คอนโซลแอดมิน</span>
-          </div>
+          <button
+            onClick={() => setAdminTab('home')}
+            className="mx-3 mt-3 mb-2 px-2 py-1.5 rounded-md text-left text-[15px] font-bold text-white hover:bg-[#1F242A] cursor-pointer"
+          >
+            Bangfai Commander
+          </button>
 
           {/* Current round */}
-          <div className="mx-3 mb-2 px-3 py-2.5 rounded-md bg-[#22272E] flex flex-col gap-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-[#9AA2AD]">รอบปัจจุบัน</span>
-              <span className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${
-                isRoundOpen ? (activeRoundObj?.quoteReleased ? 'text-[#7FD3A6]' : 'text-[#F0C46A]') : 'text-[#F2A39B]'
-              }`}>
-                <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                {roundStateLabel}
-              </span>
-            </div>
-            <div className="text-[13px] font-semibold text-white truncate">
+          <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-[#22272E] flex flex-col gap-0.5">
+            <span className={`inline-flex items-center gap-1.5 text-[12px] font-semibold ${
+              isRoundOpen ? (activeRoundObj?.quoteReleased ? 'text-[#7FD3A6]' : 'text-[#F0C46A]') : 'text-[#F2A39B]'
+            }`}>
+              <span className="w-1.5 h-1.5 rounded-full bg-current" />
+              {roundStateLabel}
+            </span>
+            <span className="text-[13px] font-semibold text-white truncate">
               {activeRoundObj?.name || rocketName || 'ยังไม่ได้ตั้งชื่อบั้งไฟ'}
-            </div>
+            </span>
             {inFlightRounds.length > 0 && (
               <button
-                onClick={() => setAdminTab('next_rocket')}
-                className="mt-1 text-left text-[12px] text-[#F0C46A] hover:underline cursor-pointer"
+                onClick={() => setAdminTab('settle')}
+                className="text-left text-[12px] text-[#F0C46A] hover:underline cursor-pointer"
               >
-                บั้งไฟบนฟ้า {inFlightRounds.length} ลำ · ดูคิว
+                บนฟ้า {inFlightRounds.length} ลำ รอผลเวลา
               </button>
             )}
           </div>
 
-          <nav aria-label="เมนูแอดมิน" className="px-3 py-2 flex flex-col gap-5 overflow-y-auto max-h-[calc(100vh-260px)]">
+          <nav aria-label="เมนูแอดมิน" className="px-3 pb-3 flex flex-col gap-2 overflow-y-auto max-h-[calc(100vh-180px)]">
+            {sideNavButton(homeNav, adminTab === 'home', () => setAdminTab('home'))}
             {NAV_GROUPS.map(group => (
-              <div key={group} className="flex flex-col gap-0.5">
-                <div className="px-2 pb-1.5 text-[11px] font-semibold tracking-wide text-[#8A929D]">{group}</div>
+              <div key={group} className="flex flex-col gap-px">
+                <div className="px-2 pb-1 text-[11px] font-semibold text-[#8A929D]">{group}</div>
                 {navItems
                   .filter(item => item.section === group)
-                  .map(item => {
-                    const IconComp = item.icon;
-                    const isActive = item.activeMatch(adminTab);
-                    return (
-                      <button
-                        key={item.id}
-                        onClick={() => (item.onClick ? item.onClick() : setAdminTab(item.id))}
-                        aria-current={isActive ? 'page' : undefined}
-                        className={`w-full min-h-[40px] flex items-center justify-between gap-2 px-2.5 rounded-md text-left text-sm cursor-pointer ${
-                          item.divider ? 'mt-1.5 border-t border-[#2A2F36] rounded-t-none' : ''
-                        } ${
-                          isActive ? 'bg-[#2A2F36] text-white font-medium' : 'text-[#C9CED6] hover:bg-[#1F242A] hover:text-white'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          {item.step ? <StepDot n={item.step} size="sm" /> : <IconComp size={16} className={`shrink-0 ${isActive ? 'text-white' : 'text-[#8A929D]'}`} />}
-                          <span className="truncate">{item.label}</span>
-                        </span>
-                        {item.badge !== null && item.badge !== undefined && (
-                          <span className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                            item.attention ? 'px-1.5 py-0.5 rounded bg-[#F0C46A] text-[#16191D] font-semibold' : 'text-[#8A929D]'
-                          }`}>
-                            {item.badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+                  .map(item => (
+                    sideNavButton(item, item.activeMatch(adminTab), () => openNav(item))
+                  ))}
               </div>
             ))}
           </nav>
         </div>
 
-        <div className="px-5 py-4 border-t border-[#2A2F36] flex flex-col gap-1 text-[12px]">
-          <span className="text-[#C9CED6]">
-            {adminRoleLabel(adminRole, usernameInput)}
-          </span>
+        <div className="px-5 py-3 border-t border-[#2A2F36] flex items-center justify-between gap-2 text-[12px]">
+          <span className="text-[#C9CED6]">{adminRoleLabel(adminRole, usernameInput)}</span>
           <span className="text-[#8A929D] truncate">
-            กลุ่ม LINE {activeGroupId ? `#${activeGroupId.slice(-6)}` : 'ยังไม่ได้เชื่อม'}
+            {activeGroupId ? `LINE #${activeGroupId.slice(-6)}` : 'ยังไม่เชื่อม LINE'}
           </span>
         </div>
       </aside>
 
       {/* Main Content Wrapper */}
-      <div className="w-full min-w-0 max-w-6xl mx-auto p-3.5 sm:p-6 space-y-5 flex-1">
+      <div className="w-full min-w-0 max-w-6xl mx-auto p-3.5 sm:p-6 space-y-4 flex-1">
         {/* Page header */}
-        <header className="w-full flex flex-col xl:flex-row xl:items-end justify-between gap-3">
-          <div className="min-w-0 flex flex-col gap-1">
-            <div className="flex items-center gap-2 flex-wrap text-[13px] text-[#5B636E]">
-              <span>{activeNav?.section || 'คอนโซลแอดมิน'}</span>
-              <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[12px] font-semibold ${
-                isConnected ? 'bg-[#E2F2E9] text-[#1B6E43]' : 'bg-[#E6E9ED] text-[#3B424C]'
-              }`}>
-                <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                {isConnected ? 'เชื่อมต่อระบบจริง' : 'โหมดทดลอง'}
-              </span>
-              <span className="lg:hidden">{adminRoleLabel(adminRole)}</span>
-            </div>
-            <h1 className="m-0 text-2xl font-bold leading-tight text-[#16191D]">{activeNav?.label || 'คอนโซลแอดมิน'}</h1>
+        <header className="w-full flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex items-center gap-3">
+            {adminTab !== 'home' && (
+              <button
+                onClick={() => setAdminTab('home')}
+                title="กลับหน้าหลัก (กด 0)"
+                aria-label="กลับหน้าหลัก"
+                className="w-10 h-10 shrink-0 rounded-md border border-[#C3C9D1] bg-white hover:bg-[#F3F4F6] inline-flex items-center justify-center cursor-pointer"
+              >
+                <LayoutGrid size={18} className="text-[#3B424C]" />
+              </button>
+            )}
+            {activeNav?.color && <activeNav.icon size={30} strokeWidth={1.7} className="shrink-0" style={{ color: activeNav.color }} />}
+            <h1 className="m-0 text-2xl font-bold leading-normal text-[#16191D] truncate">{activeNav?.label || 'หน้าหลัก'}</h1>
+            {!isConnected && (
+              <span className="px-2 py-0.5 rounded text-[12px] font-semibold bg-[#E6E9ED] text-[#3B424C] whitespace-nowrap">โหมดทดลอง</span>
+            )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <button onClick={forceSyncFreshData} className={headerBtn} title="ดึงข้อมูลล่าสุดจากฐานข้อมูลและล้างแคชในเบราว์เซอร์">
@@ -1991,59 +2056,55 @@ export default function App() {
           </div>
         </header>
 
-        {/* Mobile / tablet navigation (< lg) */}
-        <nav aria-label="เมนูแอดมิน" className="lg:hidden p-1 grid grid-cols-2 sm:grid-cols-5 text-[13px] gap-1 rounded-md bg-white border border-[#D9DDE2]">
-          {navItems.map(item => {
+        {/* Mobile / tablet navigation (< lg): one swipeable row of icons */}
+        {adminTab !== 'home' && <nav aria-label="เมนูแอดมิน" className="lg:hidden -mx-3.5 sm:-mx-6 px-3.5 sm:px-6 flex gap-1.5 overflow-x-auto pb-1">
+          {[homeNav, ...navItems].map(item => {
             const IconComp = item.icon;
-            const isActive = item.activeMatch(adminTab);
+            const isActive = item.id === 'home' ? adminTab === 'home' : item.activeMatch(adminTab);
+            const hasBadge = item.attention && item.badge !== null && item.badge !== undefined;
             return (
               <button
                 key={item.id}
-                onClick={() => (item.onClick ? item.onClick() : setAdminTab(item.id))}
+                onClick={() => (item.id === 'home' ? setAdminTab('home') : openNav(item))}
                 aria-current={isActive ? 'page' : undefined}
-                className={`min-w-0 min-h-[40px] px-2.5 rounded flex items-center gap-1.5 text-left cursor-pointer ${
-                  isActive ? 'bg-[#16191D] text-white font-medium' : 'text-[#3B424C] hover:bg-[#F3F4F6]'
+                className={`relative shrink-0 min-h-[40px] px-3 rounded-full border flex items-center gap-1.5 text-[13px] whitespace-nowrap cursor-pointer ${
+                  isActive ? 'bg-[#16191D] border-[#16191D] text-white font-semibold' : 'bg-white border-[#D9DDE2] text-[#16191D]'
                 }`}
               >
-                {item.step ? <StepDot n={item.step} size="sm" /> : <IconComp size={14} className="shrink-0" />}
-                <span className="min-w-0 flex-1 leading-tight">{item.label}</span>
-                {item.badge !== null && item.badge !== undefined && (
-                  <span className={`shrink-0 whitespace-nowrap text-[11px] font-mono ${item.attention ? 'px-1 rounded bg-[#F0C46A] text-[#16191D]' : 'opacity-70'}`}>
-                    {item.badge}
-                  </span>
-                )}
+                <IconComp size={15} style={isActive ? undefined : { color: item.color || '#3B424C' }} />
+                <span>{item.label}</span>
+                {hasBadge && <span className="px-1.5 rounded-full bg-[#F0C46A] text-[#16191D] text-[11px] font-semibold">{item.badge}</span>}
               </button>
             );
           })}
-        </nav>
+        </nav>}
 
         {/* Main Sandbox Grid (Standardized to corporate light 100% width column) */}
-        <main className="w-full space-y-5">
+        <main className="w-full space-y-4">
           {storageWarning && (
             <p role="alert" className="rounded-lg border border-[#E7B4AE] bg-[#FBEAE8] px-4 py-2.5 text-sm font-medium text-[#B42318]">{storageWarning}</p>
           )}
-          {/* What to do next for the current rocket */}
+
+          {/* Round steps: one row on the round pages */}
           {activeNav?.section === 'รอบแข่ง' && (
-            <section aria-label="ขั้นตอนของรอบนี้" className="bg-white border border-[#D9DDE2] rounded-lg overflow-hidden">
-              <ol className="m-0 p-0 list-none grid grid-cols-4 divide-x divide-[#E6E9ED] border-b border-[#D9DDE2]">
+            <section aria-label="ขั้นตอนของรอบนี้" className="bg-white border border-[#D9DDE2] rounded-lg flex items-stretch overflow-hidden">
+              <ol className="m-0 p-0 list-none flex-1 grid grid-cols-4 divide-x divide-[#E6E9ED]">
                 {FLOW_STEPS.map((st) => {
                   const isCurrent = st.n === flowCurrent;
-                  const isDone = st.n < flowCurrent;
-                  // The page open now: a dark bar under the step. Separate from
-                  // the circle, which shows where the ROUND is.
                   const isHere = stepOfTab(adminTab)?.n === st.n;
                   return (
                     <li key={st.n} className="min-w-0">
                       <button
                         onClick={() => setAdminTab(st.tab)}
+                        title={isCurrent ? st.hint : undefined}
                         aria-current={isHere ? 'page' : isCurrent ? 'step' : undefined}
-                        className={`w-full min-h-[48px] px-2 sm:px-3 py-2 flex flex-col sm:flex-row items-center justify-center sm:justify-start gap-1 sm:gap-2 cursor-pointer text-center sm:text-left border-b-[3px] ${
+                        className={`w-full h-full min-h-[48px] px-2 sm:px-3 flex items-center justify-center sm:justify-start gap-2 cursor-pointer border-b-[3px] ${
                           isHere ? 'border-[#16191D]' : 'border-transparent'
-                        } ${isCurrent ? 'bg-[#EEF2FB]' : 'bg-white hover:bg-[#F7F8F9]'}`}
+                        } ${isCurrent ? 'bg-[#EEF2FB]' : 'hover:bg-[#F7F8F9]'}`}
                       >
                         <StepDot n={st.n} />
-                        <span className={`text-[12px] sm:text-[13px] leading-tight ${
-                          isHere ? 'font-semibold text-[#16191D]' : isCurrent ? 'font-semibold text-[#1E4DB7]' : isDone ? 'text-[#3B424C]' : 'text-[#5B636E]'
+                        <span className={`hidden sm:inline text-[13px] leading-normal truncate ${
+                          isHere || isCurrent ? 'font-semibold text-[#16191D]' : 'text-[#5B636E]'
                         }`}>
                           {st.label}
                         </span>
@@ -2052,51 +2113,98 @@ export default function App() {
                   );
                 })}
               </ol>
-              <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="min-w-0 flex flex-col gap-0.5">
-                  <span className="text-[13px] text-[#16191D]">
-                    <span className="font-semibold">ขั้นต่อไป:</span> {flowStep.hint}
-                  </span>
-                  <span className="text-[12px] text-[#5B636E] flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className="inline-flex items-center gap-1"><span className="w-3.5 h-3.5 rounded-full bg-[#E2F2E9] text-[#1B6E43] inline-flex items-center justify-center" style={{ aspectRatio: '1 / 1' }}><Check size={9} /></span>ทำแล้ว</span>
-                    <span className="inline-flex items-center gap-1"><span className="w-3.5 h-3.5 rounded-full bg-[#1E4DB7]" style={{ aspectRatio: '1 / 1' }} />รอบอยู่ขั้นนี้</span>
-                    <span className="inline-flex items-center gap-1"><span className="w-3.5 h-3.5 rounded-full bg-[#EEF0F2]" style={{ aspectRatio: '1 / 1' }} />ยังไม่ถึง</span>
-                    <span className="inline-flex items-center gap-1"><span className="w-4 h-[3px] bg-[#16191D]" />หน้าที่เปิดอยู่</span>
-                  </span>
-                  {inFlightRounds.length > 0 && (
-                    <button onClick={() => setAdminTab('next_rocket')} className="self-start text-[13px] text-[#8A4B00] hover:underline cursor-pointer">
-                      มีบั้งไฟบนฟ้า {inFlightRounds.length} ลำรอป้อนผลเวลา · ดูคิว
-                    </button>
-                  )}
-                </div>
-                {!flowOnStepTab && (
-                  <button onClick={() => setAdminTab(flowStep.tab)} className="min-h-[40px] px-3.5 rounded-md border border-[#1E4DB7] bg-white hover:bg-[#EEF2FB] text-[13px] font-semibold text-[#1E4DB7] inline-flex items-center justify-center shrink-0 cursor-pointer">
-                    {flowStep.action}
-                  </button>
-                )}
-              </div>
+              {!flowOnStepTab && (
+                <button onClick={() => setAdminTab(flowStep.tab)} title={flowStep.hint} className="px-4 border-l border-[#D9DDE2] bg-[#1E4DB7] hover:bg-[#163A8A] text-white text-[13px] font-semibold whitespace-nowrap cursor-pointer">
+                  {flowStep.action} →
+                </button>
+              )}
             </section>
           )}
 
-          {/* Summary numbers */}
-          <section aria-label="ตัวเลขสรุป" className="grid grid-cols-2 md:grid-cols-4 gap-px bg-[#D9DDE2] border border-[#D9DDE2] rounded-lg overflow-hidden">
-            {[
-              { label: 'ยอดฝากในประวัติล่าสุด', value: transactions.filter(t => t.status === 'success' && !isWithdrawalTx(t) && !['ADMIN_ADJUST', 'RESULT_CORRECTION'].includes(t.slipRef)).reduce((acc, t) => acc + Number(t.actualAmount || 0), 0).toLocaleString(), unit: 'บาท' },
-              { label: 'สลิปรอตรวจ', value: transactions.filter(t => t.status === 'escalated').length, unit: 'รายการ', attention: transactions.some(t => t.status === 'escalated') },
-              { label: 'ต่อติด รอผล', value: bets.filter(b => b.status === 'matched').length, unit: 'คู่', note: inFlightRounds.length > 0 ? `บั้งไฟบนฟ้า ${inFlightRounds.length} ลำ` : null },
-              { label: 'ผู้เล่น', value: players.length, unit: 'บัญชี' },
-            ].map((m) => (
-              <div key={m.label} className="bg-white px-4 py-3.5 flex flex-col gap-1 min-w-0">
-                <span className="text-[12px] text-[#5B636E]">{m.label}</span>
-                <span className="flex items-baseline gap-1.5 flex-wrap">
-                  <span className={`text-2xl font-medium font-mono tabular-nums ${m.attention ? 'text-[#8A4B00]' : 'text-[#16191D]'}`}>{m.value}</span>
-                  <span className="text-[12px] text-[#5B636E]">{m.unit}</span>
-                </span>
-                {m.note && <span className="text-[12px] text-[#8A4B00]">{m.note}</span>}
-              </div>
-            ))}
-          </section>
+          {/* ═══ HOME: one tile per function ═══ */}
+          {adminTab === 'home' && (
+            <div className="space-y-5">
+              <section aria-label="รอบปัจจุบัน" className="bg-white border border-[#D9DDE2] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex items-center gap-3">
+                  <span className="w-10 h-10 shrink-0 rounded-full bg-[#1E4DB7] text-white text-[15px] font-semibold inline-flex items-center justify-center" style={{ aspectRatio: '1 / 1' }}>{flowCurrent}</span>
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-semibold text-[#16191D] truncate">
+                      {activeRoundObj?.name || rocketName || 'ยังไม่ได้ตั้งชื่อบั้งไฟ'}
+                    </div>
+                    <div className="text-[13px] text-[#5B636E]">
+                      {roundStateLabel}
+                      {inFlightRounds.length > 0 && <span className="text-[#8A4B00]"> · บนฟ้า {inFlightRounds.length} ลำ รอผลเวลา</span>}
+                    </div>
+                  </div>
+                </div>
+                <button onClick={() => setAdminTab(flowStep.tab)} className={ui.primary}>
+                  {flowStep.action} →
+                </button>
+              </section>
 
+              {[
+                { title: 'รอบแข่ง', sections: ['รอบแข่ง'], cols: 'lg:grid-cols-5' },
+                { title: 'ผู้เล่นและการเงิน', sections: ['ผู้เล่น', 'การเงิน', 'การตั้งค่า'], cols: 'lg:grid-cols-6' },
+              ].map(group => (
+                <section key={group.title} aria-label={group.title} className="space-y-2">
+                  <h2 className="m-0 text-[13px] font-semibold text-[#5B636E]">{group.title}</h2>
+                  <div className={`grid grid-cols-2 sm:grid-cols-3 ${group.cols} gap-3`}>
+                    {navItems.filter(item => group.sections.includes(item.section)).map(item => {
+                      const IconComp = item.icon;
+                      const key = shortcutOf(item.id);
+                      const isNow = item.step === flowCurrent;
+                      const showCount = item.badge !== null && item.badge !== undefined && item.badge !== 0;
+                      return (
+                        <button
+                          key={item.id}
+                          onClick={() => openNav(item)}
+                          className={`relative min-h-[136px] p-3 rounded-lg border bg-white hover:border-[#8A929D] hover:shadow-sm flex flex-col items-center justify-center gap-2 text-center cursor-pointer ${
+                            isNow ? 'border-[#1E4DB7] ring-2 ring-[#1E4DB7]/15' : 'border-[#D9DDE2]'
+                          }`}
+                        >
+                          {key && (
+                            <kbd className="hidden lg:inline-flex absolute top-2 left-2 min-w-[22px] h-[22px] px-1 rounded border border-[#D9DDE2] bg-[#F7F8F9] text-[12px] font-mono text-[#5B636E] items-center justify-center">{key}</kbd>
+                          )}
+                          {isNow && (
+                            <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-[#1E4DB7] text-white text-[11px] font-semibold">ตอนนี้</span>
+                          )}
+                          {!isNow && showCount && (
+                            <span className={`absolute top-2 right-2 min-w-[24px] px-1.5 py-0.5 rounded-full text-[12px] font-semibold tabular-nums ${
+                              item.attention ? 'bg-[#F0C46A] text-[#16191D]' : 'bg-[#EEF0F2] text-[#3B424C]'
+                            }`}>
+                              {item.badge}
+                            </span>
+                          )}
+                          <IconComp size={48} strokeWidth={1.6} style={{ color: item.color }} className="mb-1" />
+                          <span className="text-[15px] font-semibold leading-snug text-[#16191D]">{item.label}</span>
+                          <span className="text-[12px] leading-snug text-[#5B636E]">{item.desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+
+              {/* Summary numbers */}
+              <section aria-label="ตัวเลขสรุป" className="grid grid-cols-2 md:grid-cols-4 gap-px bg-[#D9DDE2] border border-[#D9DDE2] rounded-lg overflow-hidden">
+                {[
+                  { label: 'ยอดฝากในประวัติล่าสุด', value: transactions.filter(t => t.status === 'success' && !isWithdrawalTx(t) && !['ADMIN_ADJUST', 'RESULT_CORRECTION'].includes(t.slipRef)).reduce((acc, t) => acc + Number(t.actualAmount || 0), 0).toLocaleString(), unit: 'บาท' },
+                  { label: 'สลิปรอตรวจ', value: transactions.filter(t => t.status === 'escalated').length, unit: 'รายการ', attention: transactions.some(t => t.status === 'escalated') },
+                  { label: 'ต่อติด รอผล', value: bets.filter(b => b.status === 'matched').length, unit: 'คู่' },
+                  { label: 'ผู้เล่น', value: players.length, unit: 'บัญชี' },
+                ].map((m) => (
+                  <div key={m.label} className="bg-white px-4 py-3 flex flex-col gap-1 min-w-0">
+                    <span className="text-[12px] text-[#5B636E]">{m.label}</span>
+                    <span className="flex items-baseline gap-1.5 flex-wrap">
+                      <span className={`text-2xl font-medium font-mono tabular-nums ${m.attention ? 'text-[#8A4B00]' : 'text-[#16191D]'}`}>{m.value}</span>
+                      <span className="text-[12px] text-[#5B636E]">{m.unit}</span>
+                    </span>
+                  </div>
+                ))}
+              </section>
+              <p className="hidden lg:block m-0 text-[12px] text-[#8A929D]">กดเลข 0–9 บนคีย์บอร์ดเพื่อไปหน้านั้นทันที (0 = หน้าหลัก)</p>
+            </div>
+          )}
           {/* Tab panels contents container */}
           <div className="w-full space-y-6">
 
@@ -3504,29 +3612,13 @@ export default function App() {
 
           {adminTab === 'broadcast' && (
             <div className="bg-white border border-[#D9DDE2] rounded-lg p-4 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#D9DDE2] pb-3">
-                <div>
-                  <h3 className="text-base font-semibold text-[#16191D] flex items-center gap-2 font-heading">
-                    <Radio size={18} className="text-[#1E4DB7]" />
-                    ประกาศเข้ากลุ่ม LINE
-                  </h3>
-                  <p className="text-xs text-[#5B636E] font-sans mt-0.5">
-                    ควบคุมรอบฉุกเฉิน ปิดรับดวล ส่งคู่มือกติกา ประกาศข้อความสนามเข้ากลุ่ม LINE
-                  </p>
-                </div>
-              </div>
-
-
               {/* Target Group Selector (Applies to all actions in this tab) */}
               <div className="bg-[#EEF2FB] border border-[#C7D3F1] rounded-lg p-3 flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-2">
                   <span className="p-1.5 bg-[#1E4DB7] text-white rounded-lg">
                     <Users size={14} />
                   </span>
-                  <div>
-                    <span className="text-xs font-semibold text-[#16191D] font-heading block">กลุ่มเป้าหมายการส่งข้อความ:</span>
-                    <span className="text-[12px] text-[#1E4DB7] font-sans">คำสั่งและประกาศทั้งหมดในหน้านี้จะส่งไปยังกลุ่มที่เลือก</span>
-                  </div>
+                  <span className="text-sm font-semibold text-[#16191D]">ส่งเข้ากลุ่ม</span>
                 </div>
                 <div className="w-full sm:w-80">
                   {groupSelector('broadcast-target', 'กลุ่มเป้าหมายการส่งข้อความ')}
@@ -3536,10 +3628,9 @@ export default function App() {
               {/* SECTION 1: FIELD OPERATION & EMERGENCY HOTKEYS */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[#D9DDE2] pb-2">
-                  <span className="text-xs font-semibold text-[#16191D] font-heading flex items-center gap-1.5">
+                  <span className="text-sm font-semibold text-[#16191D] font-heading flex items-center gap-1.5">
                     <span>1. คำสั่งด่วน</span>
                   </span>
-                  <span className="text-[12px] text-[#8A929D] font-sans">ส่งการ์ด Flex แจ้งเตือนด่วนเข้ากลุ่ม LINE ทันที</span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -3554,9 +3645,6 @@ export default function App() {
                           ปิดรับทันที
                         </span>
                       </div>
-                      <p className="text-[12px] text-[#5B636E] font-sans leading-relaxed">
-                        ล็อกรอบและประกาศ <strong>&ldquo;บั้งไฟออกแล้ว + ปิดรับดวล&rdquo;</strong> พร้อมกันในคลิกเดียว ยกเลิกแผลเปิดที่ไม่มีคู่และคืนแต้มอัตโนมัติทันที
-                      </p>
                     </div>
                     <div className="space-y-1.5">
                       <button disabled={!broadcastTargetGroup}
@@ -3583,9 +3671,6 @@ export default function App() {
                         <span className="text-xs font-semibold text-[#16191D] font-heading">โมฆะรอบ</span>
                         <span className="text-[12px] font-bold px-2 py-0.5 bg-[#F6D7D3] text-[#B42318] rounded-md">ฉุกเฉิน</span>
                       </div>
-                      <p className="text-[12px] text-[#5B636E] font-sans leading-relaxed">
-                        กรณีบั้งไฟมีปัญหา ยุติรอบการแข่งขัน ยกเลิกแผลดวลและโอนคืนเครดิตให้ผู้เล่น 100%
-                      </p>
                     </div>
                     <button disabled={!broadcastTargetGroup}
                       onClick={async () => {
@@ -3618,9 +3703,6 @@ export default function App() {
                         <span className="text-xs font-semibold text-[#16191D] font-heading">คู่มือกติกา</span>
                         <span className="text-[12px] font-bold px-2 py-0.5 bg-[#E3EAFB] text-[#16191D] rounded-md">กติกา</span>
                       </div>
-                      <p className="text-[12px] text-[#5B636E] font-sans leading-relaxed">
-                        ส่ง Flex Card กฎกติกา คีย์เวิร์ดต่ำ/สูง อัตราต่อรอง และวิธีจับคู่ลงกลุ่มดวลสด
-                      </p>
                     </div>
                     <button disabled={!broadcastTargetGroup}
                       onClick={async () => {
@@ -3645,9 +3727,6 @@ export default function App() {
                         <span className="text-xs font-semibold text-[#16191D] font-heading">สรุปผลประจำวัน</span>
                         <span className="text-[12px] font-bold px-2 py-0.5 bg-[#E3EAFB] text-[#16191D] rounded-md">สรุปผล</span>
                       </div>
-                      <p className="text-[12px] text-[#5B636E] font-sans leading-relaxed">
-                        แต่ละกลุ่มจะเห็นเฉพาะคู่ดวลของกลุ่มตัวเอง แยกตามบั้งไฟแต่ละลำ
-                      </p>
                     </div>
                     <div className="space-y-1.5">
                       <input
@@ -3735,16 +3814,15 @@ export default function App() {
               {/* SECTION 2: CUSTOM FIELD ANNOUNCEMENT */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[#D9DDE2] pb-2">
-                  <span className="text-xs font-semibold text-[#16191D] font-heading flex items-center gap-1.5">
-                    <span>2. ส่งประกาศอิสระเข้ากลุ่ม LINE</span>
+                  <span className="text-sm font-semibold text-[#16191D] font-heading flex items-center gap-1.5">
+                    <span>2. พิมพ์ประกาศ</span>
                   </span>
-                  <span className="text-[12px] text-[#8A929D] font-sans">พิมพ์ข้อความแจ้งเตือนหรือข้อมูลสนามส่งตรงเข้ากลุ่ม</span>
                 </div>
 
                 <div className="bg-[#F7F8F9] border border-[#D9DDE2] rounded-lg p-4 space-y-3">
                   {/* Quick Preset Buttons */}
                   <div className="space-y-1.5">
-                    <span className="text-[12px] font-bold text-[#5B636E] block">ข้อความด่วน กดเพื่อใส่ข้อความ แก้ได้ก่อนส่ง</span>
+                    <span className="text-[12px] font-bold text-[#5B636E] block">ข้อความสำเร็จรูป</span>
                     <div className="flex flex-wrap gap-2">
                       {QUICK_MESSAGES.map((m) => (
                         <button
@@ -3819,10 +3897,9 @@ export default function App() {
               {/* SECTION 3: LINE GROUP CONNECTION & DIAGNOSTICS */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[#D9DDE2] pb-2">
-                  <span className="text-xs font-semibold text-[#16191D] font-heading flex items-center gap-1.5">
-                    <span>3. จัดการการเชื่อมต่อกลุ่ม LINE</span>
+                  <span className="text-sm font-semibold text-[#16191D] font-heading flex items-center gap-1.5">
+                    <span>3. การเชื่อมต่อกลุ่ม LINE</span>
                   </span>
-                  <span className="text-[12px] text-[#8A929D] font-sans">ตรวจสอบสถานะ Webhook และทดสอบการส่งข้อความ</span>
                 </div>
 
                 <div className="bg-[#F7F8F9] border border-[#D9DDE2] rounded-lg p-4 space-y-3">
