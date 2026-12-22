@@ -78,13 +78,13 @@ export function financeReportHtml({ rows, from, to, fees, days, partial, history
   const title = `Bangfai_Finance_${from || 'all'}${to && to !== from ? '_' + to : ''}`;
   const printed = new Date(now).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok', dateStyle: 'medium', timeStyle: 'short' });
   return `<!doctype html><meta charset="utf-8"><title>${esc(title)}</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;600;700&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;600;700&family=IBM+Plex+Mono:wght@400;600&display=swap">
 <style>
 @page{size:A4;margin:14mm 12mm}
-*{box-sizing:border-box}body{font-family:'IBM Plex Sans Thai',sans-serif;color:#16191D;font-size:9.5pt;margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+*{box-sizing:border-box}body{font-family:'Google Sans',sans-serif;color:#16191D;font-size:10pt;margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 header{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #1E4DB7;padding-bottom:3mm;margin-bottom:5mm}
 h1{font-size:16pt;margin:0}h2{font-size:11pt;margin:7mm 0 2mm}
-.sub{color:#5B636E;font-size:9pt}.m{font-family:'IBM Plex Mono',monospace}.r{text-align:right}
+.sub{color:#5B636E;font-size:9.5pt}.m{font-family:'IBM Plex Mono',monospace}.r{text-align:right}
 .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:3mm}
 .card{border:1px solid #D9DDE2;border-radius:2mm;padding:3mm 4mm}.card b{display:block;font-size:15pt;margin-top:1mm}
 .card.fee{background:#EEF4FF;color:#1E4DB7}.card small{color:#5B636E}

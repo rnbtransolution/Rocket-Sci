@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Google+Sans:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 
 /* -------------------------------------------------------------
@@ -6,85 +6,9 @@
    ------------------------------------------------------------- */
 @theme {
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-sans: 'IBM Plex Sans Thai', 'Sarabun', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-heading: 'IBM Plex Sans Thai', 'Sarabun', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-thai: 'Sarabun', 'TH SarabunPSK', 'Google Sans', sans-serif;
-}
-
-/* -------------------------------------------------------------
-   LOCAL FONT DEFINITIONS: Google Sans (Latin & Numerics ONLY)
-   Strictly restricted to Latin Unicode so Thai falls through to Sarabun
-   ------------------------------------------------------------- */
-@font-face {
-  font-family: 'Google Sans';
-  font-style: normal;
-  font-weight: 400;
-  src: local('Google Sans Regular'), local('Google Sans'), local('GoogleSans'), local('GoogleSans-Regular'),
-       url('file:///Users/ittmacair/Library/Fonts/GoogleSans-Regular.ttf') format('truetype');
-  unicode-range: U+0000-02AF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-21FF, U+2200-22FF;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Google Sans';
-  font-style: normal;
-  font-weight: 500;
-  src: local('Google Sans Medium'), local('GoogleSans-Medium'),
-       url('file:///Users/ittmacair/Library/Fonts/GoogleSans-Medium.ttf') format('truetype');
-  unicode-range: U+0000-02AF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-21FF, U+2200-22FF;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Google Sans';
-  font-style: normal;
-  font-weight: 700;
-  src: local('Google Sans Bold'), local('GoogleSans-Bold'),
-       url('file:///Users/ittmacair/Library/Fonts/GoogleSans-Bold.ttf') format('truetype');
-  unicode-range: U+0000-02AF, U+1E00-1EFF, U+2000-206F, U+2070-209F, U+20A0-20CF, U+2100-214F, U+2190-21FF, U+2200-22FF;
-  font-display: swap;
-}
-
-/* -------------------------------------------------------------
-   SARABUN FONT DEFINITIONS (Thai Standard)
-   Supports local Mac fonts and Google Fonts CDN fallbacks
-   ------------------------------------------------------------- */
-@font-face {
-  font-family: 'Sarabun';
-  font-style: normal;
-  font-weight: 400;
-  src: local('Sarabun Regular'), local('Sarabun'), local('TH SarabunPSK'), local('THSarabunPSK'), local('TH Sarabun New'),
-       url('file:///Users/ittmacair/Library/Fonts/THSarabun.ttf') format('truetype'),
-       url('https://fonts.gstatic.com/s/sarabun/v17/DtVjJx26TKEr37c9aAFJn3YO5gjupg.woff2') format('woff2');
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'Sarabun';
-  font-style: normal;
-  font-weight: 700;
-  src: local('Sarabun Bold'), local('Sarabun-Bold'), local('TH SarabunPSK Bold'), local('THSarabunPSK-Bold'), local('TH Sarabun New Bold'),
-       url('file:///Users/ittmacair/Library/Fonts/THSarabun%20Bold.ttf') format('truetype'),
-       url('https://fonts.gstatic.com/s/sarabun/v17/DtVmJx26TKEr37c9YK5sik8s6yLUrwB0lw.woff2') format('woff2');
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'TH SarabunPSK';
-  font-style: normal;
-  font-weight: 400;
-  src: local('TH SarabunPSK'), local('THSarabunPSK'), local('TH Sarabun New'), local('Sarabun'),
-       url('file:///Users/ittmacair/Library/Fonts/THSarabun.ttf') format('truetype');
-  font-display: swap;
-}
-
-@font-face {
-  font-family: 'TH SarabunPSK';
-  font-style: normal;
-  font-weight: 700;
-  src: local('TH SarabunPSK Bold'), local('THSarabunPSK-Bold'), local('TH Sarabun New Bold'), local('Sarabun Bold'),
-       url('file:///Users/ittmacair/Library/Fonts/THSarabun%20Bold.ttf') format('truetype');
-  font-display: swap;
+  --font-sans: 'Google Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-heading: 'Google Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-thai: 'Google Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
 :root {
@@ -136,11 +60,11 @@
   --color-danger: #dc2626;
 
   /* -------------------------------------------------------------
-     STRICT TYPOGRAPHY: Sarabun (Thai) + Google Sans (English)
+     TYPOGRAPHY: Google Sans (Google Fonts, has Thai) for all text, IBM Plex Mono for figures
      ------------------------------------------------------------- */
-  --font-sans: 'IBM Plex Sans Thai', 'Sarabun', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-heading: 'IBM Plex Sans Thai', 'Sarabun', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-thai: 'Sarabun', 'TH SarabunPSK', 'Google Sans', sans-serif;
+  --font-sans: 'Google Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-heading: 'Google Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-thai: 'Google Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
 /* Base resets & typography (Zero Box-Shadow Standard) */
@@ -187,7 +111,7 @@ body {
   font-family: var(--font-sans);
   min-height: 100vh;
   overflow-x: hidden;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 
 /* Enforce Strict Typography Hierarchy */
@@ -322,4 +246,11 @@ html, body, button, input, select, textarea, [class*="font-sans"], .font-sans {
 .card-header-ref {
   text-align: center;
   margin-bottom: 12px;
+}
+
+/* Thai marks stacked above a letter (บั้ง, ที่, นี้) rise above the font's
+   ascent. A one-line label that hides overflow (truncate) would cut them
+   off, so give it a little room above and below. */
+.truncate {
+  padding-block: 0.15em;
 }
