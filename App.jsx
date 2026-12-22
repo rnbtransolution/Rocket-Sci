@@ -1,6 +1,6 @@
 import { FinanceReport } from './FinanceReport.jsx';
 import { useFinanceReport, txStamp } from './useFinanceReport.js';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { Fragment, useState, useEffect, useRef, useCallback } from 'react';
 import AdminLockScreen from './AdminLockScreen.jsx';
 import PasswordPanel from './PasswordPanel.jsx';
 import { useAdminDialog } from './AdminDialog.jsx';
@@ -1777,6 +1777,7 @@ export default function App() {
       activeMatch: (t) => t === 'logs',
       onClick: () => { setAdminTab('logs'); setTxStatusFilter('all'); },
       label: 'สรุปการเงินและธุรกรรม',
+      tileLines: ['สรุปการเงิน', 'และธุรกรรม'],
       icon: Database,
       section: 'การเงิน',
     },
@@ -2176,7 +2177,13 @@ export default function App() {
                             </span>
                           )}
                           <IconComp size={48} strokeWidth={1.6} style={{ color: item.color }} className="mb-1" />
-                          <span className="text-[15px] font-semibold leading-snug text-[#16191D]">{item.label}</span>
+                          <span className="text-[15px] font-semibold leading-snug text-[#16191D]">
+                            {/* Thai has no spaces between words: wrap a long name only
+                                between phrases, never inside one. */}
+                            {(item.tileLines || item.label.split(' ')).map((part, i) => (
+                              <Fragment key={i}>{i > 0 && (item.tileLines ? <wbr /> : ' ')}<span className="whitespace-nowrap">{part}</span></Fragment>
+                            ))}
+                          </span>
                           <span className="text-[12px] leading-snug text-[#5B636E]">{item.desc}</span>
                         </button>
                       );
