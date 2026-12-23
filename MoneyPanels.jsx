@@ -162,17 +162,17 @@ export function CorrectionPanel({ resultGroupField, run, ask, addToast, ui, onDo
         </button>
       </div>
       {rounds.length === 0 ? (
-        <p className="m-0 px-4 py-6 text-sm text-[#5B636E]">ยังไม่มีรอบที่แก้ได้</p>
+        <p className="m-0 px-4 py-6 text-sm text-[#526077]">ยังไม่มีรอบที่แก้ได้</p>
       ) : (
-        <div className="divide-y divide-[#E6E9ED]">
+        <div className="divide-y divide-[#E8EDF3]">
           {rounds.map((r) => (
             <div key={r.key} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-col">
-                <span className="text-sm font-medium text-[#16191D]">
+                <span className="text-sm font-medium text-[#0F172A]">
                   {r.name}
-                  {r.corrected && <span className={`${ui.chip} ml-2 bg-[#FDF1E1] text-[#8A4B00]`}>แก้ไขแล้ว</span>}
+                  {r.corrected && <span className={`${ui.chip} ml-2 bg-[#FFF7E6] text-[#92400E]`}>แก้ไขแล้ว</span>}
                 </span>
-                <span className="text-[12px] text-[#5B636E]">
+                <span className="text-[12px] text-[#526077]">
                   เวลาบิน <span className="font-mono">{r.finalTime}</span> วิ · {r.pairs} คู่ · ตัดสิน {clock(r.settledAt)} · แก้ได้ถึง {dayLabel(r.cutoff)} {clock(r.cutoff)}
                 </span>
               </div>
@@ -449,29 +449,29 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
     <div className="flex flex-col gap-5">
       <section className={`${ui.panel} p-4 grid grid-cols-1 sm:grid-cols-3 gap-4`}>
         <div className="flex flex-col gap-0.5">
-          <span className="text-[12px] text-[#5B636E]">ต้องโอนวันนี้</span>
-          <span className="font-mono tabular-nums text-xl font-medium text-[#16191D]">{fmt(totalToPay)} บาท</span>
-          <span className="text-[12px] text-[#5B636E]">{toPay.length} คน</span>
+          <span className="text-[12px] text-[#526077]">ต้องโอนวันนี้</span>
+          <span className="font-mono tabular-nums text-xl font-medium text-[#0F172A]">{fmt(totalToPay)} บาท</span>
+          <span className="text-[12px] text-[#526077]">{toPay.length} คน</span>
         </div>
         <div className="flex flex-col gap-0.5">
-          <span className="text-[12px] text-[#5B636E]">โอนแล้ววันนี้</span>
-          <span className="font-mono tabular-nums text-xl font-medium text-[#16191D]">{fmt(totalPaid)} บาท</span>
-          <span className="text-[12px] text-[#5B636E]">{sheet.paidToday.length} รายการ</span>
+          <span className="text-[12px] text-[#526077]">โอนแล้ววันนี้</span>
+          <span className="font-mono tabular-nums text-xl font-medium text-[#0F172A]">{fmt(totalPaid)} บาท</span>
+          <span className="text-[12px] text-[#526077]">{sheet.paidToday.length} รายการ</span>
           {sheet.paidTodayComplete === false && (
-            <span className="text-[12px] text-[#B42318]">ยอดวันนี้อาจไม่ครบ (บันทึกเริ่มหลังเที่ยงคืน หรือหาบางรายการไม่พบ)</span>
+            <span className="text-[12px] text-[#C81E1E]">ยอดวันนี้อาจไม่ครบ (บันทึกเริ่มหลังเที่ยงคืน หรือหาบางรายการไม่พบ)</span>
           )}
         </div>
         {sheet.reserved.length > 0 && (
           <div className="flex flex-col gap-0.5">
-            <span className="text-[12px] text-[#8A4B00]">จองแล้ว รอยืนยันโอน</span>
-            <span className="font-mono tabular-nums text-xl font-medium text-[#8A4B00]">{fmt(totalReserved)} บาท</span>
-            <span className="text-[12px] text-[#5B636E]">{sheet.reserved.length} รายการ</span>
+            <span className="text-[12px] text-[#92400E]">จองแล้ว รอยืนยันโอน</span>
+            <span className="font-mono tabular-nums text-xl font-medium text-[#92400E]">{fmt(totalReserved)} บาท</span>
+            <span className="text-[12px] text-[#526077]">{sheet.reserved.length} รายการ</span>
           </div>
         )}
         <div className="flex flex-col gap-0.5">
-          <span className="text-[12px] text-[#5B636E]">รอบโอน</span>
-          <span className="text-sm text-[#16191D]">ทุกวันหลัง 20:00 น.</span>
-          <span className="text-[12px] text-[#5B636E]">หลัง 20:00 แก้เวลาบินรอบก่อนหน้าไม่ได้แล้ว</span>
+          <span className="text-[12px] text-[#526077]">รอบโอน</span>
+          <span className="text-sm text-[#0F172A]">ทุกวันหลัง 20:00 น.</span>
+          <span className="text-[12px] text-[#526077]">หลัง 20:00 แก้เวลาบินรอบก่อนหน้าไม่ได้แล้ว</span>
         </div>
       </section>
 
@@ -482,7 +482,7 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse min-w-[640px]">
-            <thead className="border-b border-[#D9DDE2]">
+            <thead className="border-b border-[#DCE3EC]">
               <tr>
                 <th className={ui.th}>ผู้เล่น</th>
                 <th className={ui.th}>บัญชีรับเงิน</th>
@@ -490,14 +490,14 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
                 <th className={ui.th}></th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E6E9ED]">
+            <tbody className="divide-y divide-[#E8EDF3]">
               {toPay.length === 0 ? (
-                <tr><td colSpan={4} className="py-10 text-center text-sm text-[#5B636E]">ไม่มีผู้เล่นที่มียอดค้าง</td></tr>
+                <tr><td colSpan={4} className="py-10 text-center text-sm text-[#526077]">ไม่มีผู้เล่นที่มียอดค้าง</td></tr>
               ) : toPay.map((p) => (
                 <tr key={p.playerId}>
                   <td className={ui.td}>
                     <div className="font-medium">{p.name}</div>
-                    <div className="text-[12px] text-[#8A929D] font-mono">{p.playerId}</div>
+                    <div className="text-[12px] text-[#64748B] font-mono">{p.playerId}</div>
                   </td>
                   <td className={ui.td}>
                     {p.hasAccount ? (
@@ -505,20 +505,20 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
                         {/* Masked here; the full number is shown after "เริ่มโอน". */}
                         <div>
                           <div>{p.bankName} <span className="font-mono">{p.accountNumber}</span></div>
-                          <div className="text-[12px] text-[#5B636E]">{p.accountName}</div>
+                          <div className="text-[12px] text-[#526077]">{p.accountName}</div>
                         </div>
                         {p.bankFlag === 'changed' && (
-                          <div className="text-[12px] text-[#B42318]">
-                            <span className={`${ui.chip} bg-[#F6D7D3] text-[#B42318]`}>เปลี่ยนบัญชี {when(p.bankUpdatedAt)}</span>
+                          <div className="text-[12px] text-[#C81E1E]">
+                            <span className={`${ui.chip} bg-[#FDDADA] text-[#A31616]`}>เปลี่ยนบัญชี {when(p.bankUpdatedAt)}</span>
                             <span className="ml-1.5">เดิม {p.previousBank?.bankName} <span className="font-mono">{p.previousBank?.accountNumber}</span></span>
                           </div>
                         )}
                         {p.bankFlag === 'new' && (
-                          <span className={`${ui.chip} bg-[#FBE5C6] text-[#8A4B00] self-start`}>บัญชีใหม่ {when(p.bankUpdatedAt)}</span>
+                          <span className={`${ui.chip} bg-[#FDE9C0] text-[#92400E] self-start`}>บัญชีใหม่ {when(p.bankUpdatedAt)}</span>
                         )}
                       </div>
                     ) : (
-                      <span className={`${ui.chip} bg-[#F6D7D3] text-[#B42318]`}>ยังไม่แจ้งบัญชี</span>
+                      <span className={`${ui.chip} bg-[#FDDADA] text-[#A31616]`}>ยังไม่แจ้งบัญชี</span>
                     )}
                   </td>
                   <td className={`${ui.td} text-right font-mono tabular-nums font-semibold`}>{fmt(p.balance)}</td>
@@ -535,12 +535,12 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
       </section>
 
       {sheet.reserved.length > 0 && (
-        <section aria-labelledby="reserved-title" className={`${ui.panel} border-[#E8C48F]`}>
+        <section aria-labelledby="reserved-title" className={`${ui.panel} border-[#F3CB82]`}>
           <div className={ui.panelHead}>
             <h2 id="reserved-title" className={ui.h2}>จองยอดแล้ว รอโอน</h2>
             <span className={ui.sub}>แต้มหักไว้แล้ว รายการที่ค้างเกิน 24 ชม. ต้องตรวจกับบัญชีธนาคาร</span>
           </div>
-          <div className="divide-y divide-[#E6E9ED]">
+          <div className="divide-y divide-[#E8EDF3]">
             {sheet.reserved.map((t) => {
               const age = hoursSince(t.sendingAt || t.createdAt);
               const old = age >= 24;
@@ -548,10 +548,10 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
                 <div key={t.id} className="px-4 py-2.5 flex flex-wrap items-center gap-3 text-sm">
                   <span className="flex-1 min-w-[180px]">
                     <span className="font-medium">{t.name}</span>
-                    <span className="block text-[12px] text-[#5B636E]">
+                    <span className="block text-[12px] text-[#526077]">
                       {t.destination?.bankName} <span className="font-mono">{t.destination?.accountNumber}</span>
                     </span>
-                    <span className={`block text-[12px] ${old ? 'text-[#B42318] font-semibold' : age >= 12 ? 'text-[#8A4B00]' : 'text-[#5B636E]'}`}>
+                    <span className={`block text-[12px] ${old ? 'text-[#C81E1E] font-semibold' : age >= 12 ? 'text-[#92400E]' : 'text-[#526077]'}`}>
                       {t.status === 'sending'
                         ? `กำลังโอนโดย ${t.mine ? 'หน้าจอนี้' : t.sendingBy} · ${when(t.sendingAt)}`
                         : `จองเมื่อ ${when(t.createdAt)}`}
@@ -583,16 +583,16 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
       )}
 
       {negative.length > 0 && (
-        <section aria-labelledby="neg-title" className={`${ui.panel} border-[#E7B4AE]`}>
+        <section aria-labelledby="neg-title" className={`${ui.panel} border-[#F5B5B5]`}>
           <div className={ui.panelHead}>
             <h2 id="neg-title" className={ui.h2}>ยอดติดลบ (จากการแก้ผล)</h2>
             <span className={ui.sub}>เล่นต่อไม่ได้จนกว่าจะเติมเครดิต</span>
           </div>
-          <div className="divide-y divide-[#E6E9ED]">
+          <div className="divide-y divide-[#E8EDF3]">
             {negative.map((p) => (
               <div key={p.playerId} className="px-4 py-2.5 flex items-center justify-between text-sm">
-                <span>{p.name} <span className="text-[#8A929D] font-mono text-[12px]">{p.playerId}</span></span>
-                <span className="font-mono tabular-nums text-[#B42318] font-semibold">{fmt(p.balance)} pt</span>
+                <span>{p.name} <span className="text-[#64748B] font-mono text-[12px]">{p.playerId}</span></span>
+                <span className="font-mono tabular-nums text-[#C81E1E] font-semibold">{fmt(p.balance)} pt</span>
               </div>
             ))}
           </div>
@@ -604,11 +604,11 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
           <div className={ui.panelHead}>
             <h2 id="paid-title" className={ui.h2}>โอนแล้ววันนี้</h2>
           </div>
-          <div className="divide-y divide-[#E6E9ED]">
+          <div className="divide-y divide-[#E8EDF3]">
             {sheet.paidToday.map((t) => (
               <div key={t.id} className="px-4 py-2.5 flex items-center justify-between text-sm">
-                <span className="text-[#8A929D] font-mono">{t.paidAt ? clock(t.paidAt) : t.timestamp}</span>
-                <span className="flex-1 px-3">{t.name}{t.receiptRef ? <span className="ml-2 text-[12px] text-[#8A929D] font-mono">อ้างอิง {t.receiptRef}</span> : null}</span>
+                <span className="text-[#64748B] font-mono">{t.paidAt ? clock(t.paidAt) : t.timestamp}</span>
+                <span className="flex-1 px-3">{t.name}{t.receiptRef ? <span className="ml-2 text-[12px] text-[#64748B] font-mono">อ้างอิง {t.receiptRef}</span> : null}</span>
                 <span className="font-mono tabular-nums">{fmt(t.amount)} บาท</span>
               </div>
             ))}
