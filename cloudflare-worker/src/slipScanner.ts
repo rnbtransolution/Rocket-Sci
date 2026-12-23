@@ -77,7 +77,19 @@ export type SlipScanResult =
        * credited, and not left for an admin to approve.
        */
       invalid?: boolean;
+      /**
+       * Slip2Go found no QR in the picture (code 400001). Thai bank slips
+       * always carry one, so this is an ordinary photo or a cropped slip:
+       * not a deposit, nothing for an admin to approve.
+       */
+      notSlip?: boolean;
     };
+
+/** Slip2Go "QR Code is missing." (sent with HTTP 400). */
+const NO_QR_CODE = '400001';
+/** Slip2Go "QR Code is not support.": some other QR, possibly a wallet slip. */
+const OTHER_QR_CODE = '200406';
+
 
 const SLIP_API_URL = 'https://connect.slip2go.com/api/verify-slip/qr-base64/info';
 /** GAS rejects slips older than this. Kept identical. */
@@ -270,6 +282,17 @@ async function downloadSlipImage(messageId: string, env: Env): Promise<{ base64:
   return { base64: btoa(binary), mimeType };
 }
 
+/** The answer for a picture without a slip QR. */
+function noSlipQr(): SlipScanResult {
+  return {
+    ok: false,
+    escalate: true,
+    notSlip: true,
+    message: 'หากโอนเงินแล้ว ส่งสลิปเต็มใบจากแอปธนาคาร ให้เห็น QR ชัด\nถ้ายังไม่ได้ พิมพ์แจ้งแอดมินในแชตนี้',
+    detail: 'No slip QR in the picture: not a bank slip',
+  };
+}
+
 /**
  * Read a slip image and return what it proves, or why it cannot be trusted.
  * Never throws — every failure mode is returned so the caller can escalate.
@@ -338,10 +361,14 @@ export async function scanSlipImage(
 
   if (!response.ok) {
     let detail = responseText.slice(0, 300) || `HTTP ${response.status}`;
+    let errorCode = '';
     try {
       const parsed = JSON.parse(responseText);
+      errorCode = String(parsed?.code ?? '');
       detail = parsed?.error?.message || parsed?.message || detail;
     } catch { /* keep the raw text */ }
+
+    if (errorCode === NO_QR_CODE) return noSlipQr();
 
     // Bangkok Bank publishes transfers late; that is a bank-side delay, not a
     // bad slip. GAS has a dedicated message for it, and it is worth keeping —
@@ -413,6 +440,8 @@ export async function scanSlipImage(
     };
   }
 
+  if (code === NO_QR_CODE) return noSlipQr();
+
   if (!isSuccess) {
     const apiMessage = String(payload?.message || payload?.error?.message || '').trim();
     const unreadable = payload?.code === '200500' || /QR|อ่านไม่|ไม่พบข้อมูลสลิป/i.test(apiMessage);
@@ -422,7 +451,8 @@ export async function scanSlipImage(
     return {
       ok: false,
       escalate: true,
-      retryable: true,
+      // Another kind of QR will not turn into a bank slip in ten minutes.
+      retryable: code !== OTHER_QR_CODE,
       message: unreadable
         ? 'สแกนสลิปไม่ผ่าน: ไม่พบข้อมูลในระบบธนาคาร หรือ QR ไม่ชัด\nส่งให้แอดมินตรวจแล้ว'
         : `สแกนสลิปไม่ผ่าน: ${apiMessage || 'ยืนยันสลิปนี้ไม่ได้'}\nส่งให้แอดมินตรวจแล้ว`,
