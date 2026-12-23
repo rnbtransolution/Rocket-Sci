@@ -335,7 +335,7 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
       msgType === 'text'
         ? (event.message?.text || '').trim()
         : msgType === 'image'
-          ? '[รูปภาพ — สลิปโอนเงิน]'
+          ? '[รูปภาพ]'
           : `[${msgType}]`;
     const evtTime = new Date(event.timestamp || Date.now()).toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok',
       hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
@@ -1564,8 +1564,8 @@ async function cancelOrder(
  * created a transaction with `requestedAmount: 1000` hardcoded and always
  * escalated it to an admin.
  *
- * Every failure path lands in the Admin Console with the reason attached, so a
- * slip the scanner cannot read is still a deposit the operator can settle —
+ * A picture without a slip QR is not a deposit and is left out. Every other
+ * failure lands in the Admin Console with the reason attached, so a slip the scanner cannot read is still a deposit the operator can settle —
  * the player is never left with money transferred and nothing to show for it.
  */
 async function handleSlipUpload(
@@ -1634,19 +1634,26 @@ async function handleSlipUpload(
     );
   };
 
-  // Scanning is a network round-trip to the slip provider; acknowledge the
-  // player first so the reply token is not left to expire on a slow response.
-  await deliverPrivateNotice(
-    userId,
-    replyToken,
-    groupId,
-    generateNoticeFlex('กำลังตรวจสลิป', 'ระบบกำลังอ่านสลิป รอสักครู่', 'warning'),
-    env,
-    profile.displayName,
-    ctx
-  );
+  // Scanning takes a few seconds. In the private chat LINE's own "typing"
+  // animation shows meanwhile, not a message: the reply token works once and
+  // replies are free, while a push counts against the monthly quota. Spending
+  // the token on "checking…" meant the result was lost once the quota ran out.
+  if (!groupId) await showTyping(userId, env);
 
   const scan = await scanSlipImage(messageId, env);
+
+  // Not a slip: no deposit entry, no re-checks. A picture sent in the player's
+  // own chat stays there for the admin to see.
+  if (!scan.ok && scan.notSlip) {
+    if (!groupId) {
+      await deliverPrivateNotice(
+        userId, replyToken, groupId,
+        generateNoticeFlex('ไม่พบ QR ของสลิปในรูปนี้', scan.message, 'info'),
+        env, profile.displayName, ctx
+      );
+    }
+    return;
+  }
 
   if (!scan.ok) {
     if (scan.retryable && messageId) {
@@ -1836,7 +1843,7 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
 
   const scan = await scanSlipImage(String(tx.messageId), env, Number(tx.createdAt) || now);
 
-  if (!scan.ok && scan.invalid) {
+  if (!scan.ok && (scan.invalid || scan.notSlip)) {
     const closed = await ledger(env, {
       transactions: [{
         id: tx.id,
@@ -1844,7 +1851,7 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
         expectStatusNotIn: ['success', 'rejected'],
         patch: {
           status: 'rejected',
-          slipInvalid: true,
+          ...(scan.invalid ? { slipInvalid: true } : {}),
           reviewReason: `${label}: ${scan.detail}`,
           slipRetry: { attempts },
           ...(scan.refCode ? { slipRef: scan.refCode } : {}),
@@ -1853,7 +1860,8 @@ async function retryOneSlip(tx: Transaction, env: Env, ctx: ExecutionContext | u
     }, ctx);
     const line = String(tx.lineUserId || '');
     if (closed.ok && line.startsWith('U')) {
-      await pushToLine(line, generateNoticeFlex('สลิปไม่ถูกต้อง · ไม่เติมเครดิต', scan.message, 'error'), env).catch(() => null);
+      await pushToLine(line, generateNoticeFlex(
+        scan.notSlip ? 'ไม่พบ QR ของสลิปในรูปนี้' : 'สลิปไม่ถูกต้อง · ไม่เติมเครดิต', scan.message, scan.notSlip ? 'info' : 'error'), env).catch(() => null);
     }
     return false;
   }
@@ -4112,6 +4120,16 @@ export async function pushToLine(to: string, payload: any, env: Env, opts: { ski
     } catch (_) {}
     return { success: false, error: err?.message || 'Network exception' };
   }
+}
+
+/** LINE's typing animation in a one-to-one chat. Not a message, no quota; failing is harmless. */
+async function showTyping(userId: string, env: Env): Promise<void> {
+  await fetch('https://api.line.me/v2/bot/chat/loading/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` },
+    body: JSON.stringify({ chatId: userId, loadingSeconds: 20 }),
+    signal: AbortSignal.timeout(3000),
+  }).catch(() => null);
 }
 
 async function deliverPrivateNotice(

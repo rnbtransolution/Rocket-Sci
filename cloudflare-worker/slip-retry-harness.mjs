@@ -76,6 +76,9 @@ const mf = new Miniflare({
       if (!s || s.mode === 'pending') {
         return Response.json({ code: '200404', message: 'Slip not found' });
       }
+      // Slip2Go's documented answers for a picture without a slip QR, and with another QR.
+      if (s.mode === 'noQr') return Response.json({ code: '400001', message: 'QR Code is missing.' }, { status: 400 });
+      if (s.mode === 'otherQr') return Response.json({ code: '200406', message: 'QR Code is not support.', data: { referenceId: 'x' } });
       if (s.mode === 'bblPending') {
         return Response.json({ message: 'Bangkok Bank transaction is pending, please try again later' }, { status: 400 });
       }
@@ -107,10 +110,10 @@ const rpc = async (functionName, args = []) => {
   return j?.data || j;
 };
 let seq = 0;
-const sendSlip = async (userId, messageId) => {
+const sendSlip = async (userId, messageId, groupId = '') => {
   const body = JSON.stringify({ destination: 'G1', events: [{
     type: 'message', replyToken: `${++seq}`.padStart(64, 'r'), webhookEventId: `ev_${seq}`,
-    source: { type: 'user', userId }, timestamp: Date.now(), message: { id: messageId, type: 'image' },
+    source: groupId ? { type: 'group', groupId, userId } : { type: 'user', userId }, timestamp: Date.now(), message: { id: messageId, type: 'image' },
   }] });
   const sig = createHmac('sha256', CH).update(body).digest('base64');
   await (await mf.dispatchFetch('http://localhost/webhook', {
@@ -338,6 +341,69 @@ try {
     check('  and an admin can approve it', okd?.success === true && (await balanceOf(U11)) === 200, JSON.stringify(okd));
     const k = await slipTo({});
     check('  the KBank account beside it still credits', k?.status === 'success' && (await balanceOf(U11)) === 300, `${JSON.stringify(k)} balance=${await balanceOf(U11)}`);
+  }
+
+  // ── 11c: a picture that is not a slip ──
+  console.log('\n11c. Pictures that are not slips');
+  {
+    const U12 = 'U0123456789abcdef0123456789abcd12';
+    const listLen = async () => (await dash()).transactions.length;
+    const before = await listLen();
+    let mark = pushes.length;
+    const p1 = '641930000000000201';
+    slips.set(p1, { mode: 'noQr' });
+    await sendSlip(U12, p1);
+    check('no QR: no deposit entry for the admin', !(await txOf(p1)) && (await listLen()) === before, JSON.stringify(await txOf(p1)));
+    const said = pushes.slice(mark).map(pushText).join();
+    check('  the player is told it is not a slip, and what to do if it was', /ไม่พบ QR ของสลิป/.test(said) && /สลิปเต็มใบ/.test(said), said.slice(0, 300));
+    check('  and not told to wait for the bank or an admin', !/รอธนาคารยืนยัน|รอแอดมินตรวจ/.test(said));
+    for (const min of [2, 5, 10]) await cronAt(Date.now() + min * MIN);
+    check('  scanned once, never re-checked', slipCalls.get(p1) === 1, `calls=${slipCalls.get(p1)}`);
+    const dm = await rpc('getDmThread', [U12, false]);
+    check('  the picture is still in the player chat for the admin', JSON.stringify(dm).includes(p1), JSON.stringify(dm).slice(0, 200));
+
+    const free = (from) => pushes.length === from + 1 && Boolean(pushes[from].replyToken);
+    check('  answered with the one free reply, no push', free(mark), JSON.stringify(pushes.slice(mark)).slice(0, 200));
+
+    // Real slip straight after: credited as usual.
+    mark = pushes.length;
+    const p2 = '641930000000000202';
+    slips.set(p2, { mode: 'ok', ref: '2026122300020000000000202', amount: 100 });
+    await sendSlip(U12, p2);
+    check('a real slip afterwards still credits', (await balanceOf(U12)) === 100, `balance=${await balanceOf(U12)}`);
+
+    check('  the credited card is the one free reply, no push', free(mark) && /เงินเข้า/.test(pushText(pushes[mark])), JSON.stringify(pushes.slice(mark)).slice(0, 200));
+
+    // Another kind of QR may be a wallet slip: a person looks, but no re-checks.
+    const p3 = '641930000000000203';
+    slips.set(p3, { mode: 'otherQr' });
+    await sendSlip(U12, p3);
+    const t3q = await txOf(p3);
+    check('picture with another kind of QR waits for an admin, without re-checks', t3q?.status === 'escalated' && !t3q.slipRetry, JSON.stringify(t3q));
+
+    // First check never reached the picture; the re-check finds it is no slip.
+    const p4 = '641930000000000204';
+    slips.set(p4, { mode: 'pending' });
+    await sendSlip(U12, p4);
+    const t4q = await txOf(p4);
+    slips.set(p4, { mode: 'noQr' });
+    await cronAt(t4q.createdAt + 2 * MIN);
+    const t4r = await txOf(p4);
+    check('found to be no slip on a re-check: closed, nothing credited', t4r?.status === 'rejected' && (await balanceOf(U12)) === 100, JSON.stringify(t4r));
+
+    // A photo posted in the betting group: nobody is messaged about it.
+    const G = 'C0123456789abcdef0123456789abcdef';
+    await rpc('adminApproveGroup', [G]);
+    const p5 = '641930000000000205';
+    slips.set(p5, { mode: 'noQr' });
+    mark = pushes.length;
+    await sendSlip(U12, p5, G);
+    check('group photo was looked at', slipCalls.get(p5) === 1, `calls=${slipCalls.get(p5)}`);
+    check('  no entry and no message', !(await txOf(p5)) && pushes.length === mark, JSON.stringify(pushes.slice(mark)).slice(0, 300));
+    const p6 = '641930000000000206';
+    slips.set(p6, { mode: 'ok', ref: '2026122300020000000000206', amount: 50 });
+    await sendSlip(U12, p6, G);
+    check('  a real slip posted in the group still credits', (await balanceOf(U12)) === 150, `balance=${await balanceOf(U12)}`);
   }
 
   // ── 12: one-time backfills for data from before the change ──
