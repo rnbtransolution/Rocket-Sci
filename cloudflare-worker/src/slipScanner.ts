@@ -165,17 +165,45 @@ export function receiverMatches(masked: string, configured: string): boolean {
 /**
  * Banks we can check a receiver for: Slip2Go's accountType code for its
  * checkReceiver condition, and the bank id slips carry (receiver.bank.id).
- * A deposit account at a bank not listed here is never auto-credited.
+ * These are all 29 receiving banks in Slip2Go's API guide (Dec 2026). A
+ * deposit account at a bank not listed here is never auto-credited.
+ * Keep autoSlip in the console's bankList.js the same.
  */
 const RECEIVER_BANKS: Array<{ match: RegExp; accountType: string; bankId: string }> = [
-  { match: /กสิกร|kbank|kasikorn/i, accountType: '01004', bankId: '004' },
+  { match: /กสิกร|\bkbank\b|kasikorn/i, accountType: '01004', bankId: '004' },
   { match: /กรุงไทย|ktb|krungthai/i, accountType: '01006', bankId: '006' },
-  { match: /ไทยพาณิชย์|scb|siam commercial/i, accountType: '01014', bankId: '014' },
-  { match: /กรุงเทพ|bbl|bangkok bank/i, accountType: '01002', bankId: '002' },
+  { match: /ไทยพาณิชย์|\bscb\b|siam commercial/i, accountType: '01014', bankId: '014' },
+  { match: /กรุงเทพ|\bbbl\b|bangkok ?bank/i, accountType: '01002', bankId: '002' },
+  { match: /กรุงศรี|\bbay\b|krungsri|ayudhya/i, accountType: '01025', bankId: '025' },
+  { match: /ทหารไทย|ธนชาต|ทีทีบี|\bttb\b|\btmb\b|thanachart/i, accountType: '01011', bankId: '011' },
+  { match: /ออมสิน|\bgsb\b|government savings/i, accountType: '01030', bankId: '030' },
+  { match: /ธ\.?\s?ก\.?\s?ส|เพื่อการเกษตร|\bbaac\b/i, accountType: '01034', bankId: '034' },
+  { match: /อาคารสงเคราะห์|ธอส|\bghb\b|government housing/i, accountType: '01033', bankId: '033' },
+  { match: /อิสลาม|\bibank\b|islamic bank/i, accountType: '01066', bankId: '066' },
+  { match: /ซีไอเอ็มบี|\bcimb\b/i, accountType: '01022', bankId: '022' },
+  { match: /ยูโอบี|\buob\b|united overseas/i, accountType: '01024', bankId: '024' },
+  { match: /แลนด์|\blhb?\b|\blh bank\b|land and houses/i, accountType: '01073', bankId: '073' },
+  { match: /เกียรตินาคิน|\bkkp\b|kiatnakin/i, accountType: '01069', bankId: '069' },
+  { match: /ทิสโก|\btisco\b/i, accountType: '01067', bankId: '067' },
+  { match: /ไทยเครดิต|\btcrb\b|thai credit/i, accountType: '01071', bankId: '071' },
+  { match: /คลิกซ์|\bclicx\b/i, accountType: '01088', bankId: '088' },
+  { match: /ธพว|\bsme\b/i, accountType: '01098', bankId: '098' },
+  { match: /ไอซีบีซี|\bicbc\b/i, accountType: '01070', bankId: '070' },
+  { match: /แห่งประเทศจีน|\bboc\b|bank of china/i, accountType: '01052', bankId: '052' },
+  { match: /สแตนดาร์ดชาร์เตอร์ด|\bscbt\b|standard chartered/i, accountType: '01020', bankId: '020' },
+  { match: /ซิตี้|\bciti/i, accountType: '01017', bankId: '017' },
+  { match: /เอชเอสบีซี|\bhsbc\b/i, accountType: '01031', bankId: '031' },
+  { match: /มิซูโฮ|\bmizuho\b/i, accountType: '01039', bankId: '039' },
+  { match: /ซูมิโตโม|\bsmbc\b|sumitomo/i, accountType: '01018', bankId: '018' },
+  { match: /เจพีมอร์แกน|\bjpm|jp ?morgan/i, accountType: '01008', bankId: '008' },
+  { match: /ดอยซ์|deutsche/i, accountType: '01032', bankId: '032' },
+  { match: /บีเอ็นพี|\bbnp/i, accountType: '01045', bankId: '045' },
+  { match: /อินเดียนโอเวอร์ซีส์|\biob\b|indian overseas/i, accountType: '01029', bankId: '029' },
 ];
+/** The one bank a saved name means. None, or more than one, is not guessed at. */
 export function receiverBankOf(bankName: string): { accountType: string; bankId: string } | null {
-  const hit = RECEIVER_BANKS.find((b) => b.match.test(String(bankName || '')));
-  return hit ? { accountType: hit.accountType, bankId: hit.bankId } : null;
+  const hits = RECEIVER_BANKS.filter((b) => b.match.test(String(bankName || '')));
+  return hits.length === 1 ? { accountType: hits[0].accountType, bankId: hits[0].bankId } : null;
 }
 
 /**
@@ -196,15 +224,20 @@ export function receiverDefinitelyOther(
   return sameWidth.length > 0 && !sameWidth.some((a) => receiverMatches(m, a.accountNumber));
 }
 
-/** Our deposit accounts that can be checked: digits, bank code and bank id. */
-async function checkableAccounts(env: Env): Promise<Array<{ accountNumber: string; accountType: string; bankId: string }>> {
+/**
+ * Our deposit accounts that can be checked: digits, bank code and bank id.
+ * `complete` is false when a saved account had to be left out: a slip that
+ * fits none of the others may then still have been paid to us.
+ */
+async function checkableAccounts(env: Env): Promise<{ ours: Array<{ accountNumber: string; accountType: string; bankId: string }>; complete: boolean }> {
   const bank = await getBankSettings(env).catch(() => null);
-  if (!bank || !bank.configured) return [];
-  return (bank.accounts || [])
-    .filter(Boolean)
+  if (!bank || !bank.configured) return { ours: [], complete: false };
+  const saved = (bank.accounts || []).filter(Boolean);
+  const ours = saved
     .map((a: any) => ({ a, b: receiverBankOf(a.bankName) }))
     .filter(({ a, b }) => b && String(a.accountNumber || '').replace(/\D/g, '').length >= 6)
     .map(({ a, b }) => ({ accountNumber: String(a.accountNumber).replace(/\D/g, ''), accountType: b!.accountType, bankId: b!.bankId }));
+  return { ours, complete: ours.length === saved.length };
 }
 
 /** Slip2Go answers 200000 "Slip found." or 200200 "Slip is valid." for a real transfer. */
@@ -275,7 +308,7 @@ export async function scanSlipImage(
   // answers 200200 "Slip is valid" only when a listed receiver matched, and
   // 200401 when none did. Without a checkable account nothing is sent and
   // the slip cannot be auto-credited (guard 5 below).
-  const ours = await checkableAccounts(env);
+  const { ours, complete } = await checkableAccounts(env);
   const checkCondition = ours.length > 0
     ? { checkReceiver: ours.map((a) => ({ accountType: a.accountType, accountNumber: a.accountNumber })) }
     : undefined;
@@ -355,12 +388,13 @@ export async function scanSlipImage(
   // The provider says the receiver is not one of ours. If the slip agrees,
   // the slip is invalid: no credit, no admin approval. If the slip looks like
   // ours after all (e.g. the provider wanted the number in another format),
-  // the two disagree and an admin checks it against the bank statement.
+  // the two disagree and an admin checks it against the bank statement. The
+  // same goes when one of our accounts could not be part of the check.
   if (code === '200401') {
     const ref = String(data?.transRef || '').trim();
     const rc = extractReceiver(data);
     const shown = `${rc.account || 'no account'} bank ${rc.bankId || '?'} ${rc.name}`;
-    if (receiverDefinitelyOther(rc, ours)) {
+    if (complete && receiverDefinitelyOther(rc, ours)) {
       return {
         ok: false,
         escalate: true,

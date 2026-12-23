@@ -308,6 +308,38 @@ try {
   await sendSlip(U8, m9);
   check('slip dated 3 h ahead is held', (await balanceOf(U8)) === 0 && /in the future/.test((await txOf(m9))?.reviewReason || ''));
 
+  // ── 11b: deposit account at a bank outside the first four ──
+  console.log('\n11b. Deposit accounts at other banks Slip2Go can check, and one it cannot');
+  {
+    const U11 = 'U0123456789abcdef0123456789abcd11';
+    let n = 0;
+    const slipTo = async (s) => {
+      const id = `6419300000000001${String(++n).padStart(2, '0')}`;
+      slips.set(id, { mode: 'ok', ref: `20261223000100000000001${String(n).padStart(2, '0')}`, amount: 100, ...s });
+      await sendSlip(U11, id);
+      // A slip credited at once is stored under its bank reference.
+      const ref = slips.get(id).ref;
+      return (await dash()).transactions.find((t) => t.messageId === id || t.slipRef === id || t.slipRef === ref);
+    };
+    const gsb = { receiverType: '01030', receiverBankId: '030', receiverFull: '020123456789' };
+    await rpc('adminSetBankDetails', ['ออมสิน', '020123456789', 'บจก. ทดสอบ', '', 1]);
+    const g1 = await slipTo({ ...gsb, receiver: 'xxxx-xxxx-6789' });
+    check('GSB account: slip credited once, 100', g1?.status === 'success' && (await balanceOf(U11)) === 100, `${JSON.stringify(g1)} balance=${await balanceOf(U11)}`);
+    check('  Slip2Go was asked about both accounts', lastCondition?.length === 2 && lastCondition.some((c) => c.accountType === '01030' && c.accountNumber === '020123456789'), JSON.stringify(lastCondition));
+    const g2 = await slipTo({ ...gsb, receiver: 'xxxx-xxxx-1111', receiverFull: '020999991111' });
+    check('  slip to a stranger at GSB is rejected', g2?.status === 'rejected' && g2.slipInvalid === true, JSON.stringify(g2));
+    const g3 = await slipTo({ ...gsb, receiver: 'xxx-x-x6789-x' });
+    check('  GSB mask of another width is held, not guessed', g3?.status === 'escalated' && !g3.slipInvalid, JSON.stringify(g3));
+
+    await rpc('adminSetBankDetails', ['เอ็มยูเอฟจี', '1234567890', 'บจก. ทดสอบ', '', 1]);
+    const mufg = await slipTo({ receiverType: 'none', receiverBankId: '010', receiverFull: '1234567890', receiver: 'xxx-x-x6789-x' });
+    check('account at a bank Slip2Go cannot check: held for an admin, not rejected', mufg?.status === 'escalated' && !mufg.slipInvalid, JSON.stringify(mufg));
+    const okd = await rpc('adminApproveTransaction', [mufg.id, 100, mufg.slipRef]);
+    check('  and an admin can approve it', okd?.success === true && (await balanceOf(U11)) === 200, JSON.stringify(okd));
+    const k = await slipTo({});
+    check('  the KBank account beside it still credits', k?.status === 'success' && (await balanceOf(U11)) === 300, `${JSON.stringify(k)} balance=${await balanceOf(U11)}`);
+  }
+
   // ── 12: one-time backfills for data from before the change ──
   console.log('\n12. Backfill: aliases for old slip claims, permanent records for old entries');
   {
