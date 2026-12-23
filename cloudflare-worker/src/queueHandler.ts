@@ -243,7 +243,66 @@ export async function processLineEvent(event: LineEvent, env: Env, ctx?: Executi
     await handleLineEvent(event, env, ctx);
   } finally {
     if (event.replyToken) DM_REPLY_TARGETS.delete(event.replyToken);
+    // A player first seen in the group keeps a placeholder name when LINE
+    // would not give the bot their profile (not a friend of the OA yet). Once
+    // they deal with the OA one to one (add it, deposit, any DM), ask again.
+    if (dmUser && event.type !== 'unfollow') {
+      const task = refreshPlaceholderName(dmUser, env, ctx, event.type === 'follow').catch(() => {});
+      if (ctx) ctx.waitUntil(task); else await task;
+    }
   }
+}
+
+/**
+ * The names the bot gives a player before it knows their LINE name:
+ * "ผู้เล่น #ABCD" (registration) and a bare "ผู้เล่น" (older copies).
+ */
+export function isPlaceholderName(name: unknown): boolean {
+  const n = String(name ?? '').trim();
+  return n === '' || /^ผู้เล่น(?:\s*#[0-9A-Za-z]{1,8})?$/.test(n);
+}
+
+/** When a player's placeholder name was last looked up, per Worker instance. */
+const NAME_REFRESH_TRIED = new Map<string, number>();
+const NAME_REFRESH_GAP_MS = 10 * 60 * 1000;
+const NAME_REFRESH_MAX_TRACKED = 5000;
+
+/**
+ * Replace a player's placeholder name with their LINE display name. Only a
+ * placeholder is ever replaced: a name an admin typed in stays (ifNameIs),
+ * and so does a payout account changed meanwhile (expectAccount). Looked up
+ * at most once per NAME_REFRESH_GAP_MS per player unless `force` (the player
+ * has just added the OA). Never creates a player. Returns the new name, or
+ * null when nothing changed.
+ */
+export async function refreshPlaceholderName(
+  userId: string, env: Env, ctx?: ExecutionContext, force = false
+): Promise<string | null> {
+  if (!userId || !userId.startsWith('U') || !env.LINE_CHANNEL_ACCESS_TOKEN) return null;
+  const now = Date.now();
+  const last = NAME_REFRESH_TRIED.get(userId);
+  if (!force && last !== undefined && now - last < NAME_REFRESH_GAP_MS) return null;
+  if (NAME_REFRESH_TRIED.size >= NAME_REFRESH_MAX_TRACKED) NAME_REFRESH_TRIED.clear();
+  NAME_REFRESH_TRIED.set(userId, now);
+
+  const profile = await storedProfileOf(env, undefined, userId);
+  if (!profile || !isPlaceholderName(profile.displayName)) return null;
+  const placeholder = String(profile.displayName ?? '');
+
+  const r = await fetch(`https://api.line.me/v2/bot/profile/${userId}`, {
+    headers: { Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}` },
+  });
+  if (!r.ok) return null;
+  const data = (await r.json().catch(() => null)) as any;
+  const lineName = typeof data?.displayName === 'string' ? data.displayName.trim() : '';
+  if (!lineName || isPlaceholderName(lineName)) return null;
+
+  const res = await updatePlayerFields(env, userId, {
+    displayName: lineName,
+    ifNameIs: placeholder,
+    expectAccount: accountRefOf(profile),
+  }, ctx);
+  return res.ok ? lineName : null;
 }
 
 async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContext): Promise<void> {
