@@ -38,7 +38,8 @@ import {
 import { CorrectionPanel, PayoutPanel } from './MoneyPanels.jsx';
 import ChatPanel from './ChatPanel.jsx';
 import SlipReviewModal from './SlipReviewModal.jsx';
-import { BankLogo, BankName, BankPicker } from './BankPicker.jsx';
+import { AccountSummary, BankLogo, BankName, BankPicker } from './BankPicker.jsx';
+import { accountProblem } from './bankList.js';
 import { bankOf } from './banks.js';
 import { storedBankRef, isWithdrawalTx } from './slipRefs.js';
 import { applyPlayerEdit, editedBalance } from './playerEdit.js';
@@ -446,6 +447,20 @@ export default function App() {
   }, [adminAuthenticated]);
 
   const handleSavePaymentBank = async () => {
+    const isLive = bankIndex === activeBank;
+    const ok = await ask({
+      title: `บันทึกบัญชี ${bankIndex + 1}: ตรวจให้ตรงกับสมุดบัญชี`,
+      body: (
+        <AccountSummary
+          {...paymentBank}
+          previous={bankSlots[bankIndex]?.accountNumber}
+          note={isLive ? 'ผู้เล่นที่กดฝากเงินใน LINE จะเห็นบัญชีนี้ทันที' : 'ยังไม่แสดงใน LINE จนกว่าจะกด “ใช้บัญชีนี้รับเงิน”'}
+        />
+      ),
+      confirmLabel: 'ถูกต้อง บันทึก',
+      cancelLabel: 'กลับไปแก้',
+    });
+    if (!ok) return;
     setPaymentBankSaving(true);
     try {
       const res = await runBackendFunction('adminSetBankDetails', [
@@ -1864,6 +1879,9 @@ export default function App() {
     td: 'py-3 px-3 text-sm text-[#0F172A] whitespace-nowrap',
     chip: 'inline-flex items-center px-2 py-0.5 rounded text-[12px] font-semibold',
   };
+  // The deposit account form can be saved: listed bank, right number of digits, a name.
+  const depositReady = Boolean(bankOf(paymentBank.bankName)?.autoSlip && !accountProblem(paymentBank.bankName, paymentBank.accountNumber) && paymentBank.accountName.trim());
+
   // Home page: slips waiting for a check, and the five newest money entries.
   const escalatedSlips = transactions.filter(t => t.status === 'escalated').length;
   const latestMoney = [...transactions].sort((a, b) => txTime(b) - txTime(a)).slice(0, 5);
@@ -3586,13 +3604,10 @@ export default function App() {
                     labelId="deposit-bank-label"
                     value={paymentBank.bankName}
                     onChange={bankName => setPaymentBank(p => ({ ...p, bankName }))}
-                    slipNote
+                    payee
                   />
-                  {paymentBank.bankName && !bankOf(paymentBank.bankName) && (
-                    <p className="m-0 mt-1.5 text-[13px] text-[#C81E1E]">ชื่อธนาคารเดิมไม่ตรงกับรายการ กรุณาเลือกใหม่ก่อนบันทึก</p>
-                  )}
-                  {bankOf(paymentBank.bankName) && !bankOf(paymentBank.bankName).autoSlip && (
-                    <p className="m-0 mt-1.5 text-[13px] text-[#92400E]">ยังไม่ได้เปิดตรวจสลิปอัตโนมัติสำหรับธนาคารนี้ แอดมินต้องอนุมัติสลิปเองทุกใบ</p>
+                  {paymentBank.bankName && !bankOf(paymentBank.bankName)?.autoSlip && (
+                    <p className="m-0 mt-1.5 text-[13px] text-[#C81E1E]">ธนาคารเดิมไม่อยู่ในรายการที่รับเงินได้ กรุณาเลือกใหม่ก่อนบันทึก</p>
                   )}
                 </div>
                 <label className="block">
@@ -3602,8 +3617,12 @@ export default function App() {
                     value={paymentBank.accountNumber}
                     onChange={(e) => setPaymentBank(p => ({ ...p, accountNumber: e.target.value }))}
                     placeholder="เช่น 123-4-56789-0"
+                    inputMode="numeric"
                     className="w-full min-h-[44px] px-3 py-2 text-sm border border-[#C3CDDA] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                   />
+                  {paymentBank.accountNumber && accountProblem(paymentBank.bankName, paymentBank.accountNumber) && (
+                    <span role="alert" className="block mt-1.5 text-[13px] text-[#C81E1E]">{accountProblem(paymentBank.bankName, paymentBank.accountNumber)}</span>
+                  )}
                 </label>
                 <label className="block sm:col-span-2">
                   <span className="text-xs font-bold text-[#334155]">ชื่อบัญชี</span>
@@ -3630,9 +3649,9 @@ export default function App() {
               <div className="flex justify-end">
                 <button
                   onClick={handleSavePaymentBank}
-                  disabled={paymentBankSaving || !bankSlots.length || !bankOf(paymentBank.bankName) || !isFullAdminRole(adminRole)}
+                  disabled={Boolean(paymentBankSaving || !bankSlots.length || !depositReady || !isFullAdminRole(adminRole))}
                   className={`px-4 py-2.5 rounded-lg text-sm font-bold text-white transition-all flex items-center gap-2 ${
-                    paymentBankSaving || !bankOf(paymentBank.bankName) ? 'bg-slate-500 cursor-not-allowed' : 'bg-[#4F46E5] hover:bg-[#4F46E5]'
+                    paymentBankSaving || !depositReady ? 'bg-slate-500 cursor-not-allowed' : 'bg-[#4F46E5] hover:bg-[#4F46E5]'
                   }`}
                 >
                   {paymentBankSaving ? <RefreshCw size={15} className="animate-spin" /> : <CheckCircle size={15} />}
@@ -4331,6 +4350,9 @@ export default function App() {
                       onChange={e => setBankEditForm(f => ({ ...f, bankAccount: e.target.value }))}
                       className="w-full px-3 py-2 border border-[#DCE3EC] rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                     />
+                    {bankEditForm.bankAccount && accountProblem(bankEditForm.bankName, bankEditForm.bankAccount) && (
+                      <p className="m-0 text-[13px] text-[#C81E1E]">{accountProblem(bankEditForm.bankName, bankEditForm.bankAccount)}</p>
+                    )}
                   </div>
 
                   {/* Account holder name */}
@@ -4355,11 +4377,26 @@ export default function App() {
                     ยกเลิก
                   </button>
                   <button
-                    disabled={bankEditSaving || !bankEditForm.bankName || !bankEditForm.bankAccount || !bankEditForm.accountName}
+                    disabled={Boolean(bankEditSaving || !bankEditForm.bankName || accountProblem(bankEditForm.bankName, bankEditForm.bankAccount) || !bankEditForm.accountName.trim())}
                     onClick={async () => {
-                      if (!bankEditForm.bankName || !bankEditForm.bankAccount || !bankEditForm.accountName) return;
-                      setBankEditSaving(true);
+                      if (!bankEditForm.bankName || accountProblem(bankEditForm.bankName, bankEditForm.bankAccount) || !bankEditForm.accountName.trim()) return;
                       const p = bankEditModal.player;
+                      const ok = await ask({
+                        title: `บันทึกบัญชีของ ${p.name}: ตรวจให้ถูกต้อง`,
+                        body: (
+                          <AccountSummary
+                            bankName={bankEditForm.bankName}
+                            accountNumber={bankEditForm.bankAccount}
+                            accountName={bankEditForm.accountName}
+                            previous={p.bankAccount}
+                            note="ใช้โอนเงินให้ผู้เล่นคนนี้"
+                          />
+                        ),
+                        confirmLabel: 'ถูกต้อง บันทึก',
+                        cancelLabel: 'กลับไปแก้',
+                      });
+                      if (!ok) return;
+                      setBankEditSaving(true);
                       try {
                         const data = await runBackendFunction('adminSetPlayerBank', [p.id, bankEditForm.bankName, bankEditForm.bankAccount, bankEditForm.accountName, { accountId: p.accountId || '', registeredAt: p.registeredAt || 0 }]);
                         // A refusal can come back as a normal answer (account
@@ -4381,7 +4418,7 @@ export default function App() {
                     }}
                     className="flex-1 px-4 py-2.5 text-white text-sm font-bold rounded-lg transition-all disabled:cursor-not-allowed"
                     style={{ 
-                      backgroundColor: (bankEditSaving || !bankEditForm.bankName || !bankEditForm.bankAccount || !bankEditForm.accountName) ? '#94a3b8' : '#0f766e', 
+                      backgroundColor: (bankEditSaving || !bankEditForm.bankName || accountProblem(bankEditForm.bankName, bankEditForm.bankAccount) || !bankEditForm.accountName.trim()) ? '#94a3b8' : '#0f766e', 
                       color: '#ffffff' 
                     }}
                   >

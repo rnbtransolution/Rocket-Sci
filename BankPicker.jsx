@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Landmark, Search } from 'lucide-react';
 import { BANKS, bankOf } from './banks.js';
+import { groupAccount } from './bankList.js';
 
 /** A bank's logo on its own colour, or a plain bank icon when unknown. */
 export function BankLogo({ name, size = 24 }) {
@@ -38,9 +39,10 @@ export function BankName({ name, size = 22, className = '' }) {
  * Bank list with logos. Picking the bank that is already set leaves the saved
  * text alone ("ธนาคารกรุงไทย" stays), so opening the list never counts as a
  * change of account. Pick only: the search box filters the list and is never
- * saved, so a bank name cannot be mistyped.
+ * saved, so a bank name cannot be mistyped. `payee` limits the list to banks
+ * whose accounts Slip2Go can check, for the accounts players pay into.
  */
-export function BankPicker({ value, onChange, disabled = false, slipNote = false, labelId }) {
+export function BankPicker({ value, onChange, disabled = false, payee = false, labelId }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const boxRef = useRef(null);
@@ -55,7 +57,8 @@ export function BankPicker({ value, onChange, disabled = false, slipNote = false
   }, [open]);
 
   const q = query.trim().toLowerCase();
-  const hits = BANKS.filter(b => !q || [b.name, b.code, ...b.aliases].some(s => s.toLowerCase().includes(q)));
+  const named = bankOf(query);
+  const hits = BANKS.filter(b => !payee || b.autoSlip).filter(b => !q || b.id === named?.id || [b.name, b.code, ...b.aliases].some(s => s.toLowerCase().includes(q)));
   const close = () => { setOpen(false); setQuery(''); buttonRef.current?.focus(); };
   const pick = (bank) => {
     if (bank.id !== current?.id) onChange(bank.name);
@@ -74,7 +77,6 @@ export function BankPicker({ value, onChange, disabled = false, slipNote = false
       >
         <BankLogo name={b.name} size={30} />
         <span className="flex-1 min-w-0 text-[#0F172A] font-medium">{b.name}</span>
-        {slipNote && !b.autoSlip && <span className="text-[12px] text-[#92400E] whitespace-nowrap">ตรวจสลิปเอง</span>}
         <span className="text-[12px] text-[#526077]">{b.code}</span>
         {on && <Check size={16} className="shrink-0 text-[#4F46E5]" />}
       </button>
@@ -131,5 +133,25 @@ export function BankPicker({ value, onChange, disabled = false, slipNote = false
         </div>
       )}
     </div>
+  );
+}
+
+/** The account about to be saved, for the confirmation dialog (inline tags only: it sits in a <p>). */
+export function AccountSummary({ bankName, accountNumber, accountName, previous, note }) {
+  const digits = (v) => String(v || '').replace(/\D/g, '');
+  const changed = previous && digits(previous) && digits(previous) !== digits(accountNumber);
+  return (
+    <span className="block">
+      <span className="flex items-center gap-3 p-3 border border-[#DCE3EC] bg-[#F8FAFC]">
+        <BankLogo name={bankName} size={56} />
+        <span className="min-w-0 flex flex-col">
+          <span className="text-[15px] font-semibold text-[#0F172A]">{bankName}</span>
+          <span className="text-[22px] leading-snug font-mono font-semibold text-[#0F172A] whitespace-nowrap">{groupAccount(accountNumber)}</span>
+          <span className="text-[15px] text-[#0F172A]">{accountName}</span>
+        </span>
+      </span>
+      {changed && <span className="block mt-2">เลขเดิม <span className="font-mono">{groupAccount(previous)}</span></span>}
+      {note && <span className="block mt-2">{note}</span>}
+    </span>
   );
 }
