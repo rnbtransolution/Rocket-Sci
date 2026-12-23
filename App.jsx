@@ -38,6 +38,8 @@ import {
 import { CorrectionPanel, PayoutPanel } from './MoneyPanels.jsx';
 import ChatPanel from './ChatPanel.jsx';
 import SlipReviewModal from './SlipReviewModal.jsx';
+import { BankLogo, BankName, BankPicker } from './BankPicker.jsx';
+import { bankOf } from './banks.js';
 import { storedBankRef, isWithdrawalTx } from './slipRefs.js';
 import { applyPlayerEdit, editedBalance } from './playerEdit.js';
 
@@ -3444,7 +3446,7 @@ export default function App() {
                           {/* Bank */}
                           <td className="py-3 px-3">
                             {hasBank
-                              ? <span className="px-2 py-0.5 bg-[#EEF2FF] border border-[#C9CDFB] text-[#0F172A] rounded font-bold">{p.bankName}</span>
+                              ? <BankName name={p.bankName} className="font-semibold text-[#0F172A] whitespace-nowrap" />
                               : <span className="text-[#64748B] italic">—</span>}
                           </td>
                           {/* Account no */}
@@ -3546,10 +3548,13 @@ export default function App() {
                         <span className="font-semibold">บัญชี {i + 1}</span>
                         {live && <span className="text-xs font-bold text-[#047857]">ใช้งานอยู่</span>}
                       </div>
-                      {bank ? <div className="mt-1 text-[#334155]">
-                        <span className="block">{bank.bankName}</span>
-                        <span className="block font-mono">{bank.accountNumber}</span>
-                        <span className="block">{bank.accountName}</span>
+                      {bank ? <div className="mt-2 flex items-center gap-3 text-[#334155]">
+                        <BankLogo name={bank.bankName} size={60} />
+                        <div className="min-w-0">
+                          <span className="block text-[15px] font-semibold text-[#0F172A]">{bank.bankName}</span>
+                          <span className="block font-mono">{bank.accountNumber}</span>
+                          <span className="block">{bank.accountName}</span>
+                        </div>
                       </div> : <p className="mt-1 text-[#64748B]">ยังไม่ได้ตั้งค่า</p>}
                       {!live && bank && isFullAdminRole(adminRole) &&
                         <button disabled={paymentBankSaving} onClick={() => handleSwitchPaymentBank(i)}
@@ -3574,24 +3579,30 @@ export default function App() {
                 <span className="text-xs font-normal">การบันทึกตรงนี้แก้เฉพาะข้อมูลบัญชีที่เลือก ไม่สลับบัญชีใน LINE</span>
               </label>
               <fieldset disabled={paymentBankSaving || !bankSlots.length || !isFullAdminRole(adminRole)} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block">
-                  <span className="text-xs font-bold text-[#334155]">ธนาคาร</span>
-                  <input
-                    type="text"
+                <div className="block">
+                  <span id="deposit-bank-label" className="block mb-1 text-xs font-bold text-[#334155]">ธนาคาร</span>
+                  <BankPicker
+                    key={bankIndex}
+                    labelId="deposit-bank-label"
                     value={paymentBank.bankName}
-                    onChange={(e) => setPaymentBank(p => ({ ...p, bankName: e.target.value }))}
-                    placeholder="เช่น SCB (ไทยพาณิชย์)"
-                    className="mt-1 w-full px-3 py-2 text-sm border border-[#C3CDDA] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
+                    onChange={bankName => setPaymentBank(p => ({ ...p, bankName }))}
+                    slipNote
                   />
-                </label>
+                  {paymentBank.bankName && !bankOf(paymentBank.bankName) && (
+                    <p className="m-0 mt-1.5 text-[13px] text-[#C81E1E]">ชื่อธนาคารเดิมไม่ตรงกับรายการ กรุณาเลือกใหม่ก่อนบันทึก</p>
+                  )}
+                  {bankOf(paymentBank.bankName) && !bankOf(paymentBank.bankName).autoSlip && (
+                    <p className="m-0 mt-1.5 text-[13px] text-[#92400E]">ยังไม่ได้เปิดตรวจสลิปอัตโนมัติสำหรับธนาคารนี้ แอดมินต้องอนุมัติสลิปเองทุกใบ</p>
+                  )}
+                </div>
                 <label className="block">
-                  <span className="text-xs font-bold text-[#334155]">เลขบัญชี</span>
+                  <span className="block mb-1 text-xs font-bold text-[#334155]">เลขบัญชี</span>
                   <input
                     type="text"
                     value={paymentBank.accountNumber}
                     onChange={(e) => setPaymentBank(p => ({ ...p, accountNumber: e.target.value }))}
                     placeholder="เช่น 123-4-56789-0"
-                    className="mt-1 w-full px-3 py-2 text-sm border border-[#C3CDDA] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
+                    className="w-full min-h-[44px] px-3 py-2 text-sm border border-[#C3CDDA] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                   />
                 </label>
                 <label className="block sm:col-span-2">
@@ -3619,9 +3630,9 @@ export default function App() {
               <div className="flex justify-end">
                 <button
                   onClick={handleSavePaymentBank}
-                  disabled={paymentBankSaving || !bankSlots.length || !isFullAdminRole(adminRole)}
+                  disabled={paymentBankSaving || !bankSlots.length || !bankOf(paymentBank.bankName) || !isFullAdminRole(adminRole)}
                   className={`px-4 py-2.5 rounded-lg text-sm font-bold text-white transition-all flex items-center gap-2 ${
-                    paymentBankSaving ? 'bg-slate-400 cursor-not-allowed' : 'bg-[#4F46E5] hover:bg-[#4F46E5]'
+                    paymentBankSaving || !bankOf(paymentBank.bankName) ? 'bg-slate-500 cursor-not-allowed' : 'bg-[#4F46E5] hover:bg-[#4F46E5]'
                   }`}
                 >
                   {paymentBankSaving ? <RefreshCw size={15} className="animate-spin" /> : <CheckCircle size={15} />}
@@ -4281,7 +4292,7 @@ export default function App() {
               className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
               onClick={(e) => { if (e.target === e.currentTarget) setBankEditModal(null); }}
             >
-              <div className="bg-white rounded-lg w-full max-w-md overflow-hidden">
+              <div className="bg-white rounded-lg w-full max-w-md max-h-full overflow-y-auto">
                 {/* Modal Header */}
                 <div 
                   className="bg-[#4F46E5] bg-[#F8FAFC] px-6 py-4"
@@ -4301,17 +4312,12 @@ export default function App() {
 
                   {/* Bank name */}
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#334155] block">ธนาคาร</label>
-                    <select
+                    <span id="player-bank-label" className="text-xs font-bold text-[#334155] block">ธนาคาร</span>
+                    <BankPicker
+                      labelId="player-bank-label"
                       value={bankEditForm.bankName}
-                      onChange={e => setBankEditForm(f => ({ ...f, bankName: e.target.value }))}
-                      className="w-full px-3 py-2 border border-[#DCE3EC] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30 bg-white"
-                    >
-                      <option value="">-- เลือกธนาคาร --</option>
-                      {['SCB','KBANK','BBL','KTB','BAY','TMB','GSB','BAAC','CIMB','UOB','LH','TISCO','KKP','TCD'].map(b => (
-                        <option key={b} value={b}>{b}</option>
-                      ))}
-                    </select>
+                      onChange={bankName => setBankEditForm(f => ({ ...f, bankName }))}
+                    />
                   </div>
 
                   {/* Account number */}

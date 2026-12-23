@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { BankName } from './BankPicker.jsx';
 
 /**
  * Two console panels that move money after a round:
@@ -504,7 +505,7 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
                       <div className="flex flex-col gap-1">
                         {/* Masked here; the full number is shown after "เริ่มโอน". */}
                         <div>
-                          <div>{p.bankName} <span className="font-mono">{p.accountNumber}</span></div>
+                          <div><BankName name={p.bankName} /> <span className="font-mono">{p.accountNumber}</span></div>
                           <div className="text-[12px] text-[#526077]">{p.accountName}</div>
                         </div>
                         {p.bankFlag === 'changed' && (
@@ -549,7 +550,7 @@ export function PayoutPanel({ run, ask, addToast, ui, onDone, isSuper = false })
                   <span className="flex-1 min-w-[180px]">
                     <span className="font-medium">{t.name}</span>
                     <span className="block text-[12px] text-[#526077]">
-                      {t.destination?.bankName} <span className="font-mono">{t.destination?.accountNumber}</span>
+                      {t.destination?.bankName && <BankName name={t.destination.bankName} size={18} />} <span className="font-mono">{t.destination?.accountNumber}</span>
                     </span>
                     <span className={`block text-[12px] ${old ? 'text-[#C81E1E] font-semibold' : age >= 12 ? 'text-[#92400E]' : 'text-[#526077]'}`}>
                       {t.status === 'sending'
