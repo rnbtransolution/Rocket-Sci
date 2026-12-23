@@ -54,16 +54,16 @@ function ImageMessage({ messageId, run }) {
   if (src) {
     return (
       <a href={src} target="_blank" rel="noreferrer" className="block">
-        <img src={src} alt="รูปที่ผู้เล่นส่งมา" className="max-w-[220px] max-h-[320px] rounded-md border border-[#D9DDE2] bg-white" />
+        <img src={src} alt="รูปที่ผู้เล่นส่งมา" className="max-w-[220px] max-h-[320px] rounded-md border border-[#DCE3EC] bg-white" />
       </a>
     );
   }
   return (
     <div className="flex flex-col gap-1">
-      <button type="button" onClick={load} disabled={busy} className="min-h-[36px] px-3 rounded-md border border-[#C3C9D1] bg-white hover:bg-[#F3F4F6] text-[13px] font-medium text-[#16191D] cursor-pointer disabled:opacity-50">
+      <button type="button" onClick={load} disabled={busy} className="min-h-[36px] px-3 rounded-md border border-[#C3CDDA] bg-white hover:bg-[#EEF2F7] text-[13px] font-medium text-[#0F172A] cursor-pointer disabled:opacity-50">
         {busy ? 'กำลังโหลดรูป…' : 'ดูรูป'}
       </button>
-      {err && <span className="text-[12px] text-[#B42318]">{err}</span>}
+      {err && <span className="text-[12px] text-[#C81E1E]">{err}</span>}
     </div>
   );
 }
@@ -162,7 +162,7 @@ export default function ChatPanel({ run, addToast, ui, inbox, players, refreshIn
   const activeShort = activePlayer?.shortId || activePlayer?.id || activeThread?.shortId || '';
   const activeBalance = typeof activePlayer?.balance === 'number' ? activePlayer.balance : activeThread?.balance;
 
-  const rowBase = 'w-full text-left px-3 py-2.5 flex items-start gap-3 border-b border-[#E6E9ED] cursor-pointer';
+  const rowBase = 'w-full text-left px-3 py-2.5 flex items-start gap-3 border-b border-[#E8EDF3] cursor-pointer';
 
   return (
     <div className={`${ui.panel} overflow-hidden`}>
@@ -175,8 +175,8 @@ export default function ChatPanel({ run, addToast, ui, inbox, players, refreshIn
 
       <div className="grid md:grid-cols-[300px_1fr] min-h-[560px]">
         {/* Thread list */}
-        <div className={`${activeId ? 'hidden md:flex' : 'flex'} flex-col border-r border-[#D9DDE2] min-w-0`}>
-          <div className="p-3 border-b border-[#D9DDE2]">
+        <div className={`${activeId ? 'hidden md:flex' : 'flex'} flex-col border-r border-[#DCE3EC] min-w-0`}>
+          <div className="p-3 border-b border-[#DCE3EC]">
             <input
               type="search"
               value={query}
@@ -189,18 +189,18 @@ export default function ChatPanel({ run, addToast, ui, inbox, players, refreshIn
             {listed.map((t) => {
               const active = t.userId === activeId;
               return (
-                <button key={t.userId} type="button" onClick={() => openThread(t.userId)} className={`${rowBase} ${active ? 'bg-[#EEF2FB]' : 'hover:bg-[#F7F8F9]'}`}>
+                <button key={t.userId} type="button" onClick={() => openThread(t.userId)} className={`${rowBase} ${active ? 'bg-[#EEF2FF]' : 'hover:bg-[#F8FAFC]'}`}>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className={`truncate text-sm ${t.unread ? 'font-semibold text-[#16191D]' : 'font-medium text-[#16191D]'}`}>{t.displayName}</span>
-                      <span className="shrink-0 text-[11px] text-[#8A929D] tabular-nums">{listTime(t.lastAt)}</span>
+                      <span className={`truncate text-sm ${t.unread ? 'font-semibold text-[#0F172A]' : 'font-medium text-[#0F172A]'}`}>{t.displayName}</span>
+                      <span className="shrink-0 text-[11px] text-[#64748B] tabular-nums">{listTime(t.lastAt)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-2 mt-0.5">
-                      <span className={`truncate text-[12px] ${t.unread ? 'text-[#16191D]' : 'text-[#5B636E]'}`}>
+                      <span className={`truncate text-[12px] ${t.unread ? 'text-[#0F172A]' : 'text-[#526077]'}`}>
                         {t.lastFrom === 'admin' ? 'คุณ: ' : t.lastFrom === 'bot' ? 'บอท: ' : ''}{t.lastText}
                       </span>
                       {t.unread > 0 && (
-                        <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-[#B42318] text-white text-[11px] font-semibold flex items-center justify-center tabular-nums">{t.unread}</span>
+                        <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-[#C81E1E] text-white text-[11px] font-semibold flex items-center justify-center tabular-nums">{t.unread}</span>
                       )}
                     </div>
                   </div>
@@ -208,18 +208,18 @@ export default function ChatPanel({ run, addToast, ui, inbox, players, refreshIn
               );
             })}
             {others.length > 0 && (
-              <div className="px-3 pt-3 pb-1 text-[11px] font-semibold text-[#8A929D]">ผู้เล่นที่ยังไม่มีแชต</div>
+              <div className="px-3 pt-3 pb-1 text-[11px] font-semibold text-[#64748B]">ผู้เล่นที่ยังไม่มีแชต</div>
             )}
             {others.map((p) => (
-              <button key={p.lineUserId} type="button" onClick={() => { openThread(p.lineUserId); setQuery(''); }} className={`${rowBase} hover:bg-[#F7F8F9]`}>
+              <button key={p.lineUserId} type="button" onClick={() => { openThread(p.lineUserId); setQuery(''); }} className={`${rowBase} hover:bg-[#F8FAFC]`}>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium text-[#16191D]">{p.name}</div>
-                  <div className="text-[12px] text-[#5B636E] font-mono">{p.shortId || p.id}</div>
+                  <div className="truncate text-sm font-medium text-[#0F172A]">{p.name}</div>
+                  <div className="text-[12px] text-[#526077] font-mono">{p.shortId || p.id}</div>
                 </div>
               </button>
             ))}
             {listed.length === 0 && others.length === 0 && (
-              <div className="px-4 py-10 text-center text-[13px] text-[#8A929D]">
+              <div className="px-4 py-10 text-center text-[13px] text-[#64748B]">
                 {q ? 'ไม่พบผู้เล่นที่ค้นหา' : 'ยังไม่มีผู้เล่นทักแชตส่วนตัวเข้ามา'}
               </div>
             )}
@@ -227,16 +227,16 @@ export default function ChatPanel({ run, addToast, ui, inbox, players, refreshIn
         </div>
 
         {/* Conversation */}
-        <div className={`${activeId ? 'flex' : 'hidden md:flex'} flex-col min-w-0 bg-[#F3F5F7]`}>
+        <div className={`${activeId ? 'flex' : 'hidden md:flex'} flex-col min-w-0 bg-[#F1F5F9]`}>
           {!activeId ? (
-            <div className="flex-1 flex items-center justify-center p-8 text-[13px] text-[#8A929D]">เลือกผู้เล่นทางซ้ายเพื่อเปิดแชต</div>
+            <div className="flex-1 flex items-center justify-center p-8 text-[13px] text-[#526077]">เลือกผู้เล่นทางซ้ายเพื่อเปิดแชต</div>
           ) : (
             <>
-              <div className="flex items-center gap-3 px-4 py-3 bg-white border-b border-[#D9DDE2]">
-                <button type="button" onClick={() => openThread(null)} className="md:hidden min-h-[36px] px-2.5 rounded-md border border-[#C3C9D1] text-[13px] cursor-pointer">กลับ</button>
+              <div className="flex items-center gap-3 px-4 py-3 bg-white border-b border-[#DCE3EC]">
+                <button type="button" onClick={() => openThread(null)} className="md:hidden min-h-[36px] px-2.5 rounded-md border border-[#C3CDDA] text-[13px] cursor-pointer">กลับ</button>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[15px] font-semibold text-[#16191D]">{activeName}</div>
-                  <div className="text-[12px] text-[#5B636E]">
+                  <div className="truncate text-[15px] font-semibold text-[#0F172A]">{activeName}</div>
+                  <div className="text-[12px] text-[#526077]">
                     {activeShort && <span className="font-mono">{activeShort}</span>}
                     {typeof activeBalance === 'number' && <span> · เครดิต {fmt(activeBalance)} pt</span>}
                   </div>
@@ -245,30 +245,30 @@ export default function ChatPanel({ run, addToast, ui, inbox, players, refreshIn
 
               <div className="flex-1 overflow-y-auto max-h-[520px] px-4 py-4 flex flex-col gap-2">
                 {loadingThread && messages.length === 0 && (
-                  <div className="text-center text-[13px] text-[#8A929D] py-6">กำลังโหลด…</div>
+                  <div className="text-center text-[13px] text-[#64748B] py-6">กำลังโหลด…</div>
                 )}
                 {!loadingThread && messages.length === 0 && (
-                  <div className="text-center text-[13px] text-[#8A929D] py-6">ยังไม่มีข้อความ พิมพ์ด้านล่างเพื่อเริ่มแชต</div>
+                  <div className="text-center text-[13px] text-[#64748B] py-6">ยังไม่มีข้อความ พิมพ์ด้านล่างเพื่อเริ่มแชต</div>
                 )}
                 {messages.map((m, i) => {
                   const showDay = i === 0 || dayKey(messages[i - 1].at) !== dayKey(m.at);
                   const mine = m.from !== 'user';
                   const bubble =
                     m.from === 'admin'
-                      ? 'bg-[#1E4DB7] text-white'
+                      ? 'bg-[#4F46E5] text-white'
                       : m.from === 'bot'
-                        ? 'bg-[#E4E7EB] text-[#3B424C]'
-                        : 'bg-white text-[#16191D] border border-[#D9DDE2]';
+                        ? 'bg-[#E2E8F0] text-[#334155]'
+                        : 'bg-white text-[#0F172A] border border-[#DCE3EC]';
                   return (
                     <div key={m.id || i} className="flex flex-col">
                       {showDay && (
-                        <div className="self-center my-2 px-2.5 py-0.5 rounded-full bg-[#E4E7EB] text-[11px] text-[#5B636E]">{dayLabel(m.at)}</div>
+                        <div className="self-center my-2 px-2.5 py-0.5 rounded-full bg-[#E2E8F0] text-[11px] text-[#526077]">{dayLabel(m.at)}</div>
                       )}
                       <div className={`flex items-end gap-1.5 ${mine ? 'justify-end' : 'justify-start'}`}>
-                        {mine && <span className="text-[11px] text-[#8A929D] tabular-nums shrink-0">{clock(m.at)}</span>}
+                        {mine && <span className="text-[11px] text-[#64748B] tabular-nums shrink-0">{clock(m.at)}</span>}
                         <div className={`max-w-[78%] rounded-xl px-3 py-2 ${bubble}`}>
                           {m.from === 'bot' && (
-                            <div className="text-[11px] font-semibold text-[#5B636E] mb-0.5">บอท{m.type === 'card' ? ' · การ์ด' : ''}</div>
+                            <div className="text-[11px] font-semibold text-[#526077] mb-0.5">บอท{m.type === 'card' ? ' · การ์ด' : ''}</div>
                           )}
                           {m.from === 'admin' && m.by && (
                             <div className="text-[11px] font-semibold text-white/75 mb-0.5">{m.by}</div>
@@ -279,7 +279,7 @@ export default function ChatPanel({ run, addToast, ui, inbox, players, refreshIn
                             <div className="text-sm whitespace-pre-wrap break-words leading-snug">{m.text}</div>
                           )}
                         </div>
-                        {!mine && <span className="text-[11px] text-[#8A929D] tabular-nums shrink-0">{clock(m.at)}</span>}
+                        {!mine && <span className="text-[11px] text-[#64748B] tabular-nums shrink-0">{clock(m.at)}</span>}
                       </div>
                     </div>
                   );
@@ -287,7 +287,7 @@ export default function ChatPanel({ run, addToast, ui, inbox, players, refreshIn
                 <div ref={bottomRef} />
               </div>
 
-              <div className="bg-white border-t border-[#D9DDE2] p-3 flex flex-col gap-2">
+              <div className="bg-white border-t border-[#DCE3EC] p-3 flex flex-col gap-2">
                 <div className="flex items-end gap-2">
                   <textarea
                     value={draft}
@@ -307,7 +307,7 @@ export default function ChatPanel({ run, addToast, ui, inbox, players, refreshIn
                     {sending ? 'กำลังส่ง…' : 'ส่ง'}
                   </button>
                 </div>
-                <p className="text-[12px] text-[#8A929D]">ผู้เล่นเห็นข้อความนี้ในแชตส่วนตัวกับบัญชี LINE OA ข้อความไม่ถูกอ่านเป็นคำสั่งของบอท</p>
+                <p className="text-[12px] text-[#64748B]">ผู้เล่นเห็นข้อความนี้ในแชตส่วนตัวกับบัญชี LINE OA ข้อความไม่ถูกอ่านเป็นคำสั่งของบอท</p>
               </div>
             </>
           )}
