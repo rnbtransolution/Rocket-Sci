@@ -1,5 +1,5 @@
 import { FinanceReport } from './FinanceReport.jsx';
-import { useFinanceReport, txStamp } from './useFinanceReport.js';
+import { useFinanceReport, txStamp, txTime } from './useFinanceReport.js';
 import { Fragment, useState, useEffect, useRef, useCallback } from 'react';
 import AdminLockScreen from './AdminLockScreen.jsx';
 import PasswordPanel from './PasswordPanel.jsx';
@@ -1663,7 +1663,7 @@ export default function App() {
   const StepDot = ({ n, size = 'md' }) => {
     const st = stepState(n);
     const dim = size === 'sm' ? 'w-5 h-5 text-[11px]' : 'w-6 h-6 text-[12px]';
-    const tone = st === 'now' ? 'bg-[#1E4DB7] text-white' : st === 'done' ? 'bg-[#E2F2E9] text-[#1B6E43]' : 'bg-[#EEF0F2] text-[#5B636E]';
+    const tone = st === 'now' ? 'bg-[#4F46E5] text-white' : st === 'done' ? 'bg-[#E6F8F0] text-[#047857]' : 'bg-[#F1F5F9] text-[#526077]';
     return (
       <span className={`${dim} rounded-full shrink-0 inline-flex items-center justify-center font-semibold ${tone}`} style={{ aspectRatio: '1 / 1' }}>
         {st === 'done' ? <Check size={size === 'sm' ? 12 : 13} /> : n}
@@ -1675,7 +1675,7 @@ export default function App() {
   const navItems = [
     {
       id: 'next_rocket',
-      color: '#C2410C',
+      color: '#1E293B',
       desc: 'ตั้งชื่อลำ เปิดรับแผล',
       activeMatch: (t) => t === 'next_rocket',
       label: FLOW_STEPS[0].label,
@@ -1687,7 +1687,7 @@ export default function App() {
     },
     {
       id: 'quote',
-      color: '#1E4DB7',
+      color: '#0369A1',
       desc: 'ประกาศช่วงเวลาราคา',
       activeMatch: (t) => t === 'quote' || t === 'rocket',
       label: FLOW_STEPS[1].label,
@@ -1697,7 +1697,7 @@ export default function App() {
     },
     {
       id: 'bets',
-      color: '#0B7A75',
+      color: '#6D28D9',
       desc: 'ดูคู่ดวล กดบั้งไฟออก',
       activeMatch: (t) => t === 'bets',
       label: FLOW_STEPS[2].label,
@@ -1708,7 +1708,7 @@ export default function App() {
     },
     {
       id: 'settle',
-      color: '#A16207',
+      color: '#047857',
       desc: 'ใส่เวลาบิน ตัดสินผล',
       activeMatch: (t) => t === 'settle',
       label: FLOW_STEPS[3].label,
@@ -1720,17 +1720,18 @@ export default function App() {
     },
     {
       id: 'broadcast',
-      color: '#B42318',
+      color: '#C81E1E',
       desc: 'ส่งข้อความ โมฆะรอบ',
       activeMatch: (t) => t === 'broadcast',
       label: 'ประกาศและสรุปรายวัน',
+      tileLines: ['ประกาศ', 'และสรุปรายวัน'],
       icon: Radio,
       section: 'รอบแข่ง',
       divider: true,
     },
     {
       id: 'chat',
-      color: '#1B6E43',
+      color: '#0F766E',
       desc: 'ตอบข้อความผู้เล่น',
       activeMatch: (t) => t === 'chat',
       label: 'แชตผู้เล่น',
@@ -1741,7 +1742,7 @@ export default function App() {
     },
     {
       id: 'review',
-      color: '#8A4B00',
+      color: '#B45309',
       desc: 'สลิปที่ระบบตรวจไม่ผ่าน',
       activeMatch: (t) => t === 'review',
       onClick: () => { setAdminTab('review'); setTxStatusFilter('escalated'); },
@@ -1753,7 +1754,7 @@ export default function App() {
     },
     {
       id: 'payout',
-      color: '#166534',
+      color: '#047857',
       desc: 'โอนเงินให้ผู้เล่น',
       activeMatch: (t) => t === 'payout',
       label: 'จ่ายเงินรายวัน',
@@ -1772,7 +1773,7 @@ export default function App() {
     },
     {
       id: 'logs',
-      color: '#3B424C',
+      color: '#4F46E5',
       desc: 'ยอดรวม ส่งออก PDF',
       activeMatch: (t) => t === 'logs',
       onClick: () => { setAdminTab('logs'); setTxStatusFilter('all'); },
@@ -1783,7 +1784,7 @@ export default function App() {
     },
     {
       id: 'bank',
-      color: '#7C5A2E',
+      color: '#BE185D',
       desc: 'บัญชีที่ผู้เล่นโอนเข้า',
       activeMatch: (t) => t === 'bank',
       label: 'บัญชีรับเงิน',
@@ -1804,19 +1805,19 @@ export default function App() {
         key={item.id}
         onClick={onClick}
         aria-current={isActive ? 'page' : undefined}
-        className={`w-full min-h-[34px] flex items-center justify-between gap-2 px-2 rounded-md text-left text-sm cursor-pointer ${
-          isActive ? 'bg-[#2A2F36] text-white font-medium' : 'text-[#C9CED6] hover:bg-[#1F242A] hover:text-white'
+        className={`w-full min-h-[36px] [@media(max-height:800px)]:min-h-[30px] flex items-center justify-between gap-2 pl-3 pr-2 border-l-[3px] text-left text-sm cursor-pointer ${
+          isActive ? 'bg-[#1B2A47] border-[#38BDF8] text-white font-semibold' : 'border-transparent text-[#C6D0E0] hover:bg-[#131D33] hover:text-white'
         }`}
       >
         <span className="flex items-center gap-2.5 min-w-0">
-          <IconComp size={20} className="shrink-0" style={{ color: isActive ? '#FFFFFF' : (item.color ? `color-mix(in srgb, ${item.color} 55%, white)` : '#C9CED6') }} />
+          <IconComp size={20} className="shrink-0" style={{ color: isActive ? '#FFFFFF' : (item.color ? `color-mix(in srgb, ${item.color} 45%, white)` : '#C9CED6') }} />
           <span className="truncate">{item.label}</span>
         </span>
         {isNow ? (
-          <span className="shrink-0 px-1.5 py-0.5 rounded bg-[#1E4DB7] text-white text-[11px] font-semibold">ตอนนี้</span>
+          <span className="shrink-0 px-1.5 py-0.5 rounded bg-[#0369A1] text-white text-[11px] font-semibold">ตอนนี้</span>
         ) : hasBadge && (
           <span className={`text-[11px] font-mono tabular-nums shrink-0 ${
-            item.attention ? 'px-1.5 py-0.5 rounded bg-[#F0C46A] text-[#16191D] font-semibold' : 'text-[#8A929D]'
+            item.attention ? 'px-1.5 py-0.5 rounded bg-[#FBBF24] text-[#0F172A] font-semibold' : 'text-[#94A3B8]'
           }`}>
             {item.badge}
           </span>
@@ -1829,8 +1830,8 @@ export default function App() {
   const roundStateLabel = isRoundOpen
     ? (activeRoundObj?.quoteReleased ? 'เปิดราคาแล้ว' : 'รอราคาช่าง')
     : roundStatus === 'CLOSED' ? 'ปิดรับแทง' : roundStatus === 'IDLE' || !roundStatus ? 'ยังไม่เปิดรอบ' : roundStatus;
-  const headerBtn = 'min-h-[40px] px-3 rounded-md border border-[#C3C9D1] bg-white text-[13px] font-medium text-[#16191D] hover:bg-[#F3F4F6] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0';
-  const menuItem = 'w-full min-h-[44px] px-3 py-2 flex items-center gap-2.5 text-left text-[13px] font-medium text-[#16191D] hover:bg-[#F3F4F6] cursor-pointer';
+  const headerBtn = 'min-h-[40px] px-3.5 rounded-md border border-[#E2E8F0] bg-[#F1F5F9] text-[13px] font-semibold text-[#0F172A] hover:bg-[#E2E8F0] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0';
+  const menuItem = 'w-full min-h-[44px] px-3 py-2 flex items-center gap-2.5 text-left text-[13px] font-medium text-[#0F172A] hover:bg-[#EEF2F7] cursor-pointer';
   const passwordExpiringSoon = passwordStatus?.daysUntilExpiry !== undefined && passwordStatus.daysUntilExpiry <= 7;
 
   const flowOnStepTab = stepOfTab(adminTab)?.n === flowStep.n;
@@ -1849,28 +1850,44 @@ export default function App() {
 
   // Shared console styles for redesigned pages.
   const ui = {
-    panel: 'bg-white border border-[#D9DDE2] rounded-lg',
-    panelHead: 'flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 border-b border-[#D9DDE2]',
-    h2: 'm-0 text-base font-semibold text-[#16191D]',
-    sub: 'text-[13px] text-[#5B636E]',
-    label: 'text-[13px] font-medium text-[#16191D]',
-    input: 'w-full min-h-[44px] px-3 rounded-md border border-[#C3C9D1] bg-white text-[15px] text-[#16191D] outline-none focus:border-[#1E4DB7] focus:ring-2 focus:ring-[#1E4DB7]/20',
-    primary: 'min-h-[44px] px-4 rounded-md border border-[#1E4DB7] bg-[#1E4DB7] hover:bg-[#163A8A] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50',
-    secondary: 'min-h-[36px] px-3 rounded-md border border-[#C3C9D1] bg-white hover:bg-[#F3F4F6] text-[13px] font-medium text-[#16191D] inline-flex items-center gap-1.5 cursor-pointer',
-    th: 'py-2.5 px-3 text-[12px] font-medium text-[#5B636E] whitespace-nowrap',
-    td: 'py-3 px-3 text-sm text-[#16191D] whitespace-nowrap',
+    panel: 'bg-white border border-[#DCE3EC] border-t-[3px] border-t-[var(--page)] rounded-lg',
+    panelHead: 'flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 border-b border-[#DCE3EC]',
+    h2: 'm-0 text-base font-semibold text-[#0F172A]',
+    sub: 'text-[13px] text-[#526077]',
+    label: 'text-[13px] font-medium text-[#0F172A]',
+    input: 'w-full min-h-[44px] px-3 rounded-md border border-[#C3CDDA] bg-white text-[15px] text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20',
+    primary: 'min-h-[44px] px-4 rounded-md border border-[#4F46E5] bg-[#4F46E5] hover:bg-[#4338CA] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50',
+    secondary: 'min-h-[36px] px-3 rounded-md border border-[#C3CDDA] bg-white hover:bg-[#EEF2F7] text-[13px] font-medium text-[#0F172A] inline-flex items-center gap-1.5 cursor-pointer',
+    th: 'py-2.5 px-3 text-[12px] font-medium text-[#526077] whitespace-nowrap',
+    td: 'py-3 px-3 text-sm text-[#0F172A] whitespace-nowrap',
     chip: 'inline-flex items-center px-2 py-0.5 rounded text-[12px] font-semibold',
   };
+  // Home page: slips waiting for a check, and the five newest money entries.
+  const escalatedSlips = transactions.filter(t => t.status === 'escalated').length;
+  const latestMoney = [...transactions].sort((a, b) => txTime(b) - txTime(a)).slice(0, 5);
+  const MONEY_STATUS = {
+    success: { label: 'สำเร็จ', cls: 'text-[#6EE7B7]' },
+    escalated: { label: 'รอตรวจ', cls: 'text-[#FCD34D]' },
+    pending: { label: 'รอดำเนินการ', cls: 'text-[#FCD34D]' },
+    sending: { label: 'กำลังโอน', cls: 'text-[#FCD34D]' },
+    rejected: { label: 'ไม่ผ่าน', cls: 'text-[#FCA5A5]' },
+  };
+  const moneyText = (t, out) => {
+    // A slip not credited yet has no scanned amount: show what was asked for.
+    const n = Number((t.status === 'success' ? t.actualAmount : t.actualAmount || t.requestedAmount) ?? t.amount);
+    if (!Number.isFinite(n)) return '-';
+    return `${out && n > 0 ? '−' : ''}${n.toLocaleString()}`;
+  };
   const STATUS_CHIP = {
-    pending_match: { label: 'รอคู่', cls: 'bg-[#EEF0F2] text-[#3B424C]' },
-    matched: { label: 'ต่อติด รอผล', cls: 'bg-[#E3EAFB] text-[#1E4DB7]' },
-    pending_cancel: { label: 'รอยกเลิก', cls: 'bg-[#FDF1E1] text-[#8A4B00]' },
-    cancelled: { label: 'ยกเลิกแล้ว', cls: 'bg-[#F3F4F6] text-[#8A929D]' },
-    resolved: { label: 'ตัดสินแล้ว', cls: 'bg-[#E2F2E9] text-[#1B6E43]' },
+    pending_match: { label: 'รอคู่', cls: 'bg-[#F1F5F9] text-[#334155]' },
+    matched: { label: 'ต่อติด รอผล', cls: 'bg-[#E8EAFE] text-[#4F46E5]' },
+    pending_cancel: { label: 'รอยกเลิก', cls: 'bg-[#FFF7E6] text-[#92400E]' },
+    cancelled: { label: 'ยกเลิกแล้ว', cls: 'bg-[#EEF2F7] text-[#64748B]' },
+    resolved: { label: 'ตัดสินแล้ว', cls: 'bg-[#E6F8F0] text-[#047857]' },
   };
 
   return (
-    <div className="min-h-screen bg-[#EEF0F2] lg:pl-[240px] flex flex-col">
+    <div className="console-shell min-h-screen bg-[#F1F5F9] lg:pl-[250px] flex flex-col" style={{ '--page': activeNav?.color || '#0284C7' }}>
       {dialog}
       {/* Toast Manager */}
       <div className="fixed top-4 right-4 z-[999999] flex flex-col gap-2 max-w-sm w-80 pointer-events-none">
@@ -1899,87 +1916,84 @@ export default function App() {
       </div>
 
       {/* ═══ LEFT SIDEBAR NAVIGATION (fixed on desktop) ═══ */}
-      <aside className="hidden lg:flex lg:fixed lg:inset-y-0 lg:left-0 lg:w-[240px] lg:z-40 flex-col justify-between select-none bg-[#16191D] text-[#C9CED6]">
-        <div className="min-h-0 flex flex-col">
-          <button
-            onClick={() => setAdminTab('home')}
-            className="mx-3 mt-3 mb-2 px-2 py-1.5 rounded-md text-left text-[15px] font-bold text-white hover:bg-[#1F242A] cursor-pointer"
-          >
-            Bangfai Commander
+      <aside className="hidden lg:flex lg:fixed lg:inset-y-0 lg:left-0 lg:w-[250px] lg:z-40 flex-col select-none bg-[#0B1120] text-[#C6D0E0]">
+        <div className="px-4 pt-4 pb-3 flex flex-col gap-2.5 border-b border-[#1E293B]">
+          <button onClick={() => setAdminTab('home')} className="flex items-center gap-2.5 text-left text-white cursor-pointer">
+            <Rocket size={26} strokeWidth={1.8} className="shrink-0 text-[#38BDF8]" />
+            <span className="text-[18px] font-bold leading-normal whitespace-nowrap">Bangfai Commander</span>
           </button>
-
-          {/* Current round */}
-          <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-[#22272E] flex flex-col gap-0.5">
-            <span className={`inline-flex items-center gap-1.5 text-[12px] font-semibold ${
-              isRoundOpen ? (activeRoundObj?.quoteReleased ? 'text-[#7FD3A6]' : 'text-[#F0C46A]') : 'text-[#F2A39B]'
-            }`}>
-              <span className="w-1.5 h-1.5 rounded-full bg-current" />
-              {roundStateLabel}
+          <div className="px-2.5 py-1 border border-[#1D4E72] bg-[#0F2338] flex items-center justify-between gap-2 text-[12px]">
+            <span className="font-semibold text-[#38BDF8] whitespace-nowrap">{adminRoleLabel(adminRole, usernameInput)}</span>
+            <span className="text-[#94A3B8] truncate">
+              {activeGroupId ? `LINE #${activeGroupId.slice(-6)}` : 'ยังไม่เชื่อม LINE'}
             </span>
-            <span className="text-[13px] font-semibold text-white truncate">
-              {activeRoundObj?.name || rocketName || 'ยังไม่ได้ตั้งชื่อบั้งไฟ'}
-            </span>
-            {inFlightRounds.length > 0 && (
-              <button
-                onClick={() => setAdminTab('settle')}
-                className="text-left text-[12px] text-[#F0C46A] hover:underline cursor-pointer"
-              >
-                บนฟ้า {inFlightRounds.length} ลำ รอผลเวลา
-              </button>
-            )}
           </div>
-
-          <nav aria-label="เมนูแอดมิน" className="px-3 pb-3 flex flex-col gap-2 overflow-y-auto max-h-[calc(100vh-180px)]">
-            {sideNavButton(homeNav, adminTab === 'home', () => setAdminTab('home'))}
-            {NAV_GROUPS.map(group => (
-              <div key={group} className="flex flex-col gap-px">
-                <div className="px-2 pb-1 text-[11px] font-semibold text-[#8A929D]">{group}</div>
-                {navItems
-                  .filter(item => item.section === group)
-                  .map(item => (
-                    sideNavButton(item, item.activeMatch(adminTab), () => openNav(item))
-                  ))}
-              </div>
-            ))}
-          </nav>
         </div>
 
-        <div className="px-5 py-3 border-t border-[#2A2F36] flex items-center justify-between gap-2 text-[12px]">
-          <span className="text-[#C9CED6]">{adminRoleLabel(adminRole, usernameInput)}</span>
-          <span className="text-[#8A929D] truncate">
-            {activeGroupId ? `LINE #${activeGroupId.slice(-6)}` : 'ยังไม่เชื่อม LINE'}
-          </span>
+        <nav aria-label="เมนูแอดมิน" className="flex-1 min-h-0 px-2.5 py-2.5 [@media(max-height:800px)]:py-1.5 flex flex-col gap-2 [@media(max-height:800px)]:gap-0.5 overflow-y-auto">
+          {sideNavButton(homeNav, adminTab === 'home', () => setAdminTab('home'))}
+          {NAV_GROUPS.map(group => (
+            <div key={group} className="flex flex-col gap-px">
+              <div className="px-3 pb-1 text-[12px] font-semibold text-[#8593A8]">{group}</div>
+              {navItems
+                .filter(item => item.section === group)
+                .map(item => (
+                  sideNavButton(item, item.activeMatch(adminTab), () => openNav(item))
+                ))}
+            </div>
+          ))}
+        </nav>
+
+        <div className="px-3.5 py-3 border-t border-[#1E293B] flex flex-col gap-2">
+          <button onClick={() => setAdminTab(flowStep.tab)} title={flowStep.hint} className="min-h-[42px] px-3 bg-[#0369A1] hover:bg-[#075985] text-white text-sm font-semibold cursor-pointer">
+            {flowStep.action} →
+          </button>
+          <button onClick={handleClosePortal} title="ปิดรอบปัจจุบันและเปิดรอบใหม่ โดยไม่ลบข้อมูลผู้เล่นหรือประวัติธุรกรรม" className="min-h-[42px] px-3 bg-[#C81E1E] hover:bg-[#A31616] text-white text-sm font-semibold cursor-pointer">
+            ปิดรอบ
+          </button>
         </div>
       </aside>
 
       {/* Main Content Wrapper */}
-      <div className="w-full min-w-0 max-w-6xl mx-auto p-3.5 sm:p-6 space-y-4 flex-1">
+      <div className="w-full min-w-0 flex-1">
         {/* Page header */}
-        <header className="w-full flex flex-wrap items-center justify-between gap-3">
+        <header className="w-full bg-white border-b border-[#DCE3EC] px-3.5 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex items-center gap-3">
             {adminTab !== 'home' && (
               <button
                 onClick={() => setAdminTab('home')}
                 title="กลับหน้าหลัก (กด 0)"
                 aria-label="กลับหน้าหลัก"
-                className="w-10 h-10 shrink-0 rounded-md border border-[#C3C9D1] bg-white hover:bg-[#F3F4F6] inline-flex items-center justify-center cursor-pointer"
+                className="w-10 h-10 shrink-0 rounded-md border border-[#C3CDDA] bg-white hover:bg-[#EEF2F7] inline-flex items-center justify-center cursor-pointer"
               >
-                <LayoutGrid size={18} className="text-[#3B424C]" />
+                <LayoutGrid size={18} className="text-[#334155]" />
               </button>
             )}
             {activeNav?.color && <activeNav.icon size={30} strokeWidth={1.7} className="shrink-0" style={{ color: activeNav.color }} />}
-            <h1 className="m-0 text-2xl font-bold leading-normal text-[#16191D] truncate">{activeNav?.label || 'หน้าหลัก'}</h1>
+            <div className="min-w-0">
+              <h1 className="m-0 text-[22px] font-bold leading-normal text-[#0F172A] truncate">{activeNav?.label || 'หน้าหลัก'}</h1>
+              {/* The round, on every page */}
+              <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-semibold">
+                <span className="px-2 py-0.5 bg-[#EEF2FF] text-[#4338CA]">{activeRoundObj?.name || rocketName || 'ยังไม่ได้ตั้งชื่อบั้งไฟ'}</span>
+                <span className={`px-2 py-0.5 ${isRoundOpen ? (activeRoundObj?.quoteReleased ? 'bg-[#E6F8F0] text-[#047857]' : 'bg-[#FFF7E6] text-[#92400E]') : 'bg-[#FEF0F0] text-[#C81E1E]'}`}>{roundStateLabel}</span>
+                {inFlightRounds.length > 0 && (
+                  <button onClick={() => setAdminTab('settle')} className="px-2 py-0.5 bg-[#FFF7E6] text-[#92400E] hover:underline cursor-pointer">
+                    บนฟ้า {inFlightRounds.length} ลำ รอผลเวลา
+                  </button>
+                )}
+              </div>
+            </div>
             {!isConnected && (
-              <span className="px-2 py-0.5 rounded text-[12px] font-semibold bg-[#E6E9ED] text-[#3B424C] whitespace-nowrap">โหมดทดลอง</span>
+              <span className="px-2 py-0.5 rounded text-[12px] font-semibold bg-[#E8EDF3] text-[#334155] whitespace-nowrap">โหมดทดลอง</span>
             )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <button onClick={forceSyncFreshData} className={headerBtn} title="ดึงข้อมูลล่าสุดจากฐานข้อมูลและล้างแคชในเบราว์เซอร์">
-              <RefreshCw size={14} className="text-[#5B636E]" />
+              <RefreshCw size={14} className="text-[#526077]" />
               <span>ซิงค์ข้อมูล</span>
             </button>
-            <button onClick={handleClosePortal} className={headerBtn} title="ปิดรอบปัจจุบันและเปิดรอบใหม่ โดยไม่ลบข้อมูลผู้เล่นหรือประวัติธุรกรรม">
-              <RotateCcw size={14} className="text-[#5B636E]" />
+            <button onClick={handleClosePortal} className={`${headerBtn} lg:hidden`} title="ปิดรอบปัจจุบันและเปิดรอบใหม่ โดยไม่ลบข้อมูลผู้เล่นหรือประวัติธุรกรรม">
+              <RotateCcw size={14} className="text-[#526077]" />
               <span>ปิดรอบ</span>
             </button>
             <div className="relative shrink-0">
@@ -1987,22 +2001,22 @@ export default function App() {
                 onClick={() => setAccountMenuOpen(o => !o)}
                 aria-haspopup="menu"
                 aria-expanded={accountMenuOpen}
-                className={`${headerBtn} ${passwordExpiringSoon ? 'border-[#E8C48F] text-[#8A4B00]' : ''}`}
+                className={`${headerBtn} ${passwordExpiringSoon ? 'border-[#F3CB82] text-[#92400E]' : ''}`}
               >
-                <KeyRound size={14} className="text-[#5B636E]" />
+                <KeyRound size={14} className="text-[#526077]" />
                 <span>บัญชีและระบบ</span>
                 {passwordExpiringSoon && (
-                  <span className="px-1.5 py-0.5 rounded bg-[#FDF1E1] text-[#8A4B00] text-[11px] font-semibold">
+                  <span className="px-1.5 py-0.5 rounded bg-[#FFF7E6] text-[#92400E] text-[11px] font-semibold">
                     รหัสผ่านเหลือ {passwordStatus.daysUntilExpiry} วัน
                   </span>
                 )}
-                <ChevronDown size={14} className="text-[#5B636E]" />
+                <ChevronDown size={14} className="text-[#526077]" />
               </button>
               {accountMenuOpen && (
                 <>
                   <div className="fixed inset-0 z-40" onClick={() => setAccountMenuOpen(false)} />
-                  <div role="menu" className="absolute right-0 z-50 mt-1.5 w-64 py-1 rounded-md border border-[#C3C9D1] bg-white shadow-lg">
-                    <div className="px-3 py-2 text-[12px] text-[#5B636E] border-b border-[#E6E9ED]">
+                  <div role="menu" className="absolute right-0 z-50 mt-1.5 w-64 py-1 rounded-md border border-[#C3CDDA] bg-white shadow-lg">
+                    <div className="px-3 py-2 text-[12px] text-[#526077] border-b border-[#E8EDF3]">
                       เข้าใช้งานเป็น {adminRoleLabel(adminRole, usernameInput)}
                     </div>
                     <button
@@ -2010,11 +2024,11 @@ export default function App() {
                       onClick={() => { setAccountMenuOpen(false); refreshPasswordStatus(); setShowPasswordChange(true); }}
                       className={menuItem}
                     >
-                      <KeyRound size={15} className="text-[#5B636E] shrink-0" />
+                      <KeyRound size={15} className="text-[#526077] shrink-0" />
                       <span className="flex flex-col">
                         <span>เปลี่ยนรหัสผ่าน</span>
                         {passwordStatus?.daysUntilExpiry !== undefined && (
-                          <span className={`text-[12px] ${passwordExpiringSoon ? 'text-[#8A4B00]' : 'text-[#8A929D]'}`}>หมดอายุใน {passwordStatus.daysUntilExpiry} วัน</span>
+                          <span className={`text-[12px] ${passwordExpiringSoon ? 'text-[#92400E]' : 'text-[#64748B]'}`}>หมดอายุใน {passwordStatus.daysUntilExpiry} วัน</span>
                         )}
                       </span>
                     </button>
@@ -2023,31 +2037,31 @@ export default function App() {
                       onClick={() => { setAccountMenuOpen(false); refreshPasswordStatus(); setShowRecoveryCodes(true); }}
                       className={menuItem}
                     >
-                      <ShieldCheck size={15} className="text-[#5B636E] shrink-0" />
+                      <ShieldCheck size={15} className="text-[#526077] shrink-0" />
                       <span className="flex flex-col">
                         <span>Recovery Codes</span>
-                        <span className="text-[12px] text-[#8A929D]">คงเหลือ {passwordStatus?.recoveryCodesRemaining ?? '-'} ชุด</span>
+                        <span className="text-[12px] text-[#64748B]">คงเหลือ {passwordStatus?.recoveryCodesRemaining ?? '-'} ชุด</span>
                       </span>
                     </button>
                     {adminRole === 'superadmin' && (
                       <button
                         role="menuitem"
                         onClick={() => { setAccountMenuOpen(false); resetConsoleState(); }}
-                        className={`${menuItem} text-[#B42318] border-t border-[#E6E9ED]`}
+                        className={`${menuItem} text-[#C81E1E] border-t border-[#E8EDF3]`}
                       >
                         <RotateCcw size={15} className="shrink-0" />
                         <span className="flex flex-col">
                           <span>ล้างข้อมูลระบบ</span>
-                          <span className="text-[12px] text-[#8A929D]">เฉพาะ Super Admin · ต้องใส่ PIN</span>
+                          <span className="text-[12px] text-[#64748B]">เฉพาะ Super Admin · ต้องใส่ PIN</span>
                         </span>
                       </button>
                     )}
                     <button
                       role="menuitem"
                       onClick={() => { setAccountMenuOpen(false); handleAdminLogout(); }}
-                      className={`${menuItem} border-t border-[#E6E9ED]`}
+                      className={`${menuItem} border-t border-[#E8EDF3]`}
                     >
-                      <LogOut size={15} className="text-[#5B636E] shrink-0" />
+                      <LogOut size={15} className="text-[#526077] shrink-0" />
                       <span>ออกจากระบบ</span>
                     </button>
                   </div>
@@ -2058,7 +2072,7 @@ export default function App() {
         </header>
 
         {/* Mobile / tablet navigation (< lg): one swipeable row of icons */}
-        {adminTab !== 'home' && <nav aria-label="เมนูแอดมิน" className="lg:hidden -mx-3.5 sm:-mx-6 px-3.5 sm:px-6 flex gap-1.5 overflow-x-auto pb-1">
+        {adminTab !== 'home' && <nav aria-label="เมนูแอดมิน" className="lg:hidden px-3.5 sm:px-6 pt-3 flex gap-1.5 overflow-x-auto pb-1">
           {[homeNav, ...navItems].map(item => {
             const IconComp = item.icon;
             const isActive = item.id === 'home' ? adminTab === 'home' : item.activeMatch(adminTab);
@@ -2069,27 +2083,27 @@ export default function App() {
                 onClick={() => (item.id === 'home' ? setAdminTab('home') : openNav(item))}
                 aria-current={isActive ? 'page' : undefined}
                 className={`relative shrink-0 min-h-[40px] px-3 rounded-full border flex items-center gap-1.5 text-[13px] whitespace-nowrap cursor-pointer ${
-                  isActive ? 'bg-[#16191D] border-[#16191D] text-white font-semibold' : 'bg-white border-[#D9DDE2] text-[#16191D]'
+                  isActive ? 'bg-[#0F172A] border-[#0F172A] text-white font-semibold' : 'bg-white border-[#DCE3EC] text-[#0F172A]'
                 }`}
               >
-                <IconComp size={15} style={isActive ? undefined : { color: item.color || '#3B424C' }} />
+                <IconComp size={15} style={isActive ? undefined : { color: item.color || '#334155' }} />
                 <span>{item.label}</span>
-                {hasBadge && <span className="px-1.5 rounded-full bg-[#F0C46A] text-[#16191D] text-[11px] font-semibold">{item.badge}</span>}
+                {hasBadge && <span className="px-1.5 rounded-full bg-[#F0C46A] text-[#0F172A] text-[11px] font-semibold">{item.badge}</span>}
               </button>
             );
           })}
         </nav>}
 
         {/* Main Sandbox Grid (Standardized to corporate light 100% width column) */}
-        <main className="w-full space-y-4">
+        <main className="w-full max-w-[1320px] p-3.5 sm:p-6 space-y-4">
           {storageWarning && (
-            <p role="alert" className="rounded-lg border border-[#E7B4AE] bg-[#FBEAE8] px-4 py-2.5 text-sm font-medium text-[#B42318]">{storageWarning}</p>
+            <p role="alert" className="rounded-lg border border-[#F5B5B5] bg-[#FEF0F0] px-4 py-2.5 text-sm font-medium text-[#C81E1E]">{storageWarning}</p>
           )}
 
           {/* Round steps: one row on the round pages */}
           {activeNav?.section === 'รอบแข่ง' && (
-            <section aria-label="ขั้นตอนของรอบนี้" className="bg-white border border-[#D9DDE2] rounded-lg flex items-stretch overflow-hidden">
-              <ol className="m-0 p-0 list-none flex-1 grid grid-cols-4 divide-x divide-[#E6E9ED]">
+            <section aria-label="ขั้นตอนของรอบนี้" className="bg-white border border-[#DCE3EC] rounded-lg flex items-stretch overflow-hidden">
+              <ol className="m-0 p-0 list-none flex-1 grid grid-cols-4 divide-x divide-[#E8EDF3]">
                 {FLOW_STEPS.map((st) => {
                   const isCurrent = st.n === flowCurrent;
                   const isHere = stepOfTab(adminTab)?.n === st.n;
@@ -2100,12 +2114,12 @@ export default function App() {
                         title={isCurrent ? st.hint : undefined}
                         aria-current={isHere ? 'page' : isCurrent ? 'step' : undefined}
                         className={`w-full h-full min-h-[48px] px-2 sm:px-3 flex items-center justify-center sm:justify-start gap-2 cursor-pointer border-b-[3px] ${
-                          isHere ? 'border-[#16191D]' : 'border-transparent'
-                        } ${isCurrent ? 'bg-[#EEF2FB]' : 'hover:bg-[#F7F8F9]'}`}
+                          isHere ? 'border-[#4F46E5] bg-white' : 'border-transparent'
+                        } ${isCurrent ? 'bg-[#EEF2FF]' : isHere ? '' : 'bg-[#F8FAFC] hover:bg-white'}`}
                       >
                         <StepDot n={st.n} />
                         <span className={`hidden sm:inline text-[13px] leading-normal truncate ${
-                          isHere || isCurrent ? 'font-semibold text-[#16191D]' : 'text-[#5B636E]'
+                          isHere || isCurrent ? 'font-semibold text-[#0F172A]' : 'text-[#526077]'
                         }`}>
                           {st.label}
                         </span>
@@ -2115,7 +2129,7 @@ export default function App() {
                 })}
               </ol>
               {!flowOnStepTab && (
-                <button onClick={() => setAdminTab(flowStep.tab)} title={flowStep.hint} className="px-4 border-l border-[#D9DDE2] bg-[#1E4DB7] hover:bg-[#163A8A] text-white text-[13px] font-semibold whitespace-nowrap cursor-pointer">
+                <button onClick={() => setAdminTab(flowStep.tab)} title={flowStep.hint} className="px-4 border-l border-[#DCE3EC] bg-[#4F46E5] hover:bg-[#4338CA] text-white text-[13px] font-semibold whitespace-nowrap cursor-pointer">
                   {flowStep.action} →
                 </button>
               )}
@@ -2124,92 +2138,137 @@ export default function App() {
 
           {/* ═══ HOME: one tile per function ═══ */}
           {adminTab === 'home' && (
-            <div className="space-y-5">
-              <section aria-label="รอบปัจจุบัน" className="bg-white border border-[#D9DDE2] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0 flex items-center gap-3">
-                  <span className="w-10 h-10 shrink-0 rounded-full bg-[#1E4DB7] text-white text-[15px] font-semibold inline-flex items-center justify-center" style={{ aspectRatio: '1 / 1' }}>{flowCurrent}</span>
-                  <div className="min-w-0">
-                    <div className="text-[15px] font-semibold text-[#16191D] truncate">
-                      {activeRoundObj?.name || rocketName || 'ยังไม่ได้ตั้งชื่อบั้งไฟ'}
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <section aria-label="รอบปัจจุบัน" className="bg-white border border-[#DCE3EC] border-t-[3px] border-t-[#0284C7] p-4 flex flex-col gap-3">
+                  <h2 className="m-0 text-[13px] font-semibold text-[#526077]">รอบปัจจุบัน</h2>
+                  <div className="flex flex-wrap items-end justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xl font-bold leading-normal text-[#0F172A] truncate">
+                        {activeRoundObj?.name || rocketName || 'ยังไม่ได้ตั้งชื่อบั้งไฟ'}
+                      </div>
+                      <div className="text-sm text-[#526077]">
+                        {isRoundOpen && activeRoundObj?.quoteReleased
+                          ? <>ราคาช่าง <span className="font-mono font-semibold text-[#0F172A]">{activeRoundObj.targetMin}–{activeRoundObj.targetMax}</span> วินาที</>
+                          : roundStateLabel}
+                      </div>
                     </div>
-                    <div className="text-[13px] text-[#5B636E]">
-                      {roundStateLabel}
-                      {inFlightRounds.length > 0 && <span className="text-[#8A4B00]"> · บนฟ้า {inFlightRounds.length} ลำ รอผลเวลา</span>}
-                    </div>
-                  </div>
-                </div>
-                <button onClick={() => setAdminTab(flowStep.tab)} className={ui.primary}>
-                  {flowStep.action} →
-                </button>
-              </section>
-
-              {[
-                { title: 'รอบแข่ง', sections: ['รอบแข่ง'], cols: 'lg:grid-cols-5' },
-                { title: 'ผู้เล่นและการเงิน', sections: ['ผู้เล่น', 'การเงิน', 'การตั้งค่า'], cols: 'lg:grid-cols-6' },
-              ].map(group => (
-                <section key={group.title} aria-label={group.title} className="space-y-2">
-                  <h2 className="m-0 text-[13px] font-semibold text-[#5B636E]">{group.title}</h2>
-                  <div className={`grid grid-cols-2 sm:grid-cols-3 ${group.cols} gap-3`}>
-                    {navItems.filter(item => group.sections.includes(item.section)).map(item => {
-                      const IconComp = item.icon;
-                      const key = shortcutOf(item.id);
-                      const isNow = item.step === flowCurrent;
-                      const showCount = item.badge !== null && item.badge !== undefined && item.badge !== 0;
-                      return (
-                        <button
-                          key={item.id}
-                          onClick={() => openNav(item)}
-                          className={`relative min-h-[136px] p-3 rounded-lg border bg-white hover:border-[#8A929D] hover:shadow-sm flex flex-col items-center justify-center gap-2 text-center cursor-pointer ${
-                            isNow ? 'border-[#1E4DB7] ring-2 ring-[#1E4DB7]/15' : 'border-[#D9DDE2]'
-                          }`}
-                        >
-                          {key && (
-                            <kbd className="hidden lg:inline-flex absolute top-2 left-2 min-w-[22px] h-[22px] px-1 rounded border border-[#D9DDE2] bg-[#F7F8F9] text-[12px] font-mono text-[#5B636E] items-center justify-center">{key}</kbd>
-                          )}
-                          {isNow && (
-                            <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-[#1E4DB7] text-white text-[11px] font-semibold">ตอนนี้</span>
-                          )}
-                          {!isNow && showCount && (
-                            <span className={`absolute top-2 right-2 min-w-[24px] px-1.5 py-0.5 rounded-full text-[12px] font-semibold tabular-nums ${
-                              item.attention ? 'bg-[#F0C46A] text-[#16191D]' : 'bg-[#EEF0F2] text-[#3B424C]'
-                            }`}>
-                              {item.badge}
-                            </span>
-                          )}
-                          <IconComp size={48} strokeWidth={1.6} style={{ color: item.color }} className="mb-1" />
-                          <span className="text-[15px] font-semibold leading-snug text-[#16191D]">
-                            {/* Thai has no spaces between words: wrap a long name only
-                                between phrases, never inside one. */}
-                            {(item.tileLines || item.label.split(' ')).map((part, i) => (
-                              <Fragment key={i}>{i > 0 && (item.tileLines ? <wbr /> : ' ')}<span className="whitespace-nowrap">{part}</span></Fragment>
-                            ))}
-                          </span>
-                          <span className="text-[12px] leading-snug text-[#5B636E]">{item.desc}</span>
-                        </button>
-                      );
-                    })}
+                    <button onClick={() => setAdminTab(flowStep.tab)} title={flowStep.hint} className={ui.primary}>
+                      {flowStep.action} →
+                    </button>
                   </div>
                 </section>
-              ))}
 
-              {/* Summary numbers */}
-              <section aria-label="ตัวเลขสรุป" className="grid grid-cols-2 md:grid-cols-4 gap-px bg-[#D9DDE2] border border-[#D9DDE2] rounded-lg overflow-hidden">
-                {[
-                  { label: 'ยอดฝากในประวัติล่าสุด', value: transactions.filter(t => t.status === 'success' && !isWithdrawalTx(t) && !['ADMIN_ADJUST', 'RESULT_CORRECTION'].includes(t.slipRef)).reduce((acc, t) => acc + Number(t.actualAmount || 0), 0).toLocaleString(), unit: 'บาท' },
-                  { label: 'สลิปรอตรวจ', value: transactions.filter(t => t.status === 'escalated').length, unit: 'รายการ', attention: transactions.some(t => t.status === 'escalated') },
-                  { label: 'ต่อติด รอผล', value: bets.filter(b => b.status === 'matched').length, unit: 'คู่' },
-                  { label: 'ผู้เล่น', value: players.length, unit: 'บัญชี' },
-                ].map((m) => (
-                  <div key={m.label} className="bg-white px-4 py-3 flex flex-col gap-1 min-w-0">
-                    <span className="text-[12px] text-[#5B636E]">{m.label}</span>
-                    <span className="flex items-baseline gap-1.5 flex-wrap">
-                      <span className={`text-2xl font-medium font-mono tabular-nums ${m.attention ? 'text-[#8A4B00]' : 'text-[#16191D]'}`}>{m.value}</span>
-                      <span className="text-[12px] text-[#5B636E]">{m.unit}</span>
-                    </span>
+                <section aria-label="ตัวเลขสรุป" className="bg-white border border-[#DCE3EC] border-t-[3px] border-t-[#059669] p-4 flex flex-col gap-3">
+                  <h2 className="m-0 text-[13px] font-semibold text-[#526077]">ภาพรวม</h2>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[
+                      { label: 'ต่อติด รอผล', value: bets.filter(b => b.status === 'matched').length, cls: 'bg-[#EFF8FF] border-[#B9DFF7] text-[#0369A1]' },
+                      { label: 'รอคู่', value: bets.filter(b => b.status === 'pending_match').length, cls: 'bg-[#F5F1FF] border-[#DACFFB] text-[#6D28D9]' },
+                      { label: 'ผู้เล่น', value: players.length, cls: 'bg-[#E6F8F0] border-[#A3E3C6] text-[#047857]' },
+                      { label: 'สลิปรอตรวจ', value: escalatedSlips, cls: escalatedSlips > 0 ? 'bg-[#FEF0F0] border-[#F5B5B5] text-[#C81E1E]' : 'bg-[#F8FAFC] border-[#DCE3EC] text-[#526077]' },
+                    ].map(m => (
+                      <div key={m.label} className={`min-h-[72px] px-2 py-2 border flex flex-col items-center justify-center ${m.cls}`}>
+                        <span className="text-2xl font-bold leading-tight tabular-nums">{m.value.toLocaleString()}</span>
+                        <span className="text-[13px] text-[#334155] whitespace-nowrap">{m.label}</span>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                </section>
+              </div>
+
+              {/* The four round steps as large buttons. Each opens its page; none acts on the round. */}
+              <section aria-label="ขั้นตอนของรอบ" className="bg-white border border-[#DCE3EC] p-4 flex flex-col gap-3">
+                <h2 className="m-0 text-[13px] font-semibold text-[#526077]">ขั้นตอนของรอบ</h2>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {navItems.filter(item => item.step).map(item => {
+                    const IconComp = item.icon;
+                    const isNow = item.step === flowCurrent;
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => openNav(item)}
+                        style={{ backgroundColor: item.color }}
+                        className={`relative min-h-[112px] px-3 pt-7 pb-3 text-white flex flex-col items-center justify-center gap-0.5 text-center cursor-pointer hover:brightness-110 ${isNow ? 'outline-[3px] outline-offset-2 outline-[#FBBF24]' : ''}`}
+                      >
+                        <span className="absolute top-2 left-2.5 text-[13px] font-mono font-semibold">{item.step}</span>
+                        {isNow ? (
+                          <span className="absolute top-2 right-2 px-1.5 py-0.5 bg-[#FBBF24] text-[#0F172A] text-[12px] font-semibold">ตอนนี้</span>
+                        ) : item.attention && (
+                          <span className="absolute top-2 right-2 px-1.5 py-0.5 bg-white text-[#0F172A] text-[12px] font-semibold">บนฟ้า {inFlightRounds.length}</span>
+                        )}
+                        <IconComp size={28} strokeWidth={1.7} />
+                        <span className="text-[16px] font-bold leading-normal">{item.label}</span>
+                        <span className="text-[13px] leading-snug">{item.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </section>
-              <p className="hidden lg:block m-0 text-[12px] text-[#8A929D]">กดเลข 0–9 บนคีย์บอร์ดเพื่อไปหน้านั้นทันที (0 = หน้าหลัก)</p>
+
+              <section aria-label="เมนูอื่น" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-2.5">
+                {navItems.filter(item => !item.step).map(item => {
+                  const IconComp = item.icon;
+                  const key = shortcutOf(item.id);
+                  const showCount = item.badge !== null && item.badge !== undefined && item.badge !== 0;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => openNav(item)}
+                      style={{ borderTopColor: item.color }}
+                      className="relative min-h-[128px] px-2 pt-7 pb-3 border border-[#DCE3EC] border-t-[3px] bg-white hover:bg-[#F8FAFC] flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer"
+                    >
+                      {key && (
+                        <kbd className="hidden lg:inline absolute top-2 left-2.5 text-[13px] font-mono text-[#526077]">{key}</kbd>
+                      )}
+                      {showCount && (
+                        <span className={`absolute top-2 right-2 min-w-[24px] px-1.5 py-0.5 text-[12px] font-semibold tabular-nums ${
+                          item.attention ? 'bg-[#FBBF24] text-[#0F172A]' : 'bg-[#F1F5F9] text-[#334155]'
+                        }`}>
+                          {item.badge}
+                        </span>
+                      )}
+                      <IconComp size={36} strokeWidth={1.6} style={{ color: item.color }} />
+                      <span className="text-[15px] font-semibold leading-snug text-[#0F172A]">
+                        {/* Thai has no spaces between words: wrap a long name only
+                            between phrases, never inside one. */}
+                        {(item.tileLines || item.label.split(' ')).map((part, i) => (
+                          <Fragment key={i}>{i > 0 && (item.tileLines ? <wbr /> : ' ')}<span className="whitespace-nowrap">{part}</span></Fragment>
+                        ))}
+                      </span>
+                    </button>
+                  );
+                })}
+              </section>
+
+              {/* Latest money entries */}
+              <section aria-label="รายการเงินล่าสุด" className="bg-[#0B1120] text-[#C6D0E0]">
+                <div className="px-4 py-2.5 bg-[#111A2E] flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="m-0 text-[14px] font-semibold text-white">รายการเงินล่าสุด</h2>
+                  <button onClick={() => openNav(navItems.find(item => item.id === 'logs'))} className="min-h-[32px] px-3 bg-[#26344D] hover:bg-[#334461] text-white text-[13px] font-semibold cursor-pointer">
+                    ดูทั้งหมด
+                  </button>
+                </div>
+                {latestMoney.length === 0 ? (
+                  <p className="m-0 px-4 py-4 text-[13px]">ยังไม่มีรายการ</p>
+                ) : (
+                  <ul className="m-0 px-4 py-2 list-none">
+                    {latestMoney.map(t => {
+                      const out = isWithdrawalTx(t);
+                      const st = MONEY_STATUS[t.status];
+                      return (
+                        <li key={t.id} className="py-1 grid grid-cols-[1fr_auto] sm:grid-cols-[170px_1fr_110px_90px] items-center gap-x-3 text-[13px]">
+                          <span className="hidden sm:block text-[#94A3B8] tabular-nums whitespace-nowrap">{txStamp(t)}</span>
+                          <span className="truncate text-white">{t.playerName || t.playerId || t.id}</span>
+                          <span className={`text-right font-semibold tabular-nums whitespace-nowrap ${t.status !== 'success' ? 'text-[#C6D0E0]' : out ? 'text-[#FCA5A5]' : 'text-[#6EE7B7]'}`}>{moneyText(t, out)}</span>
+                          <span className={`hidden sm:block text-right ${st?.cls || ''}`}>{st?.label || t.status}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+              <p className="hidden lg:block m-0 text-[13px] text-[#526077]">กดเลข 0–9 บนคีย์บอร์ดเพื่อไปหน้านั้นทันที (0 = หน้าหลัก)</p>
             </div>
           )}
           {/* Tab panels contents container */}
@@ -2217,14 +2276,14 @@ export default function App() {
 
           {/* ═══ NEW TAB: CONCURRENT ROCKET B LAUNCHER & IN-FLIGHT ROCKET A QUEUE ═══ */}
           {adminTab === 'next_rocket' && (
-            <div className="bg-white border border-[#D9DDE2] rounded-lg p-4 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#D9DDE2] pb-3">
+            <div className="bg-white border border-[#DCE3EC] border-t-[3px] border-t-[var(--page)] rounded-lg p-4 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#DCE3EC] pb-3">
                 <div>
-                  <h3 className="text-base font-semibold text-[#16191D] flex items-center gap-2 font-heading">
-                    <Rocket size={18} className="text-[#8A4B00]" />
+                  <h3 className="text-base font-semibold text-[#0F172A] flex items-center gap-2 font-heading">
+                    <Rocket size={18} className="text-[#92400E]" />
                     เปิดบั้งไฟ
                   </h3>
-                  <p className="text-xs text-[#5B636E] font-sans mt-0.5">
+                  <p className="text-xs text-[#526077] font-sans mt-0.5">
                     เปิดลำใหม่ได้ทุกเมื่อ ถ้าลำเดิมยังบินอยู่ คู่ดวลของลำนั้นย้ายไปรอผลในคิว ลำใหม่รับออเดอร์ได้ทันที เลขออเดอร์และราคาไม่ปนกัน
                   </p>
                 </div>
@@ -2232,16 +2291,16 @@ export default function App() {
 
               {/* Current Active Rocket Status vs In-Flight Overview */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-lg bg-[#F7F8F9] border border-[#D9DDE2] space-y-2">
+                <div className="p-4 rounded-lg bg-[#F8FAFC] border border-[#DCE3EC] space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-semibold text-[#5B636E]">
+                    <span className="text-[12px] font-semibold text-[#526077]">
                       ลำที่รับออเดอร์อยู่
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${
                         isRoundOpen
-                          ? 'bg-[#D3EBDD] text-[#1B6E43] border border-[#B9DEC8]'
-                          : 'bg-[#F6D7D3] text-[#B42318] border border-[#E7B4AE]'
+                          ? 'bg-[#CFF3E2] text-[#047857] border border-[#A3E3C6]'
+                          : 'bg-[#FDDADA] text-[#A31616] border border-[#F5B5B5]'
                       }`}
                     >
                       {isRoundOpen
@@ -2251,13 +2310,13 @@ export default function App() {
                         : 'ปิดรับดวล (บั้งไฟออกแล้ว)'}
                     </span>
                   </div>
-                  <div className="text-base font-semibold text-[#16191D] font-heading">
+                  <div className="text-base font-semibold text-[#0F172A] font-heading">
                     {activeRoundObj?.name || rocketName || 'ยังไม่ได้กำหนดชื่อบั้งไฟ'}
                   </div>
-                  <div className="flex flex-wrap gap-3 text-xs text-[#3B424C] font-sans pt-1">
+                  <div className="flex flex-wrap gap-3 text-xs text-[#334155] font-sans pt-1">
                     <span>
                       ช่วงราคาช่าง:{' '}
-                      <strong className="font-mono text-[#16191D]">
+                      <strong className="font-mono text-[#0F172A]">
                         {activeRoundObj?.quoteReleased
                           ? `${activeRoundObj.targetMin}-${activeRoundObj.targetMax}s`
                           : 'ยังไม่ปล่อยราคา'}
@@ -2266,54 +2325,54 @@ export default function App() {
                     <span>•</span>
                     <span>
                       คู่ดวลติดแล้ว:{' '}
-                      <strong className="font-mono text-[#1E4DB7]">
+                      <strong className="font-mono text-[#4F46E5]">
                         {bets.filter(b => b.status === 'matched').length} คู่
                       </strong>
                     </span>
                     <span>•</span>
                     <span>
                       รอคู่ดวล:{' '}
-                      <strong className="font-mono text-[#8A4B00]">
+                      <strong className="font-mono text-[#92400E]">
                         {bets.filter(b => b.status === 'pending_match' || b.status === 'pending_hold').length} แผล
                       </strong>
                     </span>
                   </div>
                 </div>
 
-                <div className="p-4 rounded-lg bg-[#FDF1E1] border border-[#E8C48F] space-y-2">
+                <div className="p-4 rounded-lg bg-[#FFF7E6] border border-[#F3CB82] space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-semibold text-[#8A4B00]">
+                    <span className="text-[12px] font-semibold text-[#92400E]">
                       ลำที่บินอยู่ รอผล
                     </span>
-                    <span className="px-2 py-0.5 rounded-full text-[12px] font-semibold bg-[#FBE5C6] text-[#8A4B00]">
+                    <span className="px-2 py-0.5 rounded-full text-[12px] font-semibold bg-[#FDE9C0] text-[#92400E]">
                       {inFlightRounds.length} ลำรอตัดสินผล
                     </span>
                   </div>
-                  <p className="text-xs text-[#8A4B00] leading-relaxed">
+                  <p className="text-xs text-[#92400E] leading-relaxed">
                     เมื่อเปิดลำใหม่ คู่ดวลของลำเดิมจะย้ายมารอผลที่นี่อัตโนมัติ
                   </p>
                 </div>
               </div>
 
               {/* STEP 1: OPEN ROCKET B FORM */}
-              <div className="p-4 sm:p-5 rounded-lg bg-[#F7F8F9] via-white border border-[#C7D3F1] space-y-4">
-                <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#C7D3F1] pb-2.5">
+              <div className="p-4 sm:p-5 rounded-lg bg-[#F8FAFC] via-white border border-[#C9CDFB] space-y-4">
+                <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#C9CDFB] pb-2.5">
                   <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-[#1E4DB7] text-white font-semibold text-xs flex items-center justify-center">
+                    <span className="w-6 h-6 rounded-lg bg-[#4F46E5] text-white font-semibold text-xs flex items-center justify-center">
                       1
                     </span>
-                    <h4 className="text-sm font-semibold text-[#16191D] font-heading">
+                    <h4 className="text-sm font-semibold text-[#0F172A] font-heading">
                       เปิดลำถัดไป
                     </h4>
                   </div>
-                  <span className="text-[12px] font-bold text-[#1E4DB7]">
+                  <span className="text-[12px] font-bold text-[#4F46E5]">
                     ลำปัจจุบันจะย้ายไปรอผลในคิว ถ้ามีคู่ที่ต่อติดอยู่
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="text-xs font-bold text-[#3B424C] block mb-1">
+                    <label className="text-xs font-bold text-[#334155] block mb-1">
                       ชื่อบั้งไฟลำถัดไป
                     </label>
                     <input
@@ -2321,12 +2380,12 @@ export default function App() {
                       value={nextRocketName}
                       onChange={e => setNextRocketName(e.target.value)}
                       placeholder="เช่น เทพพนม 2 / สิงห์อีสาน (ลูกที่ 2)"
-                      className="w-full px-3.5 py-2.5 bg-white border border-[#C3C9D1] rounded-lg text-sm font-bold text-[#16191D] focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                      className="w-full px-3.5 py-2.5 bg-white border border-[#C3CDDA] rounded-lg text-sm font-bold text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs font-bold text-[#3B424C] block mb-1">
+                    <label className="text-xs font-bold text-[#334155] block mb-1">
                       วิธีเปิดรับออเดอร์
                     </label>
                     <div className="grid grid-cols-2 gap-2">
@@ -2335,12 +2394,12 @@ export default function App() {
                         onClick={() => setNextRocketMode('pre_quote')}
                         className={`py-2.5 px-3 rounded-lg text-xs font-bold border text-left transition-all cursor-pointer ${
                           nextRocketMode === 'pre_quote'
-                            ? 'bg-[#1E4DB7] text-white border-[#C7D3F1]'
-                            : 'bg-white text-[#3B424C] border-[#D9DDE2] hover:bg-[#F7F8F9]'
+                            ? 'bg-[#4F46E5] text-white border-[#C9CDFB]'
+                            : 'bg-white text-[#334155] border-[#DCE3EC] hover:bg-[#F8FAFC]'
                         }`}
                       >
                         <div className="font-semibold">เปิดรับแผลล่วงหน้า</div>
-                        <div className={`text-[12px] mt-0.5 ${nextRocketMode === 'pre_quote' ? 'text-sky-100' : 'text-[#8A929D]'}`}>
+                        <div className={`text-[12px] mt-0.5 ${nextRocketMode === 'pre_quote' ? 'text-sky-100' : 'text-[#64748B]'}`}>
                           เชิญเปิดแผลก่อน (ออกราคาช่างทีหลัง)
                         </div>
                       </button>
@@ -2350,12 +2409,12 @@ export default function App() {
                         onClick={() => setNextRocketMode('quote')}
                         className={`py-2.5 px-3 rounded-lg text-xs font-bold border text-left transition-all cursor-pointer ${
                           nextRocketMode === 'quote'
-                            ? 'bg-[#1B6E43] text-white border-[#B9DEC8]'
-                            : 'bg-white text-[#3B424C] border-[#D9DDE2] hover:bg-[#F7F8F9]'
+                            ? 'bg-[#047857] text-white border-[#A3E3C6]'
+                            : 'bg-white text-[#334155] border-[#DCE3EC] hover:bg-[#F8FAFC]'
                         }`}
                       >
                         <div className="font-semibold">ออกราคาช่างทันที</div>
-                        <div className={`text-[12px] mt-0.5 ${nextRocketMode === 'quote' ? 'text-[#1B6E43]' : 'text-[#8A929D]'}`}>
+                        <div className={`text-[12px] mt-0.5 ${nextRocketMode === 'quote' ? 'text-emerald-50' : 'text-[#64748B]'}`}>
                           กำหนดช่วงราคาแล้วเปิดดวลเลย
                         </div>
                       </button>
@@ -2364,9 +2423,9 @@ export default function App() {
                 </div>
 
                 {nextRocketMode === 'quote' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 bg-[#E2F2E9] border border-[#B9DEC8] rounded-lg">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 bg-[#E6F8F0] border border-[#A3E3C6] rounded-lg">
                     <div>
-                      <label className="text-[12px] font-bold text-[#1B6E43] block mb-1">
+                      <label className="text-[12px] font-bold text-[#047857] block mb-1">
                         ราคาต่ำสุด (วินาที)
                       </label>
                       <input
@@ -2374,11 +2433,11 @@ export default function App() {
                         value={nextRocketMin}
                         onChange={e => setNextRocketMin(e.target.value)}
                         placeholder="เช่น 330"
-                        className="w-full px-3 py-2 bg-white border border-[#B9DEC8] rounded-lg text-sm font-mono font-semibold text-[#16191D]"
+                        className="w-full px-3 py-2 bg-white border border-[#A3E3C6] rounded-lg text-sm font-mono font-semibold text-[#0F172A]"
                       />
                     </div>
                     <div>
-                      <label className="text-[12px] font-bold text-[#1B6E43] block mb-1">
+                      <label className="text-[12px] font-bold text-[#047857] block mb-1">
                         ราคาสูงสุด (วินาที)
                       </label>
                       <input
@@ -2386,18 +2445,18 @@ export default function App() {
                         value={nextRocketMax}
                         onChange={e => setNextRocketMax(e.target.value)}
                         placeholder="เช่น 360"
-                        className="w-full px-3 py-2 bg-white border border-[#B9DEC8] rounded-lg text-sm font-mono font-semibold text-[#16191D]"
+                        className="w-full px-3 py-2 bg-white border border-[#A3E3C6] rounded-lg text-sm font-mono font-semibold text-[#0F172A]"
                       />
                     </div>
                     <div className="flex items-end">
-                      <label className="flex items-center gap-2 cursor-pointer p-2.5 bg-white border border-[#B9DEC8] rounded-lg w-full">
+                      <label className="flex items-center gap-2 cursor-pointer p-2.5 bg-white border border-[#A3E3C6] rounded-lg w-full">
                         <input
                           type="checkbox"
                           checked={nextRocketChotoy}
                           onChange={e => setNextRocketChotoy(e.target.checked)}
-                          className="w-4 h-4 accent-[#1E4DB7] rounded"
+                          className="w-4 h-4 accent-[#4F46E5] rounded"
                         />
-                        <span className="text-xs font-bold text-[#1B6E43]">
+                        <span className="text-xs font-bold text-[#047857]">
                           โหมดช่อทอย (10 : 8)
                         </span>
                       </label>
@@ -2406,12 +2465,12 @@ export default function App() {
                 )}
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                  <label className="flex items-center gap-2 text-xs font-bold text-[#3B424C] cursor-pointer">
+                  <label className="flex items-center gap-2 text-xs font-bold text-[#334155] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={nextRocketBroadcast}
                       onChange={e => setNextRocketBroadcast(e.target.checked)}
-                      className="w-4 h-4 accent-[#1E4DB7] rounded"
+                      className="w-4 h-4 accent-[#4F46E5] rounded"
                     />
                     <span>
                       ประกาศเข้ากลุ่ม LINE
@@ -2424,7 +2483,7 @@ export default function App() {
                   <button
                     onClick={handleOpenNextRocket}
                     disabled={isOpeningNextRocket || (nextRocketBroadcast && !broadcastTargetGroup)}
-                    className="py-3 px-6 bg-[#1E4DB7] hover:bg-[#1E4DB7] disabled:opacity-50 text-white font-semibold text-xs sm:text-sm rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    className="py-3 px-6 bg-[#4F46E5] hover:bg-[#4F46E5] disabled:opacity-50 text-white font-semibold text-xs sm:text-sm rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Rocket size={16} />
                     <span>
@@ -2438,26 +2497,26 @@ export default function App() {
 
               {/* STEP 2: IN-FLIGHT ROCKETS QUEUE (AWAITING FLIGHT RESULT SETTLEMENT) */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#D9DDE2] pb-2">
+                <div className="flex items-center justify-between border-b border-[#DCE3EC] pb-2">
                   <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-[#9A5B00] text-white font-semibold text-xs flex items-center justify-center">
+                    <span className="w-6 h-6 rounded-lg bg-[#B45309] text-white font-semibold text-xs flex items-center justify-center">
                       2
                     </span>
-                    <h4 className="text-sm font-semibold text-[#16191D] font-heading">
+                    <h4 className="text-sm font-semibold text-[#0F172A] font-heading">
                       คิวบั้งไฟที่บินอยู่ รอป้อนผลเวลา
                     </h4>
                   </div>
-                  <span className="text-[12px] font-bold text-[#5B636E]">
+                  <span className="text-[12px] font-bold text-[#526077]">
                     ตัดสินผลแยกเฉพาะลำ โดยไม่รบกวนออเดอร์ของบั้งไฟลูกใหม่
                   </span>
                 </div>
 
                 {inFlightRounds.length === 0 ? (
-                  <div className="p-8 rounded-lg bg-[#F7F8F9] border border-dashed border-[#C3C9D1] text-center space-y-1.5">
-                                        <div className="text-xs font-bold text-[#3B424C]">
+                  <div className="p-8 rounded-lg bg-[#F8FAFC] border border-dashed border-[#C3CDDA] text-center space-y-1.5">
+                                        <div className="text-xs font-bold text-[#334155]">
                       ยังไม่มีบั้งไฟที่บินอยู่
                     </div>
-                    <p className="text-[12px] text-[#5B636E] max-w-md mx-auto">
+                    <p className="text-[12px] text-[#526077] max-w-md mx-auto">
                       เมื่อเปิดลำถัดไป คู่ดวลของลำเดิมจะมารอป้อนผลเวลาที่นี่
                     </p>
                   </div>
@@ -2469,24 +2528,24 @@ export default function App() {
                       return (
                         <div
                           key={flt.roundId}
-                          className="p-4 rounded-lg bg-[#FDF1E1] border-2 border-[#E8C48F] space-y-3"
+                          className="p-4 rounded-lg bg-[#FFF7E6] border-2 border-[#F3CB82] space-y-3"
                         >
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#E8C48F] pb-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#F3CB82] pb-2.5">
                             <div className="flex items-center gap-2.5">
-                              <span className="px-2.5 py-1 rounded-lg bg-[#9A5B00] text-white font-semibold text-xs font-mono">
+                              <span className="px-2.5 py-1 rounded-lg bg-[#B45309] text-white font-semibold text-xs font-mono">
                                 ลำที่ #{idx + 1} บนฟ้า
                               </span>
                               <div>
-                                <div className="text-sm font-semibold text-[#16191D] font-heading flex items-center gap-2">
+                                <div className="text-sm font-semibold text-[#0F172A] font-heading flex items-center gap-2">
                                   <span>{flt.name}</span>
                                   {flt.isChotoy && (
-                                    <span className="px-2 py-0.5 rounded bg-[#E3EAFB] text-[#16191D] border border-[#C7D3F1] text-[12px] font-semibold">
+                                    <span className="px-2 py-0.5 rounded bg-[#E8EAFE] text-[#0F172A] border border-[#C9CDFB] text-[12px] font-semibold">
                                       ช่อทอย 10:8
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[12px] text-[#3B424C] font-mono">
-                                  ราคาช่าง: <strong>{flt.quoteReleased ? `${flt.targetMin} - ${flt.targetMax} วินาที` : 'P2P / ไม่มีราคาช่าง'}</strong> • คู่ดวลที่ติดแล้ว: <strong className="text-[#1E4DB7]">{flt.matchedCount || (flt.matchedOrders || []).length} คู่</strong>
+                                <div className="text-[12px] text-[#334155] font-mono">
+                                  ราคาช่าง: <strong>{flt.quoteReleased ? `${flt.targetMin} - ${flt.targetMax} วินาที` : 'P2P / ไม่มีราคาช่าง'}</strong> • คู่ดวลที่ติดแล้ว: <strong className="text-[#4F46E5]">{flt.matchedCount || (flt.matchedOrders || []).length} คู่</strong>
                                 </div>
                               </div>
                             </div>
@@ -2494,7 +2553,7 @@ export default function App() {
                             <button
                               onClick={() => handleVoidInFlightRound(flt)}
                               disabled={isSettlingThis}
-                              className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-[#FBEAE8] hover:bg-[#B42318] text-[#B42318] hover:text-white border border-[#E7B4AE] text-xs font-bold transition-all cursor-pointer"
+                              className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-[#FEF0F0] hover:bg-[#C81E1E] text-[#C81E1E] hover:text-white border border-[#F5B5B5] text-xs font-bold transition-all cursor-pointer"
                             >
                               โมฆะเฉพาะลำนี้ & คืนแต้ม
                             </button>
@@ -2506,11 +2565,11 @@ export default function App() {
                               {flt.matchedOrders.map(m => (
                                 <span
                                   key={m.id || m.orderNumber}
-                                  className="px-2 py-1 rounded-md bg-white border border-[#E8C48F] text-[12px] font-mono text-[#3B424C]"
+                                  className="px-2 py-1 rounded-md bg-white border border-[#F3CB82] text-[12px] font-mono text-[#334155]"
                                 >
                                   <strong>#{m.orderNumber}</strong>:{' '}
-                                  <span className="text-[#1E4DB7] font-bold">{m.playerLowName || 'ฝั่งต่ำ'}</span> vs{' '}
-                                  <span className="text-[#B42318] font-bold">{m.playerHighName || 'ฝั่งสูง'}</span> ({m.amount} pt)
+                                  <span className="text-[#4F46E5] font-bold">{m.playerLowName || 'ฝั่งต่ำ'}</span> vs{' '}
+                                  <span className="text-[#C81E1E] font-bold">{m.playerHighName || 'ฝั่งสูง'}</span> ({m.amount} pt)
                                 </span>
                               ))}
                             </div>
@@ -2518,9 +2577,9 @@ export default function App() {
 
                           {/* Settle Input Row */}
                           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-                            <div className="flex items-center gap-2 flex-1 bg-white px-3 py-2 rounded-lg border border-[#E8C48F]">
-                              <Clock size={15} className="text-[#8A4B00] shrink-0" />
-                              <span className="text-xs font-bold text-[#3B424C] whitespace-nowrap">
+                            <div className="flex items-center gap-2 flex-1 bg-white px-3 py-2 rounded-lg border border-[#F3CB82]">
+                              <Clock size={15} className="text-[#92400E] shrink-0" />
+                              <span className="text-xs font-bold text-[#334155] whitespace-nowrap">
                                 เวลาบินจริง ({flt.name}):
                               </span>
                               <input
@@ -2534,15 +2593,15 @@ export default function App() {
                                   }))
                                 }
                                 placeholder="กรอกวินาที เช่น 348"
-                                className="w-full font-mono font-semibold text-sm text-[#16191D] focus:outline-none"
+                                className="w-full font-mono font-semibold text-sm text-[#0F172A] focus:outline-none"
                               />
-                              <span className="text-xs font-mono font-bold text-[#8A929D]">วินาที (s)</span>
+                              <span className="text-xs font-bold text-[#64748B] whitespace-nowrap">วินาที</span>
                             </div>
 
                             <button
                               onClick={() => handleSettleInFlightRound(flt)}
                               disabled={isSettlingThis}
-                              className="py-2.5 px-5 bg-[#1B6E43] hover:bg-[#1B6E43] disabled:opacity-50 text-white font-semibold text-xs rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              className="py-2.5 px-5 bg-[#047857] hover:bg-[#047857] disabled:opacity-50 text-white font-semibold text-xs rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                             >
                               <CheckCircle size={15} />
                               <span>
@@ -2572,7 +2631,7 @@ export default function App() {
                 <span className={ui.sub}>
                   กลุ่มปัจจุบัน:{' '}
                   {activeGroupId ? (
-                    <span className="font-medium text-[#16191D]">
+                    <span className="font-medium text-[#0F172A]">
                       {(() => {
                         const activeObj = lineGroups.find(g => g.id === activeGroupId);
                         const isRaw = !activeObj || !activeObj.name || activeObj.name.startsWith('C') || activeObj.name.includes(activeGroupId) || !isNaN(activeObj.name);
@@ -2580,7 +2639,7 @@ export default function App() {
                       })()}
                     </span>
                   ) : (
-                    <span className="font-medium text-[#8A4B00]">ยังไม่มีกลุ่มที่เชื่อมต่อ</span>
+                    <span className="font-medium text-[#92400E]">ยังไม่มีกลุ่มที่เชื่อมต่อ</span>
                   )}
                 </span>
               </div>
@@ -2644,15 +2703,15 @@ export default function App() {
                     <label htmlFor="quote-target" className={ui.label}>ประกาศลงกลุ่ม</label>
                     {groupSelector('quote-target', 'ประกาศลงกลุ่ม')}
                   </div>
-                  <label htmlFor="quote-chotoy" className="min-h-[44px] flex items-center gap-2.5 px-3 rounded-md border border-[#C3C9D1] bg-white cursor-pointer">
+                  <label htmlFor="quote-chotoy" className="min-h-[44px] flex items-center gap-2.5 px-3 rounded-md border border-[#C3CDDA] bg-white cursor-pointer">
                     <input
                       id="quote-chotoy"
                       type="checkbox"
                       checked={quoteIsChotoy}
                       onChange={(e) => setQuoteIsChotoy(e.target.checked)}
-                      className="w-4 h-4 accent-[#1E4DB7]"
+                      className="w-4 h-4 accent-[#4F46E5]"
                     />
-                    <span className="text-sm text-[#16191D]">ชตย (ช่างต่อยยกเลิก)</span>
+                    <span className="text-sm text-[#0F172A]">ชตย (ช่างต่อยยกเลิก)</span>
                   </label>
                 </div>
 
@@ -2660,7 +2719,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setAdminTab('broadcast')}
-                    className="text-[13px] font-medium text-[#1E4DB7] hover:underline cursor-pointer"
+                    className="text-[13px] font-medium text-[#4F46E5] hover:underline cursor-pointer"
                   >
                     ประกาศอื่นและสรุปรายวัน
                   </button>
@@ -2689,34 +2748,34 @@ export default function App() {
             const zone = !hasTime ? null : timeSec < tMinNum ? 'low' : timeSec > tMaxNum ? 'high' : 'draw';
             const matchedCount = bets.filter(b => b.status === 'matched').length;
             const zoneCell = (id, range, text) => (
-              <div className={`px-3 py-2.5 flex flex-col gap-0.5 ${zone === id ? 'bg-[#E3EAFB]' : 'bg-white'}`}>
-                <span className="text-[12px] text-[#5B636E] font-mono">{range}</span>
-                <span className={`text-[13px] ${zone === id ? 'font-semibold text-[#1E4DB7]' : 'text-[#3B424C]'}`}>{text}</span>
+              <div className={`px-3 py-2.5 flex flex-col gap-0.5 ${zone === id ? 'bg-[#E8EAFE]' : 'bg-white'}`}>
+                <span className="text-[12px] text-[#526077] font-mono">{range}</span>
+                <span className={`text-[13px] ${zone === id ? 'font-semibold text-[#4F46E5]' : 'text-[#334155]'}`}>{text}</span>
               </div>
             );
 
             return (
               <div className="flex flex-col gap-5">
                 {inFlightRounds.length > 0 && (
-                  <section aria-labelledby="inflight-title" className={`${ui.panel} border-[#E8C48F]`}>
+                  <section aria-labelledby="inflight-title" className={`${ui.panel} border-[#F3CB82]`}>
                     <div className={ui.panelHead}>
                       <div className="flex flex-col gap-0.5">
                         <h2 id="inflight-title" className={ui.h2}>บั้งไฟบนฟ้ารอตัดสินผล · {inFlightRounds.length} ลำ</h2>
                         <span className={ui.sub}>ตัดสินแยกจากรอบที่เปิดอยู่ ไม่กระทบแผลของรอบใหม่</span>
                       </div>
-                      <button type="button" onClick={() => setAdminTab('next_rocket')} className="text-[13px] font-medium text-[#1E4DB7] hover:underline cursor-pointer">
+                      <button type="button" onClick={() => setAdminTab('next_rocket')} className="text-[13px] font-medium text-[#4F46E5] hover:underline cursor-pointer">
                         จัดการคิว
                       </button>
                     </div>
-                    <div className="divide-y divide-[#E6E9ED]">
+                    <div className="divide-y divide-[#E8EDF3]">
                       {inFlightRounds.map((flt) => {
                         const inputTime = inFlightTimes[flt.roundId] || '';
                         const isSettlingThis = settlingInFlightId === flt.roundId;
                         return (
                           <div key={flt.roundId} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                             <div className="flex flex-col">
-                              <span className="text-sm font-medium text-[#16191D]">{flt.name}</span>
-                              <span className="text-[12px] text-[#5B636E]">
+                              <span className="text-sm font-medium text-[#0F172A]">{flt.name}</span>
+                              <span className="text-[12px] text-[#526077]">
                                 {flt.quoteReleased ? `ช่าง ${flt.targetMin}–${flt.targetMax} วิ` : 'ราคาเปิดเอง'} · {flt.matchedCount || (flt.matchedOrders || []).length} คู่
                               </span>
                             </div>
@@ -2732,7 +2791,7 @@ export default function App() {
                                 placeholder="เวลาบิน (วิ)"
                                 className={`${ui.input} w-36 font-mono tabular-nums`}
                               />
-                              <button type="button" onClick={() => handleSettleInFlightRound(flt)} disabled={isSettlingThis} className={ui.primary}>
+                              <button type="button" onClick={() => handleSettleInFlightRound(flt)} disabled={isSettlingThis} className={`${ui.primary} whitespace-nowrap shrink-0`}>
                                 {isSettlingThis ? 'กำลังตัดสิน' : 'ตัดสินผล'}
                               </button>
                             </div>
@@ -2758,7 +2817,7 @@ export default function App() {
                         step="0.1"
                         value={customRocketTime}
                         onChange={(e) => setCustomRocketTime(e.target.value)}
-                        className="w-full min-h-[64px] px-4 rounded-md border-2 border-[#1E4DB7] bg-white font-mono text-[32px] font-medium text-[#16191D] outline-none tabular-nums"
+                        className="w-full min-h-[64px] px-4 rounded-md border-2 border-[#4F46E5] bg-white font-mono text-[32px] font-medium text-[#0F172A] outline-none tabular-nums"
                         placeholder="0"
                       />
                     </div>
@@ -2776,12 +2835,12 @@ export default function App() {
                           className={`${ui.input} font-mono tabular-nums`} placeholder="380" />
                       </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-px bg-[#D9DDE2] border border-[#D9DDE2] rounded-md overflow-hidden">
+                    <div className="grid grid-cols-3 gap-px bg-[#DCE3EC] border border-[#DCE3EC] rounded-md overflow-hidden">
                       {zoneCell('low', `< ${tMinNum || '-'}`, 'ต่ำชนะ')}
                       {zoneCell('draw', `${tMinNum || '-'}–${tMaxNum || '-'}`, 'เสมอ คืนเต็ม')}
                       {zoneCell('high', `> ${tMaxNum || '-'}`, 'สูงชนะ')}
                     </div>
-                    <p className="m-0 text-[12px] text-[#5B636E]">ออเดอร์ที่เปิดราคาเองใช้ช่วงราคาของออเดอร์นั้น</p>
+                    <p className="m-0 text-[12px] text-[#526077]">ออเดอร์ที่เปิดราคาเองใช้ช่วงราคาของออเดอร์นั้น</p>
                   </section>
 
                   <section aria-labelledby="preview-title" className={ui.panel}>
@@ -2791,7 +2850,7 @@ export default function App() {
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse min-w-[620px]">
-                        <thead className="border-b border-[#D9DDE2]">
+                        <thead className="border-b border-[#DCE3EC]">
                           <tr>
                             <th className={ui.th}>ออเดอร์</th>
                             <th className={ui.th}>ช่าง</th>
@@ -2802,23 +2861,23 @@ export default function App() {
                             <th className={`${ui.th} text-right`}>ผู้ชนะได้รับ</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-[#E6E9ED]">
+                        <tbody className="divide-y divide-[#E8EDF3]">
                           {preview.length === 0 ? (
                             <tr>
-                              <td colSpan={7} className="py-10 text-center text-sm text-[#5B636E]">
+                              <td colSpan={7} className="py-10 text-center text-sm text-[#526077]">
                                 {matchedCount === 0 ? 'ไม่มีคู่ที่ต่อติดรอผล ส่งผลเวลาเข้ากลุ่มได้' : 'กรอกเวลาบินเพื่อดูผลของแต่ละคู่'}
                               </td>
                             </tr>
                           ) : preview.map((p) => (
                             <tr key={p.orderNumber}>
                               <td className={`${ui.td} font-mono font-medium`}>#{p.orderNumber}</td>
-                              <td className={`${ui.td} font-mono tabular-nums text-[#3B424C]`}>{p.rangeMin}–{p.rangeMax}</td>
+                              <td className={`${ui.td} font-mono tabular-nums text-[#334155]`}>{p.rangeMin}–{p.rangeMax}</td>
                               {p.winnerSide === 'draw' ? (
-                                <td className={`${ui.td} text-[#5B636E]`} colSpan={2}>เสมอ · {p.lowName} · {p.highName}</td>
+                                <td className={`${ui.td} text-[#526077]`} colSpan={2}>เสมอ · {p.lowName} · {p.highName}</td>
                               ) : (
                                 <>
-                                  <td className={`${ui.td} font-medium text-[#1B6E43]`}>{p.winnerName} <span className="text-[#8A929D] font-normal">· {p.winnerSide === 'low' ? 'ถ' : 'ชล'}</span></td>
-                                  <td className={`${ui.td} text-[#B42318]`}>{p.loserName}</td>
+                                  <td className={`${ui.td} font-medium text-[#047857]`}>{p.winnerName} <span className="text-[#64748B] font-normal">· {p.winnerSide === 'low' ? 'ถ' : 'ชล'}</span></td>
+                                  <td className={`${ui.td} text-[#C81E1E]`}>{p.loserName}</td>
                                 </>
                               )}
                               <td className={`${ui.td} text-right font-mono tabular-nums`}>{p.amount.toLocaleString()}</td>
@@ -2832,21 +2891,21 @@ export default function App() {
                       </table>
                     </div>
 
-                    <div className="m-4 p-4 rounded-md bg-[#F7F8F9] grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="m-4 p-4 rounded-md bg-[#F8FAFC] grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {[
                         ['จ่ายผู้ชนะรวม', totals.paid],
                         ['คืนคู่เสมอ', totals.refund],
                         ['ค่าธรรมเนียมรวม', totals.fee],
                       ].map(([label, value]) => (
                         <div key={label} className="flex flex-col gap-0.5">
-                          <span className="text-[12px] text-[#5B636E]">{label}</span>
-                          <span className="font-mono tabular-nums text-xl font-medium text-[#16191D]">{value.toLocaleString()} pt</span>
+                          <span className="text-[12px] text-[#526077]">{label}</span>
+                          <span className="font-mono tabular-nums text-xl font-medium text-[#0F172A]">{value.toLocaleString()} pt</span>
                         </div>
                       ))}
                     </div>
 
                     <div className="px-4 pb-4 flex flex-wrap items-center justify-end gap-3">
-                      <span className="text-[13px] text-[#5B636E] mr-auto">เลือกกลุ่ม LINE ในขั้นตอนยืนยัน · คู่ที่จ่ายแล้วจะไม่ถูกจ่ายซ้ำ</span>
+                      <span className="text-[13px] text-[#526077] mr-auto">เลือกกลุ่ม LINE ในขั้นตอนยืนยัน · คู่ที่จ่ายแล้วจะไม่ถูกจ่ายซ้ำ</span>
                       <button type="button" onClick={() => handleConfirmSettle(timeSec, preview, totals)} disabled={!hasTime} className={ui.primary}>
                         {!hasTime ? 'กรอกเวลาบินก่อน' : preview.length > 0 ? `ยืนยันผล ${timeSec} วิ · จ่าย ${preview.length} คู่` : `ส่งผลเวลา ${timeSec} วิ · ไม่มีคู่ดวล`}
                       </button>
@@ -2870,12 +2929,12 @@ export default function App() {
                       <h2 id="history-title" className={ui.h2}>ประวัติออกผลในเซสชันนี้</h2>
                       <span className={ui.sub}>{flights.length} รอบ</span>
                     </div>
-                    <div className="divide-y divide-[#E6E9ED]">
+                    <div className="divide-y divide-[#E8EDF3]">
                       {flights.map(f => (
                         <div key={f.id} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm">
-                          <span className="text-[#8A929D] font-mono">{f.timestamp}</span>
-                          <span className="font-mono tabular-nums text-[#16191D]">{f.duration} วิ</span>
-                          <span className="text-[#5B636E]">ตัดสิน {f.betsResolved} คู่</span>
+                          <span className="text-[#64748B] font-mono">{f.timestamp}</span>
+                          <span className="font-mono tabular-nums text-[#0F172A]">{f.duration} วิ</span>
+                          <span className="text-[#526077]">ตัดสิน {f.betsResolved} คู่</span>
                         </div>
                       ))}
                     </div>
@@ -2927,15 +2986,15 @@ export default function App() {
             return (
               <>
               {isRoundOpen && (
-                <div className="bg-[#FFF8EC] border border-[#E8C48F] rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  <span className="text-[13px] text-[#16191D]">
+                <div className="bg-[#FFF9EE] border border-[#F3CB82] rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <span className="text-[13px] text-[#0F172A]">
                     <span className="font-semibold">บั้งไฟขึ้นแล้ว?</span> กดปุ่มนี้ทันทีเพื่อปิดรับดวลทุกกลุ่ม แผลที่ไม่มีคู่คืนแต้มอัตโนมัติ
                   </span>
                   <div className="w-full sm:max-w-64">{groupSelector('launch-target', 'กลุ่มรับประกาศบั้งไฟออก')}</div>
                   <button
                     disabled={!broadcastTargetGroup}
                     onClick={() => closeForLaunch(broadcastTargetGroup)}
-                    style={{ backgroundColor: '#9A5B00', color: '#ffffff' }}
+                    style={{ backgroundColor: '#B45309', color: '#ffffff' }}
                     className="min-h-[40px] px-4 rounded-md text-[13px] font-semibold shrink-0 cursor-pointer"
                   >
                     บั้งไฟออกแล้ว (ปิดรับดวล)
@@ -2951,7 +3010,7 @@ export default function App() {
                     </span>
                   </div>
                   <div className="relative w-full sm:w-64">
-                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8A929D]" />
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#64748B]" />
                     <label htmlFor="board-search" className="sr-only">ค้นหา</label>
                     <input
                       id="board-search"
@@ -2965,7 +3024,7 @@ export default function App() {
                 </div>
 
                 <div className="px-4 pt-3">
-                  <div role="group" aria-label="กรองสถานะ" className="inline-flex flex-wrap gap-1 p-1 rounded-md bg-[#EEF0F2]">
+                  <div role="group" aria-label="กรองสถานะ" className="inline-flex flex-wrap gap-1 p-1 rounded-md bg-[#F1F5F9]">
                     {filters.map((f) => (
                       <button
                         key={f.id}
@@ -2973,7 +3032,7 @@ export default function App() {
                         aria-pressed={betStatusFilter === f.id}
                         onClick={() => setBetStatusFilter(f.id)}
                         className={`min-h-[32px] px-3 rounded text-[13px] cursor-pointer ${
-                          betStatusFilter === f.id ? 'bg-white text-[#16191D] font-medium' : 'text-[#3B424C] hover:text-[#16191D]'
+                          betStatusFilter === f.id ? 'bg-white text-[#0F172A] font-medium' : 'text-[#334155] hover:text-[#0F172A]'
                         }`}
                       >
                         {f.label} <span className="font-mono tabular-nums">{f.count}</span>
@@ -2982,9 +3041,9 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="overflow-x-auto mt-3">
+                <div className="relative overflow-x-auto mt-3">
                   <table className="w-full text-left border-collapse min-w-[760px]">
-                    <thead className="border-b border-[#D9DDE2]">
+                    <thead className="border-b border-[#DCE3EC]">
                       <tr>
                         <th className={ui.th}>ออเดอร์</th>
                         <th className={ui.th}>ฝั่งต่ำ (ชถ)</th>
@@ -2995,10 +3054,10 @@ export default function App() {
                         <th className={ui.th}><span className="sr-only">จัดการ</span></th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E6E9ED]">
+                    <tbody className="divide-y divide-[#E8EDF3]">
                       {filteredBets.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="py-10 text-center text-sm text-[#5B636E]">ไม่มีออเดอร์ที่ตรงกับตัวกรอง</td>
+                          <td colSpan={7} className="py-10 text-center text-sm text-[#526077]">ไม่มีออเดอร์ที่ตรงกับตัวกรอง</td>
                         </tr>
                       ) : (
                         filteredBets.slice().reverse().map(b => {
@@ -3007,23 +3066,23 @@ export default function App() {
                           const pLowId = b.playerLowId || (isLow ? (b.creatorId || b.creatorLineUserId) : (b.matcherId || b.matcherLineUserId));
                           const pHighName = b.playerHighName || (!isLow && b.side === 'high' ? b.creatorName : b.matcherName);
                           const pHighId = b.playerHighId || (!isLow && b.side === 'high' ? (b.creatorId || b.creatorLineUserId) : (b.matcherId || b.matcherLineUserId));
-                          const chip = STATUS_CHIP[b.status] || { label: b.status, cls: 'bg-[#EEF0F2] text-[#3B424C]' };
+                          const chip = STATUS_CHIP[b.status] || { label: b.status, cls: 'bg-[#F1F5F9] text-[#334155]' };
                           const player = (name, id) => name ? (
                             <span className="flex flex-col">
                               <span>{name}</span>
-                              {id && <span className="text-[12px] text-[#8A929D] font-mono">{id}</span>}
+                              {id && <span className="text-[12px] text-[#64748B] font-mono">{id}</span>}
                             </span>
-                          ) : <span className="text-[#8A929D]">—</span>;
+                          ) : <span className="text-[#64748B]">—</span>;
                           return (
-                            <tr key={b.id || `bet_${b.orderNumber}`} className="hover:bg-[#F7F8F9]">
+                            <tr key={b.id || `bet_${b.orderNumber}`} className="hover:bg-[#F8FAFC]">
                               <td className={ui.td}>
                                 <span className="font-mono font-medium">#{b.orderNumber}</span>
-                                {b.timestamp && <span className="block text-[12px] text-[#8A929D]">{b.timestamp}</span>}
+                                {b.timestamp && <span className="block text-[12px] text-[#64748B]">{b.timestamp}</span>}
                               </td>
                               <td className={ui.td}>{player(pLowName, pLowId)}</td>
                               <td className={ui.td}>{player(pHighName, pHighId)}</td>
                               <td className={`${ui.td} text-right font-mono tabular-nums`}>{b.amount?.toLocaleString()}</td>
-                              <td className={`${ui.td} font-mono tabular-nums text-[#3B424C]`}>
+                              <td className={`${ui.td} font-mono tabular-nums text-[#334155]`}>
                                 {b.type === 'range'
                                   ? `${b.rangeMin > 1000 ? (b.rangeMin / 100) : b.rangeMin}–${b.rangeMax > 1000 ? (b.rangeMax / 100) : b.rangeMax}`
                                   : <span className="font-sans">ราคาช่าง {targetMin && targetMax ? `${targetMin}–${targetMax}` : ''}</span>}
@@ -3031,7 +3090,7 @@ export default function App() {
                               <td className={ui.td}>
                                 <span className={`${ui.chip} ${chip.cls}`}>{chip.label}</span>
                                 {b.status === 'resolved' && b.winnerName && (
-                                  <span className="block text-[12px] text-[#5B636E] mt-0.5">ชนะ: {b.winnerName}</span>
+                                  <span className="block text-[12px] text-[#526077] mt-0.5">ชนะ: {b.winnerName}</span>
                                 )}
                               </td>
                               <td className={`${ui.td} text-right`}>
@@ -3041,7 +3100,7 @@ export default function App() {
                                     ยกเลิกและคืนเงิน
                                   </button>
                                 ) : b.status === 'matched' ? (
-                                  <span className="text-[12px] text-[#8A929D]">ล็อกจนตัดสินผล</span>
+                                  <span className="text-[12px] text-[#64748B]">ล็อกจนตัดสินผล</span>
                                 ) : null}
                               </td>
                             </tr>
@@ -3051,7 +3110,7 @@ export default function App() {
                     </tbody>
                   </table>
                 </div>
-                <p className="m-0 px-4 py-3 text-[13px] text-[#5B636E] border-t border-[#E6E9ED]">
+                <p className="m-0 px-4 py-3 text-[13px] text-[#526077] border-t border-[#E8EDF3]">
                   แผลที่ต่อติดแล้วยกเลิกทีละแผลไม่ได้ ใช้ “โมฆะรอบ” ในหน้าประกาศเพื่อคืนเงินทั้งรอบ
                 </p>
               </section>
@@ -3092,14 +3151,14 @@ export default function App() {
             const rejectedCount = report.rows.filter(t => t.status === 'rejected').length;
 
             return (
-              <div className="bg-white border border-[#D9DDE2] rounded-lg p-4 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#D9DDE2] pb-3">
+              <div className="bg-white border border-[#DCE3EC] border-t-[3px] border-t-[var(--page)] rounded-lg p-4 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#DCE3EC] pb-3">
                   <div>
-                    <h3 className="text-base font-semibold text-[#16191D] flex items-center gap-2 font-heading">
+                    <h3 className="text-base font-semibold text-[#0F172A] flex items-center gap-2 font-heading">
                       <FileText size={18} className={isReviewOnly ? 'text-amber-600' : 'text-slate-600'} />
                       {isReviewOnly ? 'สลิปรอตรวจสอบ' : 'สรุปการเงินและธุรกรรม'}
                     </h3>
-                    <p className="text-xs text-[#5B636E] font-sans mt-0.5">
+                    <p className="text-xs text-[#526077] font-sans mt-0.5">
                       {isReviewOnly 
                         ? 'สลิปที่ระบบอ่านไม่ได้หรือยอดไม่ตรง รอแอดมินตรวจสอบและยืนยัน'
                         : 'เติมเงินจากสลิป การโอนจ่ายรายวัน การปรับยอด และการแก้ผล'}
@@ -3109,53 +3168,53 @@ export default function App() {
 
                 {!isReviewOnly && <FinanceReport report={report} isWithdrawal={isWithdrawalTx} />}
                   {/* Filter & Search Bar */}
-                  <div className="flex items-center justify-between gap-3 flex-wrap bg-[#F7F8F9] p-3 rounded-lg border border-[#D9DDE2]">
+                  <div className="flex items-center justify-between gap-3 flex-wrap bg-[#F8FAFC] p-3 rounded-lg border border-[#DCE3EC]">
                     <div className="flex items-center gap-2 flex-wrap text-xs font-bold font-sans">
-                      <span className="text-[#8A929D] text-[12px]">สถานะ:</span>
+                      <span className="text-[#64748B] text-[12px]">สถานะ:</span>
                       <button 
                         onClick={() => setTxStatusFilter('all')}
-                        className={`px-2.5 py-1 rounded-lg transition-all ${txStatusFilter === 'all' ? 'bg-[#16191D] text-white' : 'bg-white text-[#3B424C] border border-[#D9DDE2] hover:bg-[#EEF0F2]'}`}
+                        className={`px-2.5 py-1 rounded-lg transition-all ${txStatusFilter === 'all' ? 'bg-[#0F172A] text-white' : 'bg-white text-[#334155] border border-[#DCE3EC] hover:bg-[#F1F5F9]'}`}
                       >
                         ทั้งหมด ({report.rows.length})
                       </button>
                       <button 
                         onClick={() => setTxStatusFilter('escalated')}
-                        className={`px-2.5 py-1 rounded-lg transition-all flex items-center gap-1 ${txStatusFilter === 'escalated' ? 'bg-[#9A5B00] text-white' : 'bg-[#FDF1E1] text-[#8A4B00] border border-[#E8C48F] hover:bg-[#FBE5C6]'}`}
+                        className={`px-2.5 py-1 rounded-lg transition-all flex items-center gap-1 ${txStatusFilter === 'escalated' ? 'bg-[#B45309] text-white' : 'bg-[#FFF7E6] text-[#92400E] border border-[#F3CB82] hover:bg-[#FDE9C0]'}`}
                       >
                         <span>รออนุมัติ</span>
-                        {escalatedCount > 0 && <span className="bg-[#FBE5C6] text-[#8A4B00] text-[12px] px-1.5 py-0.2 rounded-full font-semibold">{escalatedCount}</span>}
+                        {escalatedCount > 0 && <span className="bg-[#FDE9C0] text-[#92400E] text-[12px] px-1.5 py-0.2 rounded-full font-semibold">{escalatedCount}</span>}
                       </button>
                       <button 
                         onClick={() => setTxStatusFilter('success')}
-                        className={`px-2.5 py-1 rounded-lg transition-all ${txStatusFilter === 'success' ? 'bg-[#1B6E43] text-white' : 'bg-[#E2F2E9] text-[#1B6E43] border border-[#B9DEC8] hover:bg-[#D3EBDD]'}`}
+                        className={`px-2.5 py-1 rounded-lg transition-all ${txStatusFilter === 'success' ? 'bg-[#047857] text-white' : 'bg-[#E6F8F0] text-[#047857] border border-[#A3E3C6] hover:bg-[#CFF3E2]'}`}
                       >
                         อนุมัติแล้ว ({successCount})
                       </button>
                       <button 
                         onClick={() => setTxStatusFilter('rejected')}
-                        className={`px-2.5 py-1 rounded-lg transition-all ${txStatusFilter === 'rejected' ? 'bg-[#B42318] text-white' : 'bg-[#FBEAE8] text-[#B42318] border border-[#E7B4AE] hover:bg-[#F6D7D3]'}`}
+                        className={`px-2.5 py-1 rounded-lg transition-all ${txStatusFilter === 'rejected' ? 'bg-[#C81E1E] text-white' : 'bg-[#FEF0F0] text-[#C81E1E] border border-[#F5B5B5] hover:bg-[#FDDADA]'}`}
                       >
                         ปฏิเสธ ({rejectedCount})
                       </button>
 
-                      <div className="h-4 w-px bg-[#EEF0F2] mx-1 hidden md:block"></div>
+                      <div className="h-4 w-px bg-[#F1F5F9] mx-1 hidden md:block"></div>
 
-                      <span className="text-[#8A929D] text-[12px] hidden md:inline">ประเภท:</span>
+                      <span className="text-[#64748B] text-[12px] hidden md:inline">ประเภท:</span>
                       <button 
                         onClick={() => setTxTypeFilter('all')}
-                        className={`px-2 py-1 rounded-lg text-[12px] transition-all ${txTypeFilter === 'all' ? 'bg-slate-700 text-white' : 'bg-white text-[#5B636E] border border-[#D9DDE2]'}`}
+                        className={`px-2 py-1 rounded-lg text-[12px] transition-all ${txTypeFilter === 'all' ? 'bg-slate-700 text-white' : 'bg-white text-[#526077] border border-[#DCE3EC]'}`}
                       >
                         ทั้งหมด
                       </button>
                       <button 
                         onClick={() => setTxTypeFilter('deposit')}
-                        className={`px-2 py-1 rounded-lg text-[12px] transition-all ${txTypeFilter === 'deposit' ? 'bg-[#1B6E43] text-white' : 'bg-white text-[#1B6E43] border border-[#B9DEC8]'}`}
+                        className={`px-2 py-1 rounded-lg text-[12px] transition-all ${txTypeFilter === 'deposit' ? 'bg-[#047857] text-white' : 'bg-white text-[#047857] border border-[#A3E3C6]'}`}
                       >
                         ฝากเงิน
                       </button>
                       <button 
                         onClick={() => setTxTypeFilter('withdrawal')}
-                        className={`px-2 py-1 rounded-lg text-[12px] transition-all ${txTypeFilter === 'withdrawal' ? 'bg-[#B42318] text-white' : 'bg-white text-[#B42318] border border-[#E7B4AE]'}`}
+                        className={`px-2 py-1 rounded-lg text-[12px] transition-all ${txTypeFilter === 'withdrawal' ? 'bg-[#C81E1E] text-white' : 'bg-white text-[#C81E1E] border border-[#F5B5B5]'}`}
                       >
                         จ่ายเงิน
                       </button>
@@ -3167,12 +3226,12 @@ export default function App() {
                         placeholder="ค้นหา TX ID / ชื่อผู้เล่น / LINE ID / Ref..." 
                         value={txSearchQuery}
                         onChange={e => setTxSearchQuery(e.target.value)}
-                        className="w-full pl-3 pr-8 py-1.5 bg-white border border-[#C3C9D1] rounded-lg text-xs font-sans text-[#16191D] focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30 shadow-2xs"
+                        className="w-full pl-3 pr-8 py-1.5 bg-white border border-[#C3CDDA] rounded-lg text-xs font-sans text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30 shadow-2xs"
                       />
                       {txSearchQuery && (
                         <button 
                           onClick={() => setTxSearchQuery('')}
-                          className="absolute right-2.5 top-1.5 text-[#8A929D] hover:text-[#3B424C] font-bold text-xs"
+                          className="absolute right-2.5 top-1.5 text-[#64748B] hover:text-[#334155] font-bold text-xs"
                         >
                           ✕
                         </button>
@@ -3181,10 +3240,10 @@ export default function App() {
                   </div>
 
                 {/* High-Density Compact Transaction Table */}
-                <div className="overflow-x-auto rounded-lg border border-[#D9DDE2] bg-white">
+                <div className="overflow-x-auto rounded-lg border border-[#DCE3EC] bg-white">
                   <table className="w-full text-left font-sans text-xs border-collapse min-w-[850px]">
-                    <thead className="bg-[#EEF0F2] text-[#3B424C] font-bold text-[12px]">
-                      <tr className="border-b border-[#D9DDE2]">
+                    <thead className="bg-[#F1F5F9] text-[#334155] font-bold text-[12px]">
+                      <tr className="border-b border-[#DCE3EC]">
                         <th className="py-2.5 px-3">TX ID / เวลา</th>
                         <th className="py-2.5 px-3">ผู้เล่น / LINE ID</th>
                         <th className="py-2.5 px-3 text-center">ประเภท</th>
@@ -3195,10 +3254,10 @@ export default function App() {
                         <th className="py-2.5 px-3 text-center">จัดการ</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#E6E9ED] text-[#3B424C]">
+                    <tbody className="divide-y divide-[#E8EDF3] text-[#334155]">
                       {filteredTxList.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="py-10 text-center text-[#8A929D] font-sans">
+                          <td colSpan={8} className="py-10 text-center text-[#64748B] font-sans">
                             <p className="font-bold text-xs">-- ไม่พบรายการธุรกรรมตามเงื่อนไขที่เลือก --</p>
                           </td>
                         </tr>
@@ -3207,35 +3266,35 @@ export default function App() {
                           const isWithdrawal = isWithdrawalTx(tx);
                           
                           return (
-                            <tr key={tx.id} className="hover:bg-[#F7F8F9] transition-colors">
+                            <tr key={tx.id} className="hover:bg-[#F8FAFC] transition-colors">
                               <td className="py-2.5 px-3">
-                                <div className="font-bold font-mono text-[#16191D] text-[12px]">{tx.id}</div>
-                                <div className="text-[12px] text-[#8A929D] font-mono">{txStamp(tx)}</div>
+                                <div className="font-bold font-mono text-[#0F172A] text-[12px]">{tx.id}</div>
+                                <div className="text-[12px] text-[#64748B] font-mono">{txStamp(tx)}</div>
                               </td>
 
                               <td className="py-2.5 px-3">
-                                <div className="font-bold text-[#16191D]">{tx.playerName}</div>
-                                <div className="text-[12px] text-[#8A929D] font-mono">{tx.playerId}</div>
+                                <div className="font-bold text-[#0F172A]">{tx.playerName}</div>
+                                <div className="text-[12px] text-[#64748B] font-mono">{tx.playerId}</div>
                               </td>
 
                               <td className="py-2.5 px-3 text-center">
                                 {tx.slipRef === 'RESULT_CORRECTION' ? (
-                                  <span className="px-2 py-0.5 bg-[#FDF1E1] text-[#8A4B00] font-semibold rounded-md text-[12px]">แก้ผล</span>
+                                  <span className="px-2 py-0.5 bg-[#FFF7E6] text-[#92400E] font-semibold rounded-md text-[12px]">แก้ผล</span>
                                 ) : tx.slipRef === 'ADMIN_ADJUST' ? (
-                                  <span className="px-2 py-0.5 bg-[#EEF0F2] text-[#3B424C] font-semibold rounded-md text-[12px]">ปรับยอด</span>
+                                  <span className="px-2 py-0.5 bg-[#F1F5F9] text-[#334155] font-semibold rounded-md text-[12px]">ปรับยอด</span>
                                 ) : isWithdrawal ? (
-                                  <span className="px-2 py-0.5 bg-[#F6D7D3] text-[#B42318] font-semibold rounded-md text-[12px]">จ่ายเงิน</span>
+                                  <span className="px-2 py-0.5 bg-[#FDDADA] text-[#A31616] font-semibold rounded-md text-[12px] whitespace-nowrap">จ่ายเงิน</span>
                                 ) : (
-                                  <span className="px-2 py-0.5 bg-[#D3EBDD] text-[#1B6E43] font-semibold rounded-md text-[12px]">ฝากเงิน</span>
+                                  <span className="px-2 py-0.5 bg-[#CFF3E2] text-[#047857] font-semibold rounded-md text-[12px] whitespace-nowrap">ฝากเงิน</span>
                                 )}
                               </td>
 
-                              <td className="py-2.5 px-3 text-right font-mono font-bold text-[#16191D]">
+                              <td className="py-2.5 px-3 text-right font-mono font-bold text-[#0F172A]">
                                 {isWithdrawal ? `-${tx.requestedAmount}` : tx.requestedAmount}.00
                               </td>
 
-                              <td className="py-2.5 px-3 text-right font-mono font-bold text-[#1B6E43]">
-                                {tx.actualAmount > 0 ? `${tx.actualAmount}.00` : <span className="text-[#8A929D] italic">0.00</span>}
+                              <td className="py-2.5 px-3 text-right font-mono font-bold text-[#047857]">
+                                {tx.actualAmount > 0 ? `${tx.actualAmount}.00` : <span className="text-[#64748B] italic">0.00</span>}
                               </td>
 
                               <td className="py-2.5 px-3 text-center">
@@ -3246,8 +3305,8 @@ export default function App() {
                               </td>
 
                               <td className="py-2.5 px-3 max-w-[220px]">
-                                <div className="font-mono text-[12px] text-[#3B424C] font-bold truncate" title={tx.slipRef}>{tx.slipRef}</div>
-                                <div className="text-[12px] text-[#5B636E] truncate" title={tx.reviewReason}>{tx.reviewReason}</div>
+                                <div className="font-mono text-[12px] text-[#334155] font-bold truncate" title={tx.slipRef}>{tx.slipRef}</div>
+                                <div className="text-[12px] text-[#526077] truncate" title={tx.reviewReason}>{tx.reviewReason}</div>
                               </td>
 
                               <td className="py-2.5 px-3 text-center">
@@ -3256,14 +3315,14 @@ export default function App() {
                                     <>
                                       <button 
                                         onClick={() => handleAdminApproveReview(tx.id)}
-                                        className="px-2 py-1 bg-[#1B6E43] hover:bg-emerald-500 text-white font-bold text-[12px] rounded-lg transition-all shadow-2xs"
+                                        className="px-2 py-1 bg-[#047857] hover:bg-emerald-500 text-white font-bold text-[12px] rounded-lg transition-all shadow-2xs"
                                         title="อนุมัติรายการ"
                                       >
                                         อนุมัติ
                                       </button>
                                       <button 
                                         onClick={() => handleAdminRejectReview(tx.id, isWithdrawal ? 'ปฏิเสธคำขอและส่งแต้มคืนเข้าบัญชี' : 'ปฏิเสธเนื่องจากไม่มียอดโอนจริง')}
-                                        className="px-2 py-1 bg-[#FBEAE8] hover:bg-[#B42318] text-[#B42318] hover:text-white border border-[#E7B4AE] text-[12px] font-bold rounded-lg transition-all"
+                                        className="px-2 py-1 bg-[#FEF0F0] hover:bg-[#C81E1E] text-[#C81E1E] hover:text-white border border-[#F5B5B5] text-[12px] font-bold rounded-lg transition-all"
                                         title="ปฏิเสธรายการ"
                                       >
                                         ✕ ปฏิเสธ
@@ -3272,7 +3331,7 @@ export default function App() {
                                   )}
                                   <button 
                                     onClick={() => setTxDetailModal(tx)}
-                                    className="px-2 py-1 bg-[#EEF0F2] hover:bg-[#EEF0F2] text-[#3B424C] text-[12px] font-bold rounded-lg transition-all border border-[#C3C9D1]"
+                                    className="px-2 py-1 bg-[#F1F5F9] hover:bg-[#F1F5F9] text-[#334155] text-[12px] font-bold rounded-lg transition-all border border-[#C3CDDA]"
                                     title="ดูสลิปและรายละเอียดเต็ม"
                                   >
                                     สลิป
@@ -3309,14 +3368,14 @@ export default function App() {
           )}
 
           {adminTab === 'players' && (
-            <div className="bg-white border border-[#D9DDE2] rounded-lg p-4 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#D9DDE2] pb-3">
+            <div className="bg-white border border-[#DCE3EC] border-t-[3px] border-t-[var(--page)] rounded-lg p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#DCE3EC] pb-3">
                 <div>
-                  <h3 className="text-base font-semibold text-[#16191D] flex items-center gap-2 font-heading">
-                    <Users size={18} className="text-[#1E4DB7]" />
+                  <h3 className="text-base font-semibold text-[#0F172A] flex items-center gap-2 font-heading">
+                    <Users size={18} className="text-[#4F46E5]" />
                     จัดการบัญชีผู้เล่น
                   </h3>
-                  <p className="text-xs text-[#5B636E] font-sans mt-0.5">
+                  <p className="text-xs text-[#526077] font-sans mt-0.5">
                     ตรวจสอบรายชื่อ แก้ไขเครดิต บัญชีธนาคาร หรือเพิ่มสมาชิกใหม่
                   </p>
                 </div>
@@ -3332,14 +3391,14 @@ export default function App() {
                     setCreatePlayerModal(true); 
                     setCreatePlayerForm({ lineId: randomId, name: '', balance: 0 }); 
                   }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1E4DB7] hover:bg-[#1E4DB7] text-white text-xs font-bold rounded-lg transition-all"
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#4F46E5] hover:bg-[#4F46E5] text-white text-xs font-bold rounded-lg transition-all"
                 >
                   <span>＋ เพิ่มผู้เล่น</span>
                 </button>
               </div>
 
               {playersHeld.length > 0 && (
-                <div role="alert" className="rounded-lg border border-[#E7B4AE] bg-[#FBEAE8] px-4 py-2.5 text-sm text-[#B42318]">
+                <div role="alert" className="rounded-lg border border-[#F5B5B5] bg-[#FEF0F0] px-4 py-2.5 text-sm text-[#C81E1E]">
                   <p className="font-medium">มี {playersHeld.length} รายการที่ไม่ได้แสดงในตาราง เพราะข้อมูลขัดกันหรืออ่านยอดไม่ได้ ต้องตรวจก่อนจ่ายเงิน</p>
                   <ul className="mt-1 text-xs list-disc pl-5">
                     {playersHeld.slice(0, 10).map((h, i) => (
@@ -3350,10 +3409,10 @@ export default function App() {
               )}
 
               {/* Player Table */}
-              <div className="overflow-x-auto rounded-lg border border-[#D9DDE2]">
+              <div className="overflow-x-auto rounded-lg border border-[#DCE3EC]">
                 <table className="w-full text-left font-sans text-xs border-collapse min-w-[700px]">
-                  <thead className="bg-[#F7F8F9]">
-                    <tr className="border-b border-[#D9DDE2] text-[#5B636E] font-bold">
+                  <thead className="bg-[#F8FAFC]">
+                    <tr className="border-b border-[#DCE3EC] text-[#526077] font-bold">
                       <th className="py-2.5 px-3">ผู้เล่น / LINE ID</th>
                       <th className="py-2.5 px-3 text-right">เครดิต</th>
                       <th className="py-2.5 px-3">ธนาคาร</th>
@@ -3362,41 +3421,41 @@ export default function App() {
                       <th className="py-2.5 px-3 text-center">จัดการ</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E6E9ED]">
+                  <tbody className="divide-y divide-[#E8EDF3]">
                     {players.map(p => {
                       const hasBank = !!(p.bankName && p.bankAccount);
                       return (
-                        <tr key={p.shortId || p.lineUserId || p.id} className="hover:bg-[#EEF2FB] transition-colors group">
+                        <tr key={p.shortId || p.lineUserId || p.id} className="hover:bg-[#EEF2FF] transition-colors group">
                           {/* Player name + ID */}
                           <td className="py-3 px-3">
                             <div className="flex items-center gap-2">
-                              <span className="text-lg w-8 h-8 flex items-center justify-center bg-[#EEF0F2] rounded-full border border-[#D9DDE2] shrink-0">{p.avatar}</span>
+                              <span className="text-lg w-8 h-8 flex items-center justify-center bg-[#F1F5F9] rounded-full border border-[#DCE3EC] shrink-0">{p.avatar}</span>
                               <div>
-                                <div className="font-bold text-[#16191D]">{p.name}</div>
-                                <div className="text-[12px] text-[#8A929D] font-mono" title={p.id}>{p.id.length > 18 ? p.id.slice(0, 18) + '…' : p.id}</div>
+                                <div className="font-bold text-[#0F172A]">{p.name}</div>
+                                <div className="text-[12px] text-[#64748B] font-mono" title={p.id}>{p.id.length > 18 ? p.id.slice(0, 18) + '…' : p.id}</div>
                               </div>
                             </div>
                           </td>
                           {/* Balance */}
                           <td className="py-3 px-3 text-right">
-                            <span className="font-semibold text-[#1E4DB7] font-mono text-sm">{p.balance.toLocaleString()}</span>
-                            <span className="text-[#8A929D] ml-1 text-[12px]">pt</span>
+                            <span className="font-semibold text-[#4F46E5] font-mono text-sm">{p.balance.toLocaleString()}</span>
+                            <span className="text-[#64748B] ml-1 text-[12px]">pt</span>
                           </td>
                           {/* Bank */}
                           <td className="py-3 px-3">
                             {hasBank
-                              ? <span className="px-2 py-0.5 bg-[#EEF2FB] border border-[#C7D3F1] text-[#16191D] rounded font-bold">{p.bankName}</span>
-                              : <span className="text-[#8A929D] italic">—</span>}
+                              ? <span className="px-2 py-0.5 bg-[#EEF2FF] border border-[#C9CDFB] text-[#0F172A] rounded font-bold">{p.bankName}</span>
+                              : <span className="text-[#64748B] italic">—</span>}
                           </td>
                           {/* Account no */}
                           <td className="py-3 px-3 font-mono">
-                            {hasBank ? p.bankAccount : <span className="text-[#8A929D]">—</span>}
+                            {hasBank ? p.bankAccount : <span className="text-[#64748B]">—</span>}
                           </td>
                           {/* Status */}
                           <td className="py-3 px-3 text-center">
                             {hasBank
-                              ? <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[#E2F2E9] border border-[#B9DEC8] text-[#1B6E43] rounded-full text-[12px] font-bold">ลงทะเบียนแล้ว</span>
-                              : <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[#FDF1E1] border border-[#E8C48F] text-[#8A4B00] rounded-full text-[12px] font-bold">รอลงทะเบียน</span>}
+                              ? <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[#E6F8F0] border border-[#A3E3C6] text-[#047857] rounded-full text-[12px] font-bold">ลงทะเบียนแล้ว</span>
+                              : <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[#FFF7E6] border border-[#F3CB82] text-[#92400E] rounded-full text-[12px] font-bold">รอลงทะเบียน</span>}
                           </td>
                           {/* Actions */}
                           <td className="py-3 px-3">
@@ -3406,7 +3465,7 @@ export default function App() {
                                 <button
                                   title="แชตกับผู้เล่น"
                                   onClick={() => { setChatOpenUserId(p.lineUserId); setAdminTab('chat'); }}
-                                  className="px-2.5 py-1.5 bg-[#EEF2FB] border border-[#C7D3F1] text-[#1E4DB7] text-[12px] font-bold rounded-lg hover:bg-[#E3EAFB] transition-all"
+                                  className="px-2.5 py-1.5 bg-[#EEF2FF] border border-[#C9CDFB] text-[#4F46E5] text-[12px] font-bold rounded-lg hover:bg-[#E8EAFE] transition-all"
                                 >
                                   แชต
                                 </button>
@@ -3418,7 +3477,7 @@ export default function App() {
                                   setPlayerEditModal({ player: p });
                                   setPlayerEditForm({ name: p.name, balance: String(p.balance) });
                                 }}
-                                className="px-2.5 py-1.5 bg-[#EEF2FB] border border-[#C7D3F1] text-[#1E4DB7] text-[12px] font-bold rounded-lg hover:bg-[#E3EAFB] transition-all"
+                                className="px-2.5 py-1.5 bg-[#EEF2FF] border border-[#C9CDFB] text-[#4F46E5] text-[12px] font-bold rounded-lg hover:bg-[#E8EAFE] transition-all"
                               >
                                 แก้ไข
                               </button>
@@ -3429,7 +3488,7 @@ export default function App() {
                                   setBankEditModal({ player: p });
                                   setBankEditForm({ bankName: p.bankName || '', bankAccount: p.bankAccount || '', accountName: p.accountName || p.name || '' });
                                 }}
-                                className="px-2.5 py-1.5 bg-[#EEF2FB] border border-[#C7D3F1] text-[#1E4DB7] text-[12px] font-bold rounded-lg hover:bg-[#E3EAFB] transition-all"
+                                className="px-2.5 py-1.5 bg-[#EEF2FF] border border-[#C9CDFB] text-[#4F46E5] text-[12px] font-bold rounded-lg hover:bg-[#E8EAFE] transition-all"
                               >
                                 บัญชี
                               </button>
@@ -3437,7 +3496,7 @@ export default function App() {
                               <button
                                 title="ลบผู้เล่น"
                                 onClick={() => setConfirmDelete({ player: p })}
-                                className="px-2.5 py-1.5 bg-[#FBEAE8] border border-[#E7B4AE] text-[#B42318] text-[12px] font-bold rounded-lg hover:bg-[#F6D7D3] transition-all"
+                                className="px-2.5 py-1.5 bg-[#FEF0F0] border border-[#F5B5B5] text-[#C81E1E] text-[12px] font-bold rounded-lg hover:bg-[#FDDADA] transition-all"
                               >
                                 ลบ
                               </button>
@@ -3449,7 +3508,7 @@ export default function App() {
                   </tbody>
                 </table>
                 {players.length === 0 && (
-                  <div className="py-10 text-center text-[#8A929D] text-sm">ยังไม่มีผู้เล่นในระบบ — กด «เพิ่มผู้เล่น» เพื่อเริ่มต้น</div>
+                  <div className="py-10 text-center text-[#64748B] text-sm">ยังไม่มีผู้เล่นในระบบ — กด «เพิ่มผู้เล่น» เพื่อเริ่มต้น</div>
                 )}
               </div>
             </div>
@@ -3458,50 +3517,50 @@ export default function App() {
           {/* TAB 7: BROADCAST HUB & FIELD ADMIN HOTKEYS */}
           {/* TAB: DEPOSIT ACCOUNT — where the LINE OA deposit screen points players */}
           {adminTab === 'bank' && (
-            <div className="bg-white border border-[#D9DDE2] rounded-lg p-4 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#D9DDE2] pb-3">
+            <div className="bg-white border border-[#DCE3EC] border-t-[3px] border-t-[var(--page)] rounded-lg p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#DCE3EC] pb-3">
                 <div>
-                  <h3 className="text-base font-semibold text-[#16191D] flex items-center gap-2 font-heading">
-                    <Landmark size={18} className="text-[#1E4DB7]" />
+                  <h3 className="text-base font-semibold text-[#0F172A] flex items-center gap-2 font-heading">
+                    <Landmark size={18} className="text-[#4F46E5]" />
                     บัญชีรับเงินฝาก
                   </h3>
-                  <p className="text-xs text-[#5B636E] mt-0.5">
+                  <p className="text-xs text-[#526077] mt-0.5">
                     ข้อมูลนี้คือบัญชีที่ข้อความ &ldquo;ฝาก&rdquo; ใน LINE OA แสดงให้ผู้เล่นโอนเงินเข้า
                   </p>
                 </div>
               </div>
 
-              <div className="rounded-lg border border-[#E8C48F] bg-[#FDF1E1] p-3 text-xs text-[#8A4B00] leading-relaxed">
+              <div className="rounded-lg border border-[#F3CB82] bg-[#FFF7E6] p-3 text-xs text-[#92400E] leading-relaxed">
                 ตรวจสอบเลขบัญชีให้ถูกต้องก่อนบันทึก — ผู้เล่นจะโอนเงินตามข้อมูลชุดนี้ทันที
                 และระบบจะเติมเครดิตอัตโนมัติจากยอดในสลิปที่ส่งมา
               </div>
 
-              {bankError && <p role="alert" className="text-sm text-[#B42318]">โหลดบัญชีไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่อและรีเฟรช</p>}
+              {bankError && <p role="alert" className="text-sm text-[#C81E1E]">โหลดบัญชีไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่อและรีเฟรช</p>}
               <section aria-label="บัญชีที่ผู้เล่นเห็นใน LINE" className="space-y-2">
-                <h4 className="text-sm font-semibold text-[#16191D]">บัญชีที่ผู้เล่นเห็นใน LINE ตอนนี้</h4>
+                <h4 className="text-sm font-semibold text-[#0F172A]">บัญชีที่ผู้เล่นเห็นใน LINE ตอนนี้</h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {bankSlots.map((bank, i) => {
                     const live = activeBank === i;
-                    return <div key={i} className={`rounded-lg border p-3 text-sm ${live ? 'border-[#1B6E43] bg-[#E2F2E9]' : 'border-[#D9DDE2] bg-white'}`}>
+                    return <div key={i} className={`rounded-lg border p-3 text-sm ${live ? 'border-[#047857] bg-[#E6F8F0]' : 'border-[#DCE3EC] bg-white'}`}>
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold">บัญชี {i + 1}</span>
-                        {live && <span className="text-xs font-bold text-[#1B6E43]">ใช้งานอยู่</span>}
+                        {live && <span className="text-xs font-bold text-[#047857]">ใช้งานอยู่</span>}
                       </div>
-                      {bank ? <div className="mt-1 text-[#3B424C]">
+                      {bank ? <div className="mt-1 text-[#334155]">
                         <span className="block">{bank.bankName}</span>
                         <span className="block font-mono">{bank.accountNumber}</span>
                         <span className="block">{bank.accountName}</span>
-                      </div> : <p className="mt-1 text-[#8A929D]">ยังไม่ได้ตั้งค่า</p>}
+                      </div> : <p className="mt-1 text-[#64748B]">ยังไม่ได้ตั้งค่า</p>}
                       {!live && bank && isFullAdminRole(adminRole) &&
                         <button disabled={paymentBankSaving} onClick={() => handleSwitchPaymentBank(i)}
-                          className="mt-2 px-3 py-2 rounded-lg text-xs font-bold text-white bg-[#1E4DB7]">ใช้บัญชีนี้รับเงิน</button>}
+                          className="mt-2 px-3 py-2 rounded-lg text-xs font-bold text-white bg-[#4F46E5]">ใช้บัญชีนี้รับเงิน</button>}
                     </div>;
                   })}
                 </div>
               </section>
               <label className="block text-sm font-semibold">
                 แก้ไขข้อมูลบัญชี
-                <select className="block mt-1 w-full rounded-lg border border-[#D9DDE2] p-2"
+                <select className="block mt-1 w-full rounded-lg border border-[#DCE3EC] p-2"
                   value={bankIndex} disabled={paymentBankSaving || !bankSlots.length}
                   onChange={e => {
                     const i = Number(e.target.value);
@@ -3516,43 +3575,43 @@ export default function App() {
               </label>
               <fieldset disabled={paymentBankSaving || !bankSlots.length || !isFullAdminRole(adminRole)} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block">
-                  <span className="text-xs font-bold text-[#3B424C]">ธนาคาร</span>
+                  <span className="text-xs font-bold text-[#334155]">ธนาคาร</span>
                   <input
                     type="text"
                     value={paymentBank.bankName}
                     onChange={(e) => setPaymentBank(p => ({ ...p, bankName: e.target.value }))}
                     placeholder="เช่น SCB (ไทยพาณิชย์)"
-                    className="mt-1 w-full px-3 py-2 text-sm border border-[#C3C9D1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                    className="mt-1 w-full px-3 py-2 text-sm border border-[#C3CDDA] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                   />
                 </label>
                 <label className="block">
-                  <span className="text-xs font-bold text-[#3B424C]">เลขบัญชี</span>
+                  <span className="text-xs font-bold text-[#334155]">เลขบัญชี</span>
                   <input
                     type="text"
                     value={paymentBank.accountNumber}
                     onChange={(e) => setPaymentBank(p => ({ ...p, accountNumber: e.target.value }))}
                     placeholder="เช่น 123-4-56789-0"
-                    className="mt-1 w-full px-3 py-2 text-sm border border-[#C3C9D1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                    className="mt-1 w-full px-3 py-2 text-sm border border-[#C3CDDA] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                   />
                 </label>
                 <label className="block sm:col-span-2">
-                  <span className="text-xs font-bold text-[#3B424C]">ชื่อบัญชี</span>
+                  <span className="text-xs font-bold text-[#334155]">ชื่อบัญชี</span>
                   <input
                     type="text"
                     value={paymentBank.accountName}
                     onChange={(e) => setPaymentBank(p => ({ ...p, accountName: e.target.value }))}
                     placeholder="เช่น สมชาย ใจดี"
-                    className="mt-1 w-full px-3 py-2 text-sm border border-[#C3C9D1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                    className="mt-1 w-full px-3 py-2 text-sm border border-[#C3CDDA] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                   />
                 </label>
                 <label className="block sm:col-span-2">
-                  <span className="text-xs font-bold text-[#3B424C]">หมายเหตุ (ถ้ามี)</span>
+                  <span className="text-xs font-bold text-[#334155]">หมายเหตุ (ถ้ามี)</span>
                   <input
                     type="text"
                     value={paymentBank.note}
                     onChange={(e) => setPaymentBank(p => ({ ...p, note: e.target.value }))}
                     placeholder="ข้อความเสริมใต้เลขบัญชี เช่น ชำระหมดค่าส่วนนี้"
-                    className="mt-1 w-full px-3 py-2 text-sm border border-[#C3C9D1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                    className="mt-1 w-full px-3 py-2 text-sm border border-[#C3CDDA] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                   />
                 </label>
               </fieldset>
@@ -3562,7 +3621,7 @@ export default function App() {
                   onClick={handleSavePaymentBank}
                   disabled={paymentBankSaving || !bankSlots.length || !isFullAdminRole(adminRole)}
                   className={`px-4 py-2.5 rounded-lg text-sm font-bold text-white transition-all flex items-center gap-2 ${
-                    paymentBankSaving ? 'bg-slate-400 cursor-not-allowed' : 'bg-[#1E4DB7] hover:bg-[#1E4DB7]'
+                    paymentBankSaving ? 'bg-slate-400 cursor-not-allowed' : 'bg-[#4F46E5] hover:bg-[#4F46E5]'
                   }`}
                 >
                   {paymentBankSaving ? <RefreshCw size={15} className="animate-spin" /> : <CheckCircle size={15} />}
@@ -3573,23 +3632,23 @@ export default function App() {
           )}
 
           {adminTab === 'bank' && adminRole === 'superadmin' && (
-            <div className="bg-white border border-[#D9DDE2] rounded-lg p-4 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#D9DDE2] pb-3">
+            <div className="bg-white border border-[#DCE3EC] border-t-[3px] border-t-[var(--page)] rounded-lg p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#DCE3EC] pb-3">
                 <div className="flex items-center gap-2">
-                  <ShieldAlert size={18} className="text-[#B42318]" />
-                  <h3 className="text-base font-semibold text-[#16191D]">PIN ยืนยันคำสั่งฉุกเฉิน</h3>
+                  <ShieldAlert size={18} className="text-[#C81E1E]" />
+                  <h3 className="text-base font-semibold text-[#0F172A]">PIN ยืนยันคำสั่งฉุกเฉิน</h3>
                 </div>
-                <span className="text-[12px] text-[#5B636E]">Super Admin เท่านั้น</span>
+                <span className="text-[12px] text-[#526077]">Super Admin เท่านั้น</span>
               </div>
 
-              <div className="bg-[#FBEAE8] border border-[#E7B4AE] rounded-lg p-3 text-xs text-[#B42318] space-y-1">
+              <div className="bg-[#FEF0F0] border border-[#F5B5B5] rounded-lg p-3 text-xs text-[#C81E1E] space-y-1">
                 <p className="font-bold">การล้างระเบียนข้อมูล (Factory Reset) ไม่มีการสำรองข้อมูลและย้อนกลับไม่ได้</p>
                 <p>ใช้ยืนยันการล้างข้อมูลทั้งระบบ ระบบจะไม่อนุญาตคำสั่งนี้จนกว่าจะตั้งค่า PIN (การโมฆะรอบและการแก้ผลเวลาไม่ต้องใช้ PIN แล้ว)</p>
                 <p>PIN นี้ไม่เกี่ยวข้องกับรหัสผ่านของคุณ และจะถูกตรวจสอบบนเซิร์ฟเวอร์อีกครั้งก่อนดำเนินการ</p>
               </div>
 
               <label className="block">
-                <span className="text-xs font-bold text-[#3B424C]">ตั้งค่า PIN (ตัวเลข 4 หลัก)</span>
+                <span className="text-xs font-bold text-[#334155]">ตั้งค่า PIN (ตัวเลข 4 หลัก)</span>
                 <input
                   type="password"
                   inputMode="numeric"
@@ -3598,7 +3657,7 @@ export default function App() {
                   maxLength={4}
                   onChange={(e) => setDangerPin(e.target.value.replace(/[^\d]/g, '').slice(0, 4))}
                   placeholder="เช่น 5839"
-                  className="mt-1 w-full px-3 py-2 text-sm border border-[#C3C9D1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                  className="mt-1 w-full px-3 py-2 text-sm border border-[#C3CDDA] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                 />
               </label>
 
@@ -3607,7 +3666,7 @@ export default function App() {
                   onClick={handleSaveDangerPin}
                   disabled={dangerPinSaving}
                   className={`px-4 py-2.5 rounded-lg text-sm font-bold text-white transition-all flex items-center gap-2 ${
-                    dangerPinSaving ? 'bg-slate-400 cursor-not-allowed' : 'bg-[#B42318] hover:bg-[#B42318]'
+                    dangerPinSaving ? 'bg-slate-400 cursor-not-allowed' : 'bg-[#C81E1E] hover:bg-[#C81E1E]'
                   }`}
                 >
                   {dangerPinSaving ? <RefreshCw size={15} className="animate-spin" /> : <ShieldAlert size={15} />}
@@ -3618,14 +3677,12 @@ export default function App() {
           )}
 
           {adminTab === 'broadcast' && (
-            <div className="bg-white border border-[#D9DDE2] rounded-lg p-4 space-y-4">
+            <div className="bg-white border border-[#DCE3EC] border-t-[3px] border-t-[var(--page)] rounded-lg p-4 space-y-4">
               {/* Target Group Selector (Applies to all actions in this tab) */}
-              <div className="bg-[#EEF2FB] border border-[#C7D3F1] rounded-lg p-3 flex items-center justify-between flex-wrap gap-3">
+              <div className="bg-[#EEF2FF] border border-[#C9CDFB] rounded-lg p-3 flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-2">
-                  <span className="p-1.5 bg-[#1E4DB7] text-white rounded-lg">
-                    <Users size={14} />
-                  </span>
-                  <span className="text-sm font-semibold text-[#16191D]">ส่งเข้ากลุ่ม</span>
+                  <Users size={20} className="text-[#4F46E5]" />
+                  <span className="text-sm font-semibold text-[#0F172A]">ส่งเข้ากลุ่ม</span>
                 </div>
                 <div className="w-full sm:w-80">
                   {groupSelector('broadcast-target', 'กลุ่มเป้าหมายการส่งข้อความ')}
@@ -3634,21 +3691,21 @@ export default function App() {
 
               {/* SECTION 1: FIELD OPERATION & EMERGENCY HOTKEYS */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#D9DDE2] pb-2">
-                  <span className="text-sm font-semibold text-[#16191D] font-heading flex items-center gap-1.5">
+                <div className="flex items-center justify-between border-b border-[#DCE3EC] pb-2">
+                  <span className="text-sm font-semibold text-[#0F172A] font-heading flex items-center gap-1.5">
                     <span>1. คำสั่งด่วน</span>
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   {/* Combined Rocket Launched + Final Call Card */}
-                  <div className="bg-white border border-[#D9DDE2] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
+                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-1 flex-wrap">
-                        <span className="text-xs font-semibold text-[#16191D] font-heading flex items-center gap-1">
+                        <span className="text-xs font-semibold text-[#0F172A] font-heading flex items-center gap-1">
                           <span>บั้งไฟออกแล้ว! (ปิดรับดวล)</span>
                         </span>
-                        <span className="text-[12px] font-semibold px-2 py-0.5 bg-[#FBE5C6] text-[#8A4B00] rounded-md">
+                        <span className="text-[12px] font-semibold px-2 py-0.5 bg-[#FDE9C0] text-[#92400E] rounded-md">
                           ปิดรับทันที
                         </span>
                       </div>
@@ -3656,27 +3713,27 @@ export default function App() {
                     <div className="space-y-1.5">
                       <button disabled={!broadcastTargetGroup}
                         onClick={() => closeForLaunch(broadcastTargetGroup)}
-                        style={{ backgroundColor: '#9A5B00', color: '#ffffff' }}
-                        className="w-full py-2.5 px-3 bg-[#9A5B00] hover:bg-[#7A4800] text-white rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                        style={{ backgroundColor: '#B45309', color: '#ffffff' }}
+                        className="w-full py-2.5 px-3 bg-[#B45309] hover:bg-[#92400E] text-white rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <span className="text-white font-semibold">บั้งไฟออกแล้ว! (ปิดรับดวลทันที)</span>
                       </button>
                       <button
                         onClick={() => setAdminTab('next_rocket')}
-                        className="w-full py-1.5 px-2.5 bg-white hover:bg-white text-[#8A4B00] border border-[#E8C48F] rounded-lg text-[12px] font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer"
+                        className="w-full py-1.5 px-2.5 bg-white hover:bg-white text-[#92400E] border border-[#F3CB82] rounded-lg text-[12px] font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer"
                       >
-                        <Rocket size={12} className="text-[#8A4B00]" />
+                        <Rocket size={12} className="text-[#92400E]" />
                         <span>เปิดบั้งไฟ (ลำถัดไป)</span>
                       </button>
                     </div>
                   </div>
 
                   {/* Void Round */}
-                  <div className="bg-white border border-[#D9DDE2] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
+                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-[#16191D] font-heading">โมฆะรอบ</span>
-                        <span className="text-[12px] font-bold px-2 py-0.5 bg-[#F6D7D3] text-[#B42318] rounded-md">ฉุกเฉิน</span>
+                        <span className="text-xs font-semibold text-[#0F172A] font-heading">โมฆะรอบ</span>
+                        <span className="text-[12px] font-bold px-2 py-0.5 bg-[#FDDADA] text-[#A31616] rounded-md">ฉุกเฉิน</span>
                       </div>
                     </div>
                     <button disabled={!broadcastTargetGroup}
@@ -3697,18 +3754,18 @@ export default function App() {
                           addToast(`โมฆะรอบไม่สำเร็จ: ${err.message || err}`, 'danger');
                         }
                       }}
-                      className="w-full py-2 px-3 bg-[#B42318] hover:bg-[#B42318] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="w-full py-2 px-3 bg-[#C81E1E] hover:bg-[#C81E1E] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <span>สั่งโมฆะรอบ & คืนแต้ม</span>
                     </button>
                   </div>
 
                   {/* Rule Guide */}
-                  <div className="bg-white border border-[#D9DDE2] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
+                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-[#16191D] font-heading">คู่มือกติกา</span>
-                        <span className="text-[12px] font-bold px-2 py-0.5 bg-[#E3EAFB] text-[#16191D] rounded-md">กติกา</span>
+                        <span className="text-xs font-semibold text-[#0F172A] font-heading">คู่มือกติกา</span>
+                        <span className="text-[12px] font-bold px-2 py-0.5 bg-[#E8EAFE] text-[#0F172A] rounded-md">กติกา</span>
                       </div>
                     </div>
                     <button disabled={!broadcastTargetGroup}
@@ -3721,18 +3778,18 @@ export default function App() {
                           addToast('ส่งไม่สำเร็จ', 'danger');
                         }
                       }}
-                      className="w-full py-2 px-3 bg-[#1E4DB7] hover:bg-[#1E4DB7] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="w-full py-2 px-3 bg-[#4F46E5] hover:bg-[#4F46E5] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <span>ส่งคู่มือกติกาเข้ากลุ่ม</span>
                     </button>
                   </div>
 
                   {/* Daily Duel Summary */}
-                  <div className="bg-white border border-[#D9DDE2] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
+                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-[#16191D] font-heading">สรุปผลประจำวัน</span>
-                        <span className="text-[12px] font-bold px-2 py-0.5 bg-[#E3EAFB] text-[#16191D] rounded-md">สรุปผล</span>
+                        <span className="text-xs font-semibold text-[#0F172A] font-heading">สรุปผลประจำวัน</span>
+                        <span className="text-[12px] font-bold px-2 py-0.5 bg-[#E8EAFE] text-[#0F172A] rounded-md">สรุปผล</span>
                       </div>
                     </div>
                     <div className="space-y-1.5">
@@ -3741,17 +3798,17 @@ export default function App() {
                         value={summaryDay}
                         max={bangkokToday()}
                         onChange={(e) => { setSummaryDay(e.target.value); setSummaryPreview(null); }}
-                        className="w-full py-1.5 px-2 bg-white border border-[#C7D3F1] rounded-lg text-[12px] font-bold text-[#16191D]"
+                        className="w-full py-1.5 px-2 bg-white border border-[#C9CDFB] rounded-lg text-[12px] font-bold text-[#0F172A]"
                       />
                       {summaryPreview?.target === broadcastTargetGroup && summaryPreview.day === summaryDay && (
-                        <div className="bg-white border border-[#C7D3F1] rounded-lg p-2 space-y-1 max-h-40 overflow-y-auto">
+                        <div className="bg-white border border-[#C9CDFB] rounded-lg p-2 space-y-1 max-h-40 overflow-y-auto">
                           {summaryPreview.rounds.length === 0 ? (
-                            <p className="text-[12px] text-[#5B636E] text-center">ยังไม่มีคู่ดวลที่ตัดสินผลในวันนี้</p>
+                            <p className="text-[12px] text-[#526077] text-center">ยังไม่มีคู่ดวลที่ตัดสินผลในวันนี้</p>
                           ) : (
                             summaryPreview.rounds.map((r) => (
                               <div key={r.key} className="flex items-center justify-between text-[12px] gap-2">
-                                <span className="font-bold text-[#16191D] truncate">{r.name}</span>
-                                <span className="text-[#5B636E] shrink-0">{r.pairs} คู่ · ค่าธรรมเนียม {r.fees.toLocaleString()}</span>
+                                <span className="font-bold text-[#0F172A] truncate">{r.name}</span>
+                                <span className="text-[#526077] shrink-0">{r.pairs} คู่ · ค่าธรรมเนียม {r.fees.toLocaleString()}</span>
                               </div>
                             ))
                           )}
@@ -3785,7 +3842,7 @@ export default function App() {
                             setSummaryBusy(false);
                           }
                         }}
-                        className="w-full py-1.5 px-2.5 bg-white hover:bg-white text-[#16191D] border border-[#C7D3F1] rounded-lg text-[12px] font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60"
+                        className="w-full py-1.5 px-2.5 bg-white hover:bg-white text-[#0F172A] border border-[#C9CDFB] rounded-lg text-[12px] font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60"
                       >
                         <span>ดูตัวอย่างสรุป</span>
                       </button>
@@ -3809,7 +3866,7 @@ export default function App() {
                             setSummaryBusy(false);
                           }
                         }}
-                        className="w-full py-2 px-3 bg-[#1E4DB7] hover:bg-[#1E4DB7] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        className="w-full py-2 px-3 bg-[#4F46E5] hover:bg-[#4F46E5] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                       >
                         <span>ส่งสรุปผลเข้ากลุ่ม</span>
                       </button>
@@ -3820,16 +3877,16 @@ export default function App() {
 
               {/* SECTION 2: CUSTOM FIELD ANNOUNCEMENT */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#D9DDE2] pb-2">
-                  <span className="text-sm font-semibold text-[#16191D] font-heading flex items-center gap-1.5">
+                <div className="flex items-center justify-between border-b border-[#DCE3EC] pb-2">
+                  <span className="text-sm font-semibold text-[#0F172A] font-heading flex items-center gap-1.5">
                     <span>2. พิมพ์ประกาศ</span>
                   </span>
                 </div>
 
-                <div className="bg-[#F7F8F9] border border-[#D9DDE2] rounded-lg p-4 space-y-3">
+                <div className="bg-[#F8FAFC] border border-[#DCE3EC] rounded-lg p-4 space-y-3">
                   {/* Quick Preset Buttons */}
                   <div className="space-y-1.5">
-                    <span className="text-[12px] font-bold text-[#5B636E] block">ข้อความสำเร็จรูป</span>
+                    <span className="text-[12px] font-bold text-[#526077] block">ข้อความสำเร็จรูป</span>
                     <div className="flex flex-wrap gap-2">
                       {QUICK_MESSAGES.map((m) => (
                         <button
@@ -3837,8 +3894,8 @@ export default function App() {
                           onClick={() => setCustomBroadcastText(m.text)}
                           className={`min-h-[36px] px-3 py-1.5 border rounded-lg text-[13px] font-semibold cursor-pointer ${
                             customBroadcastText === m.text
-                              ? 'bg-[#EEF2FB] border-[#1E4DB7] text-[#1E4DB7]'
-                              : 'bg-white hover:bg-[#EEF2FB] border-[#D9DDE2] text-[#3B424C] hover:text-[#1E4DB7]'
+                              ? 'bg-[#EEF2FF] border-[#4F46E5] text-[#4F46E5]'
+                              : 'bg-white hover:bg-[#EEF2FF] border-[#DCE3EC] text-[#334155] hover:text-[#4F46E5]'
                           }`}
                         >
                           {m.label}
@@ -3854,20 +3911,20 @@ export default function App() {
                       value={customBroadcastText}
                       onChange={(e) => setCustomBroadcastText(e.target.value)}
                       placeholder="พิมพ์ข้อความที่ต้องการประกาศส่งตรงเข้ากลุ่ม LINE..."
-                      className="w-full bg-white border border-[#D9DDE2] text-[#16191D] px-3 py-2.5 rounded-lg text-sm leading-relaxed font-sans focus:ring-2 focus:ring-[#1E4DB7]/30 focus:outline-none placeholder-slate-400"
+                      className="w-full bg-white border border-[#DCE3EC] text-[#0F172A] px-3 py-2.5 rounded-lg text-sm leading-relaxed font-sans focus:ring-2 focus:ring-[#4F46E5]/30 focus:outline-none placeholder-slate-400"
                     />
                   </div>
 
                   {/* Action Buttons */}
                   <div className="flex justify-between items-center gap-3 flex-wrap">
-                    <span className="text-[12px] text-[#8A929D] font-sans">
-                      ส่งไปยัง: <strong className="text-[#16191D]">{destinationLabel}</strong>
+                    <span className="text-[12px] text-[#64748B] font-sans">
+                      ส่งไปยัง: <strong className="text-[#0F172A]">{destinationLabel}</strong>
                     </span>
                     <div className="flex gap-2">
                       {customBroadcastText && (
                         <button
                           onClick={() => setCustomBroadcastText('')}
-                          className="px-3 py-1.5 border border-[#C3C9D1] text-[#3B424C] rounded-lg text-xs font-bold hover:bg-white transition-all"
+                          className="px-3 py-1.5 border border-[#C3CDDA] text-[#334155] rounded-lg text-xs font-bold hover:bg-white transition-all"
                         >
                           ล้างข้อความ
                         </button>
@@ -3891,7 +3948,7 @@ export default function App() {
                             setIsSendingBroadcast(false);
                           }
                         }}
-                        className="py-2 px-5 bg-[#1E4DB7] hover:bg-[#1E4DB7] disabled:opacity-40 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5"
+                        className="py-2 px-5 bg-[#4F46E5] hover:bg-[#4F46E5] disabled:opacity-40 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5"
                       >
                         <Megaphone size={14} />
                         <span>{isSendingBroadcast ? 'กำลังส่ง...' : 'ส่งประกาศเข้ากลุ่ม LINE'}</span>
@@ -3903,26 +3960,26 @@ export default function App() {
 
               {/* SECTION 3: LINE GROUP CONNECTION & DIAGNOSTICS */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#D9DDE2] pb-2">
-                  <span className="text-sm font-semibold text-[#16191D] font-heading flex items-center gap-1.5">
+                <div className="flex items-center justify-between border-b border-[#DCE3EC] pb-2">
+                  <span className="text-sm font-semibold text-[#0F172A] font-heading flex items-center gap-1.5">
                     <span>3. การเชื่อมต่อกลุ่ม LINE</span>
                   </span>
                 </div>
 
-                <div className="bg-[#F7F8F9] border border-[#D9DDE2] rounded-lg p-4 space-y-3">
+                <div className="bg-[#F8FAFC] border border-[#DCE3EC] rounded-lg p-4 space-y-3">
                   {/* Status Bar */}
-                  <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-[#D9DDE2]">
+                  <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-[#DCE3EC]">
                     <div className="flex items-center gap-2">
-                      <span className={`w-2.5 h-2.5 rounded-full ${activeGroupId ? 'bg-emerald-500' : 'bg-[#9A5B00]'}`}></span>
-                      <span className="text-xs font-bold text-[#3B424C]">
+                      <span className={`w-2.5 h-2.5 rounded-full ${activeGroupId ? 'bg-emerald-500' : 'bg-[#B45309]'}`}></span>
+                      <span className="text-xs font-bold text-[#334155]">
                         กลุ่มที่ใช้งาน:
                       </span>
                       {activeGroupId ? (
-                        <span className="px-2 py-0.5 bg-[#E2F2E9] border border-[#B9DEC8] text-[#1B6E43] rounded font-mono text-[12px] font-bold">
+                        <span className="px-2 py-0.5 bg-[#E6F8F0] border border-[#A3E3C6] text-[#047857] rounded font-mono text-[12px] font-bold">
                           {activeGroupId}
                         </span>
                       ) : (
-                        <span className="px-2 py-0.5 bg-[#FDF1E1] border border-[#E8C48F] text-[#8A4B00] rounded text-[12px] font-bold">
+                        <span className="px-2 py-0.5 bg-[#FFF7E6] border border-[#F3CB82] text-[#92400E] rounded text-[12px] font-bold">
                           ยังไม่มี Group ID หลัก
                         </span>
                       )}
@@ -3952,7 +4009,7 @@ export default function App() {
                               addToast(`เปลี่ยน Group ID เป็น ...${gid.trim().slice(-8)}`, 'success');
                             }
                           }}
-                          className="px-2.5 py-1 bg-white border border-[#D9DDE2] hover:bg-[#EEF0F2] text-[#3B424C] rounded-lg text-[12px] font-bold transition-all"
+                          className="px-2.5 py-1 bg-white border border-[#DCE3EC] hover:bg-[#F1F5F9] text-[#334155] rounded-lg text-[12px] font-bold transition-all"
                         >
                           เปลี่ยน Group ID
                         </button>
@@ -3973,7 +4030,7 @@ export default function App() {
                             addToast('ส่งไม่สำเร็จ', 'danger');
                           }
                         }}
-                        className="px-3 py-1 bg-[#1B6E43] hover:bg-[#1B6E43] text-white rounded-lg text-[12px] font-bold transition-all flex items-center gap-1"
+                        className="px-3 py-1 bg-[#047857] hover:bg-[#047857] text-white rounded-lg text-[12px] font-bold transition-all flex items-center gap-1"
                       >
                         <span>ทดสอบส่ง Push เข้ากลุ่ม</span>
                       </button>
@@ -4001,14 +4058,14 @@ export default function App() {
                           addToast('ค้นหาไม่สำเร็จ', 'danger');
                         }
                       }}
-                      className="py-2 px-3.5 bg-[#1E4DB7] hover:bg-[#1E4DB7] text-white text-xs font-bold rounded-lg transition-all whitespace-nowrap"
+                      className="py-2 px-3.5 bg-[#4F46E5] hover:bg-[#4F46E5] text-white text-xs font-bold rounded-lg transition-all whitespace-nowrap"
                     >
                       Auto Discover
                     </button>
                     <input
                       type="text"
                       placeholder="หรือวาง LINE Group ID ด้วยตนเอง (เช่น C1234567890abcdef...) แล้วกด Enter"
-                      className="flex-1 bg-white border border-[#D9DDE2] text-[#3B424C] px-3 py-2 rounded-lg text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                      className="flex-1 bg-white border border-[#DCE3EC] text-[#334155] px-3 py-2 rounded-lg text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                       onKeyDown={async (e) => {
                         if (e.key === 'Enter' && e.target.value.trim().length > 5) {
                           const gid = e.target.value.trim();
@@ -4036,41 +4093,41 @@ export default function App() {
                       const name = typeof entry === 'string' ? '' : (entry.name || '');
                       return <div key={id} className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-white p-3">
                         <div className="min-w-0 mr-auto">
-                          <span className="font-bold text-[#16191D] block">{name || 'ไม่ทราบชื่อกลุ่ม'}</span>
-                          <code className="break-all text-[#8A929D]">{id}</code>
+                          <span className="font-bold text-[#0F172A] block">{name || 'ไม่ทราบชื่อกลุ่ม'}</span>
+                          <code className="break-all text-[#64748B]">{id}</code>
                         </div>
                         {isFullAdminRole(adminRole) && <>
-                          <button disabled={changingGroup} className="bg-[#1E4DB7] text-white rounded-lg px-3 py-2" onClick={() => changeGroup(id, true, name)}>อนุญาต</button>
-                          <button disabled={changingGroup} className="text-[#B42318] px-2 py-2" onClick={() => changeGroup(id, false, name)}>ออกจากกลุ่ม</button>
+                          <button disabled={changingGroup} className="bg-[#4F46E5] text-white rounded-lg px-3 py-2" onClick={() => changeGroup(id, true, name)}>อนุญาต</button>
+                          <button disabled={changingGroup} className="text-[#C81E1E] px-2 py-2" onClick={() => changeGroup(id, false, name)}>ออกจากกลุ่ม</button>
                         </>}
                       </div>;
                     })}
                     {blockedGroups.length > 0 && <>
                       <h4 className="font-semibold pt-1">ระงับแล้ว แต่บอทยังออกจากกลุ่มไม่สำเร็จ ({blockedGroups.length})</h4>
                       <p>บอทไม่ตอบและไม่ส่งข้อความเข้ากลุ่มเหล่านี้แล้ว กดลองใหม่เพื่อให้บอทออกจากกลุ่ม</p>
-                      {blockedGroups.map(id => <div key={id} className="flex flex-wrap items-center gap-2 rounded-lg border border-[#D9DDE2] bg-white p-3">
-                        <code className="break-all mr-auto text-[#8A929D]">{id}</code>
+                      {blockedGroups.map(id => <div key={id} className="flex flex-wrap items-center gap-2 rounded-lg border border-[#DCE3EC] bg-white p-3">
+                        <code className="break-all mr-auto text-[#64748B]">{id}</code>
                         {isFullAdminRole(adminRole) &&
-                          <button disabled={changingGroup} className="text-[#B42318] px-2 py-2" onClick={() => changeGroup(id, false)}>ลองออกจากกลุ่มอีกครั้ง</button>}
+                          <button disabled={changingGroup} className="text-[#C81E1E] px-2 py-2" onClick={() => changeGroup(id, false)}>ลองออกจากกลุ่มอีกครั้ง</button>}
                       </div>)}
                     </>}
-                    {!isFullAdminRole(adminRole) && <p className="text-[#8A929D]">อนุญาตหรือนำบอทออกจากกลุ่มได้เฉพาะ Super Admin และ Admin</p>}
+                    {!isFullAdminRole(adminRole) && <p className="text-[#64748B]">อนุญาตหรือนำบอทออกจากกลุ่มได้เฉพาะ Super Admin และ Admin</p>}
                   </section>
                   {/* Connected Groups List */}
                   {lineGroups.length > 0 && (
                     <div className="pt-2">
-                      <span className="text-[12px] font-bold text-[#8A929D] block mb-1.5">
+                      <span className="text-[12px] font-bold text-[#64748B] block mb-1.5">
                         กลุ่ม LINE ทั้งหมดที่บอทเชื่อมต่อ ({lineGroups.length} กลุ่ม):
                       </span>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {lineGroups.map((g, i) => (
-                          <div key={g.id || i} className="p-2.5 bg-white border border-[#D9DDE2] rounded-lg flex items-center justify-between text-xs">
+                          <div key={g.id || i} className="p-2.5 bg-white border border-[#DCE3EC] rounded-lg flex items-center justify-between text-xs">
                             <div className="min-w-0">
-                              <span className="font-bold text-[#16191D] block truncate">{g.name || `กลุ่ม #${i + 1}`}</span>
-                              <span className="text-[12px] text-[#8A929D] font-mono block break-all">{g.id}</span>
+                              <span className="font-bold text-[#0F172A] block truncate">{g.name || `กลุ่ม #${i + 1}`}</span>
+                              <span className="text-[12px] text-[#64748B] font-mono block break-all">{g.id}</span>
                             </div>
                             {isFullAdminRole(adminRole) &&
-                              <button disabled={changingGroup} className="text-[#B42318] shrink-0 p-2" onClick={() => changeGroup(g.id, false, g.name)}>ออกจากกลุ่ม</button>}
+                              <button disabled={changingGroup} className="text-[#C81E1E] shrink-0 p-2" onClick={() => changeGroup(g.id, false, g.name)}>ออกจากกลุ่ม</button>}
                           </div>
                         ))}
                       </div>
@@ -4089,40 +4146,40 @@ export default function App() {
             >
               <div className="bg-white rounded-lg w-full max-w-md overflow-hidden">
                 <div 
-                  className="bg-[#1E4DB7] bg-[#F7F8F9] px-6 py-4"
-                  style={{ backgroundColor: '#16191D', color: '#ffffff' }}
+                  className="bg-[#4F46E5] bg-[#F8FAFC] px-6 py-4"
+                  style={{ backgroundColor: '#0F172A', color: '#ffffff' }}
                 >
                   <h3 className="font-bold text-base" style={{ color: '#ffffff' }}>แก้ไขข้อมูลผู้เล่น</h3>
                   <p className="text-xs mt-0.5 font-mono" style={{ color: '#e0f2fe' }}>{playerEditModal.player.id}</p>
                 </div>
                 <div className="px-6 py-5 space-y-4">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#3B424C] block">ชื่อผู้เล่น</label>
+                    <label className="text-xs font-bold text-[#334155] block">ชื่อผู้เล่น</label>
                     <input
                       type="text"
                       value={playerEditForm.name}
                       onChange={e => setPlayerEditForm(f => ({ ...f, name: e.target.value }))}
-                      className="w-full px-3 py-2 border border-[#D9DDE2] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                      className="w-full px-3 py-2 border border-[#DCE3EC] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#3B424C] block">ยอดเครดิต</label>
+                    <label className="text-xs font-bold text-[#334155] block">ยอดเครดิต</label>
                     <div className="flex items-center gap-2">
-                      <button onClick={() => setPlayerEditForm(f => ({ ...f, balance: String(Math.max(0, (Number(f.balance) || 0) - 100)) }))} className="w-9 h-9 rounded-lg border border-[#D9DDE2] bg-[#F7F8F9] hover:bg-[#EEF0F2] font-bold text-[#3B424C] text-lg flex items-center justify-center transition-all">−</button>
+                      <button onClick={() => setPlayerEditForm(f => ({ ...f, balance: String(Math.max(0, (Number(f.balance) || 0) - 100)) }))} className="w-9 h-9 rounded-lg border border-[#DCE3EC] bg-[#F8FAFC] hover:bg-[#F1F5F9] font-bold text-[#334155] text-lg flex items-center justify-center transition-all">−</button>
                       <input
                         type="number"
                         min="0"
                         value={playerEditForm.balance}
                         onChange={e => setPlayerEditForm(f => ({ ...f, balance: e.target.value }))}
-                        className="flex-1 px-3 py-2 border border-[#D9DDE2] rounded-lg text-sm font-mono text-center focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                        className="flex-1 px-3 py-2 border border-[#DCE3EC] rounded-lg text-sm font-mono text-center focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                       />
-                      <button onClick={() => setPlayerEditForm(f => ({ ...f, balance: String((Number(f.balance) || 0) + 100) }))} className="w-9 h-9 rounded-lg border border-[#D9DDE2] bg-[#F7F8F9] hover:bg-[#EEF0F2] font-bold text-[#3B424C] text-lg flex items-center justify-center transition-all">＋</button>
+                      <button onClick={() => setPlayerEditForm(f => ({ ...f, balance: String((Number(f.balance) || 0) + 100) }))} className="w-9 h-9 rounded-lg border border-[#DCE3EC] bg-[#F8FAFC] hover:bg-[#F1F5F9] font-bold text-[#334155] text-lg flex items-center justify-center transition-all">＋</button>
                     </div>
-                    <p className="text-[12px] text-[#8A929D]">ยอดปัจจุบัน: <strong>{playerEditModal.player.balance.toLocaleString()} pt</strong> → ยอดใหม่: <strong className="text-[#1E4DB7]">{playerEditForm.balance.trim() === '' ? '—' : `${Number(playerEditForm.balance).toLocaleString()} pt`}</strong></p>
+                    <p className="text-[12px] text-[#64748B]">ยอดปัจจุบัน: <strong>{playerEditModal.player.balance.toLocaleString()} pt</strong> → ยอดใหม่: <strong className="text-[#4F46E5]">{playerEditForm.balance.trim() === '' ? '—' : `${Number(playerEditForm.balance).toLocaleString()} pt`}</strong></p>
                   </div>
                 </div>
                 <div className="px-6 pb-5 flex gap-3">
-                  <button onClick={() => setPlayerEditModal(null)} className="flex-1 px-4 py-2.5 border border-[#D9DDE2] text-[#3B424C] text-sm font-bold rounded-lg hover:bg-[#F7F8F9] transition-all">ยกเลิก</button>
+                  <button onClick={() => setPlayerEditModal(null)} className="flex-1 px-4 py-2.5 border border-[#DCE3EC] text-[#334155] text-sm font-bold rounded-lg hover:bg-[#F8FAFC] transition-all">ยกเลิก</button>
                   <button
                     disabled={playerEditSaving || !playerEditForm.name.trim() || playerEditForm.balance.trim() === '' || !(Number(playerEditForm.balance) >= 0)}
                     onClick={async () => {
@@ -4209,7 +4266,7 @@ export default function App() {
                         if (nameSaved && typeof window !== 'undefined' && typeof window.forceSyncFreshData === 'function') window.forceSyncFreshData();
                       }
                     }}
-                    className="flex-1 px-4 py-2.5 bg-[#1E4DB7] hover:bg-[#1E4DB7] disabled:opacity-40 text-white text-sm font-bold rounded-lg transition-all"
+                    className="flex-1 px-4 py-2.5 bg-[#4F46E5] hover:bg-[#4F46E5] disabled:opacity-40 text-white text-sm font-bold rounded-lg transition-all"
                   >
                     {playerEditSaving ? 'บันทึก...' : 'บันทึก'}
                   </button>
@@ -4227,8 +4284,8 @@ export default function App() {
               <div className="bg-white rounded-lg w-full max-w-md overflow-hidden">
                 {/* Modal Header */}
                 <div 
-                  className="bg-[#1E4DB7] bg-[#F7F8F9] px-6 py-4"
-                  style={{ backgroundColor: '#16191D', color: '#ffffff' }}
+                  className="bg-[#4F46E5] bg-[#F8FAFC] px-6 py-4"
+                  style={{ backgroundColor: '#0F172A', color: '#ffffff' }}
                 >
                   <h3 className="font-bold text-base" style={{ color: '#ffffff' }}>ลงทะเบียนบัญชีธนาคาร</h3>
                   <p className="text-xs mt-0.5" style={{ color: '#ccfbf1' }}>
@@ -4238,17 +4295,17 @@ export default function App() {
 
                 {/* Modal Body */}
                 <div className="px-6 py-5 space-y-4">
-                  <div className="p-3 bg-[#FDF1E1] border border-[#E8C48F] rounded-lg text-[#8A4B00] text-xs">
+                  <div className="p-3 bg-[#FFF7E6] border border-[#F3CB82] rounded-lg text-[#92400E] text-xs">
                     <strong>ตรวจสอบให้แน่ใจ:</strong> เลขบัญชีและชื่อบัญชีต้องตรงกับสลิปที่ผู้เล่นส่งมาเท่านั้น
                   </div>
 
                   {/* Bank name */}
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#3B424C] block">ธนาคาร</label>
+                    <label className="text-xs font-bold text-[#334155] block">ธนาคาร</label>
                     <select
                       value={bankEditForm.bankName}
                       onChange={e => setBankEditForm(f => ({ ...f, bankName: e.target.value }))}
-                      className="w-full px-3 py-2 border border-[#D9DDE2] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30 bg-white"
+                      className="w-full px-3 py-2 border border-[#DCE3EC] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30 bg-white"
                     >
                       <option value="">-- เลือกธนาคาร --</option>
                       {['SCB','KBANK','BBL','KTB','BAY','TMB','GSB','BAAC','CIMB','UOB','LH','TISCO','KKP','TCD'].map(b => (
@@ -4259,26 +4316,26 @@ export default function App() {
 
                   {/* Account number */}
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#3B424C] block">เลขบัญชี (Account Number)</label>
+                    <label className="text-xs font-bold text-[#334155] block">เลขบัญชี (Account Number)</label>
                     <input
                       type="text"
                       inputMode="numeric"
                       placeholder="เช่น 890-1-23456-7"
                       value={bankEditForm.bankAccount}
                       onChange={e => setBankEditForm(f => ({ ...f, bankAccount: e.target.value }))}
-                      className="w-full px-3 py-2 border border-[#D9DDE2] rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                      className="w-full px-3 py-2 border border-[#DCE3EC] rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                     />
                   </div>
 
                   {/* Account holder name */}
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#3B424C] block">ชื่อเจ้าของบัญชี</label>
+                    <label className="text-xs font-bold text-[#334155] block">ชื่อเจ้าของบัญชี</label>
                     <input
                       type="text"
                       placeholder="เช่น Somchai Jongcharoen"
                       value={bankEditForm.accountName}
                       onChange={e => setBankEditForm(f => ({ ...f, accountName: e.target.value }))}
-                      className="w-full px-3 py-2 border border-[#D9DDE2] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                      className="w-full px-3 py-2 border border-[#DCE3EC] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                     />
                   </div>
                 </div>
@@ -4287,7 +4344,7 @@ export default function App() {
                 <div className="px-6 pb-5 flex gap-3">
                   <button
                     onClick={() => setBankEditModal(null)}
-                    className="flex-1 px-4 py-2.5 border border-[#D9DDE2] text-[#3B424C] text-sm font-bold rounded-lg hover:bg-[#F7F8F9] transition-all"
+                    className="flex-1 px-4 py-2.5 border border-[#DCE3EC] text-[#334155] text-sm font-bold rounded-lg hover:bg-[#F8FAFC] transition-all"
                   >
                     ยกเลิก
                   </button>
@@ -4337,49 +4394,49 @@ export default function App() {
             >
               <div className="bg-white rounded-lg w-full max-w-md overflow-hidden">
                 <div 
-                  className="bg-[#1E4DB7] bg-[#F7F8F9] px-6 py-4"
-                  style={{ backgroundColor: '#16191D', color: '#ffffff' }}
+                  className="bg-[#4F46E5] bg-[#F8FAFC] px-6 py-4"
+                  style={{ backgroundColor: '#0F172A', color: '#ffffff' }}
                 >
                   <h3 className="font-bold text-base" style={{ color: '#ffffff' }}>＋ เพิ่มผู้เล่นใหม่</h3>
                   <p className="text-xs mt-0.5" style={{ color: '#ccfbf1' }}>สร้างบัญชีผู้เล่นใหม่ในระบบ</p>
                 </div>
                 <div className="px-6 py-5 space-y-4">
-                  <div className="p-3 bg-[#EEF2FB] border border-[#C7D3F1] rounded-lg text-[#16191D] text-xs">
+                  <div className="p-3 bg-[#EEF2FF] border border-[#C9CDFB] rounded-lg text-[#0F172A] text-xs">
                     <strong>วิธีหา LINE ID:</strong> ให้ผู้เล่นส่งข้อความมาใน LINE OA ก่อน แล้วดู ID ในหน้า LINE Chat ของแดชบอร์ดนี้
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#3B424C] block">LINE User ID หรือรหัส PL <span className="text-[#B42318]">*</span></label>
+                    <label className="text-xs font-bold text-[#334155] block">LINE User ID หรือรหัส PL <span className="text-[#C81E1E]">*</span></label>
                     <input
                       type="text"
                       placeholder="U1234567890abcdef... หรือ PL123456"
                       value={createPlayerForm.lineId}
                       onChange={e => setCreatePlayerForm(f => ({ ...f, lineId: e.target.value }))}
-                      className="w-full px-3 py-2 border border-[#D9DDE2] rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                      className="w-full px-3 py-2 border border-[#DCE3EC] rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#3B424C] block">ชื่อผู้เล่น <span className="text-[#B42318]">*</span></label>
+                    <label className="text-xs font-bold text-[#334155] block">ชื่อผู้เล่น <span className="text-[#C81E1E]">*</span></label>
                     <input
                       type="text"
                       placeholder="ชื่อ-นามสกุล หรือชื่อเล่น"
                       value={createPlayerForm.name}
                       onChange={e => setCreatePlayerForm(f => ({ ...f, name: e.target.value }))}
-                      className="w-full px-3 py-2 border border-[#D9DDE2] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                      className="w-full px-3 py-2 border border-[#DCE3EC] rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#3B424C] block">เครดิตเริ่มต้น (pt)</label>
+                    <label className="text-xs font-bold text-[#334155] block">เครดิตเริ่มต้น (pt)</label>
                     <input
                       type="number"
                       min="0"
                       value={createPlayerForm.balance}
                       onChange={e => setCreatePlayerForm(f => ({ ...f, balance: Math.max(0, Number(e.target.value)) }))}
-                      className="w-full px-3 py-2 border border-[#D9DDE2] rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1E4DB7]/30"
+                      className="w-full px-3 py-2 border border-[#DCE3EC] rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
                     />
                   </div>
                 </div>
                 <div className="px-6 pb-5 flex gap-3">
-                  <button onClick={() => setCreatePlayerModal(false)} className="flex-1 px-4 py-2.5 border border-[#D9DDE2] text-[#3B424C] text-sm font-bold rounded-lg hover:bg-[#F7F8F9] transition-all">ยกเลิก</button>
+                  <button onClick={() => setCreatePlayerModal(false)} className="flex-1 px-4 py-2.5 border border-[#DCE3EC] text-[#334155] text-sm font-bold rounded-lg hover:bg-[#F8FAFC] transition-all">ยกเลิก</button>
                   <button
                     disabled={createPlayerSaving || !createPlayerForm.lineId.trim() || !createPlayerForm.name.trim()}
                     onClick={async () => {
@@ -4426,22 +4483,22 @@ export default function App() {
               onClick={e => { if (e.target === e.currentTarget) setConfirmDelete(null); }}
             >
               <div className="bg-white rounded-lg w-full max-w-sm overflow-hidden">
-                <div className="bg-[#B42318] px-6 py-4">
+                <div className="bg-[#C81E1E] px-6 py-4">
                   <h3 className="text-white font-bold text-base">ยืนยันการลบผู้เล่น</h3>
                 </div>
                 <div className="px-6 py-5 space-y-3">
-                  <div className="flex items-center gap-3 p-3 bg-[#FBEAE8] border border-[#E7B4AE] rounded-lg">
+                  <div className="flex items-center gap-3 p-3 bg-[#FEF0F0] border border-[#F5B5B5] rounded-lg">
                     <span className="text-3xl">{confirmDelete.player.avatar}</span>
                     <div>
-                      <div className="font-bold text-[#16191D]">{confirmDelete.player.name}</div>
-                      <div className="text-xs text-[#5B636E] font-mono">{confirmDelete.player.id}</div>
-                      <div className="text-xs font-bold text-[#B42318] mt-0.5">เครดิตคงเหลือ: {confirmDelete.player.balance.toLocaleString()} pt</div>
+                      <div className="font-bold text-[#0F172A]">{confirmDelete.player.name}</div>
+                      <div className="text-xs text-[#526077] font-mono">{confirmDelete.player.id}</div>
+                      <div className="text-xs font-bold text-[#C81E1E] mt-0.5">เครดิตคงเหลือ: {confirmDelete.player.balance.toLocaleString()} pt</div>
                     </div>
                   </div>
-                  <p className="text-sm text-[#3B424C]">การลบนี้จะ<strong>ลบข้อมูลผู้เล่นทั้งหมด</strong>ออกจากฐานข้อมูลทันที และไม่สามารถกู้คืนได้</p>
+                  <p className="text-sm text-[#334155]">การลบนี้จะ<strong>ลบข้อมูลผู้เล่นทั้งหมด</strong>ออกจากฐานข้อมูลทันที และไม่สามารถกู้คืนได้</p>
                 </div>
                 <div className="px-6 pb-5 flex gap-3">
-                  <button onClick={() => setConfirmDelete(null)} className="flex-1 px-4 py-2.5 border border-[#D9DDE2] text-[#3B424C] text-sm font-bold rounded-lg hover:bg-[#F7F8F9] transition-all">ยกเลิก</button>
+                  <button onClick={() => setConfirmDelete(null)} className="flex-1 px-4 py-2.5 border border-[#DCE3EC] text-[#334155] text-sm font-bold rounded-lg hover:bg-[#F8FAFC] transition-all">ยกเลิก</button>
                   <button
                     disabled={deleteSaving}
                     onClick={async () => {
@@ -4460,7 +4517,7 @@ export default function App() {
                         addToast('' + (err.message || err), 'error');
                       }
                     }}
-                    className="flex-1 px-4 py-2.5 bg-[#B42318] hover:bg-[#B42318] disabled:opacity-40 text-white text-sm font-bold rounded-lg transition-all"
+                    className="flex-1 px-4 py-2.5 bg-[#C81E1E] hover:bg-[#C81E1E] disabled:opacity-40 text-white text-sm font-bold rounded-lg transition-all"
                   >
                     {deleteSaving ? 'กำลังลบ...' : 'ยืนยันลบ'}
                   </button>
@@ -4492,26 +4549,26 @@ export default function App() {
 
       {/* Dynamic Settle Outcome Result Report Popup Overlay Modal - Cloud PMS Style */}
       {settlementResult && (
-        <div className="fixed inset-0 bg-[#16191D]/50 flex items-center justify-center z-[99999] p-4 font-sans">
-          <div className="bg-white rounded-lg border border-[#D9DDE2] p-6 max-w-md w-full text-[#16191D] space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 bg-[#0F172A]/50 flex items-center justify-center z-[99999] p-4 font-sans">
+          <div className="bg-white rounded-lg border border-[#DCE3EC] p-6 max-w-md w-full text-[#0F172A] space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="text-center space-y-2">
-              <div className="w-12 h-12 bg-[#EEF2FB] text-[#1E4DB7] rounded-lg flex items-center justify-center mx-auto border border-[#C7D3F1]">
+              <div className="w-12 h-12 bg-[#EEF2FF] text-[#4F46E5] rounded-lg flex items-center justify-center mx-auto border border-[#C9CDFB]">
                 <Cloud size={28} />
               </div>
-              <h3 className="text-lg font-semibold text-[#16191D] font-heading">
+              <h3 className="text-lg font-semibold text-[#0F172A] font-heading">
                 สรุปผลการจับเวลาบั้งไฟ ({settlementResult.rocketName || 'ค่ายบั้งไฟ'})
               </h3>
-              <p className="text-xs text-[#5B636E]">ผลการบินเทียบกับช่วงราคาช่าง</p>
+              <p className="text-xs text-[#526077]">ผลการบินเทียบกับช่วงราคาช่าง</p>
             </div>
             
-            <div className="grid grid-cols-2 gap-3 bg-[#F7F8F9] p-4 rounded-lg border border-[#E6E9ED] text-center font-mono">
+            <div className="grid grid-cols-2 gap-3 bg-[#F8FAFC] p-4 rounded-lg border border-[#E8EDF3] text-center font-mono">
               <div className="space-y-0.5">
-                <span className="text-[12px] text-[#5B636E] block font-sans">เวลาบินจริง</span>
-                <span className="text-2xl font-semibold text-[#16191D] font-mono">{(settlementResult.finalTime || 0).toFixed(2)}s</span>
+                <span className="text-[12px] text-[#526077] block font-sans">เวลาบินจริง</span>
+                <span className="text-2xl font-semibold text-[#0F172A] font-mono">{(settlementResult.finalTime || 0).toFixed(2)}s</span>
               </div>
-              <div className="border-l border-[#D9DDE2] space-y-0.5">
-                <span className="text-[12px] text-[#5B636E] block font-sans">ช่วงราคาช่าง</span>
-                <span className="text-lg font-semibold text-[#8A4B00] font-mono">
+              <div className="border-l border-[#DCE3EC] space-y-0.5">
+                <span className="text-[12px] text-[#526077] block font-sans">ช่วงราคาช่าง</span>
+                <span className="text-lg font-semibold text-[#92400E] font-mono">
                   {settlementResult.targetMin || 330} - {settlementResult.targetMax || 380}s
                 </span>
               </div>
@@ -4519,10 +4576,10 @@ export default function App() {
 
             <div className={`p-3 rounded-lg border text-center font-bold text-sm ${
               settlementResult.outcome === 'LOW' 
-                ? 'bg-[#EEF2FB] border-[#C7D3F1] text-[#1E4DB7]' 
+                ? 'bg-[#EEF2FF] border-[#C9CDFB] text-[#4F46E5]' 
                 : settlementResult.outcome === 'HIGH'
-                ? 'bg-[#FBEAE8] border-[#E7B4AE] text-[#B42318]'
-                : 'bg-[#FDF1E1] border-[#E8C48F] text-[#8A4B00]'
+                ? 'bg-[#FEF0F0] border-[#F5B5B5] text-[#C81E1E]'
+                : 'bg-[#FFF7E6] border-[#F3CB82] text-[#92400E]'
             }`}>
               ผลตัดสินฝั่งชนะ: {
                 settlementResult.outcome === 'LOW' 
@@ -4534,16 +4591,16 @@ export default function App() {
             </div>
 
             <div className="space-y-2">
-              <span className="text-xs font-bold text-[#3B424C] block">บิลที่ได้รับการชำระรางวัล ({(settlementResult.payouts || []).length}):</span>
+              <span className="text-xs font-bold text-[#334155] block">บิลที่ได้รับการชำระรางวัล ({(settlementResult.payouts || []).length}):</span>
               <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
                 {(!settlementResult.payouts || settlementResult.payouts.length === 0) ? (
-                  <p className="text-xs text-[#8A929D] italic text-center py-2">ไม่มีแผลจับคู่ในรอบนี้</p>
+                  <p className="text-xs text-[#64748B] italic text-center py-2">ไม่มีแผลจับคู่ในรอบนี้</p>
                 ) : (
                   settlementResult.payouts.map(p => (
-                    <div key={p.orderNumber} className="flex justify-between items-center text-xs p-2 bg-[#F7F8F9] border border-[#E6E9ED] rounded-lg">
-                      <span className="font-mono font-bold text-[#3B424C]">Order #{p.orderNumber}</span>
-                      <span className="text-[#3B424C] font-bold">{p.winnerName ? p.winnerName.split(' ')[0] : 'ผู้ชนะ'} Win</span>
-                      <span className="font-mono font-bold text-[#1B6E43]">+{p.payout} pt</span>
+                    <div key={p.orderNumber} className="flex justify-between items-center text-xs p-2 bg-[#F8FAFC] border border-[#E8EDF3] rounded-lg">
+                      <span className="font-mono font-bold text-[#334155]">Order #{p.orderNumber}</span>
+                      <span className="text-[#334155] font-bold">{p.winnerName ? p.winnerName.split(' ')[0] : 'ผู้ชนะ'} Win</span>
+                      <span className="font-mono font-bold text-[#047857]">+{p.payout} pt</span>
                     </div>
                   ))
                 )}
@@ -4554,7 +4611,7 @@ export default function App() {
               onClick={() => {
                 setSettlementResult(null);
               }}
-              className="w-full py-2.5 bg-[#1E4DB7] hover:bg-[#1E4DB7] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full py-2.5 bg-[#4F46E5] hover:bg-[#4F46E5] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <CheckCircle size={14} />
               ปิดหน้าต่างและเริ่มรอบใหม่

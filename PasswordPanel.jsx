@@ -123,10 +123,9 @@ export default function PasswordPanel({
   // ── Recovery-code reveal (shown once, then gone) ──
   if (showCodes) {
     return (
-      <div className="min-h-screen bg-gradient-to-b from-slate-900 to-slate-950 flex items-center justify-center p-4">
+      <div className="console-shell min-h-screen bg-[#0B1120] flex items-center justify-center p-4">
         <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl p-6 space-y-4">
           <div className="flex items-center gap-2">
-            <span className="text-2xl">🔐</span>
             <h2 className="text-lg font-bold text-slate-900">บันทึก Recovery Codes ของคุณ</h2>
           </div>
           <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
@@ -147,7 +146,7 @@ export default function PasswordPanel({
             onClick={() => { setShowCodes(false); if (typeof onDone === 'function') onDone(); }}
             className="w-full py-3 bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold rounded-xl transition-all"
           >
-            ✅ บันทึกไว้แล้ว — เข้าสู่ระบบ
+            บันทึกไว้แล้ว — เข้าสู่ระบบ
           </button>
         </div>
       </div>
@@ -155,10 +154,9 @@ export default function PasswordPanel({
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-900 to-slate-950 flex items-center justify-center p-4">
+    <div className="console-shell min-h-screen bg-[#0B1120] flex items-center justify-center p-4">
       <form onSubmit={submit} className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-6 space-y-4">
         <div className="flex items-center gap-2">
-          <span className="text-2xl">{isReset ? '🆘' : '🔑'}</span>
           <div>
             <h2 className="text-lg font-bold text-slate-900">
               {isRegenerate
@@ -278,7 +276,7 @@ export default function PasswordPanel({
           disabled={busy || !effectiveUsername || (isRegenerate ? !currentPassword : !newPassword)}
           className="w-full py-3 bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-sm font-bold rounded-xl transition-all"
         >
-          {busy ? '⏳ กำลังดำเนินการ...' : isRegenerate ? '🔄 สร้าง Codes ใหม่' : isReset ? '🔓 รีเซ็ตรหัสผ่าน' : '💾 บันทึกรหัสผ่านใหม่'}
+          {busy ? 'กำลังดำเนินการ...' : isRegenerate ? 'สร้าง Codes ใหม่' : isReset ? 'รีเซ็ตรหัสผ่าน' : 'บันทึกรหัสผ่านใหม่'}
         </button>
 
         {!forced && !isReset && typeof onCancel === 'function' && (

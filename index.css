@@ -5,7 +5,7 @@
    TAILWIND v4 THEME MAPPINGS
    ------------------------------------------------------------- */
 @theme {
-  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono: 'IBM Plex Mono', 'Anuphan', ui-monospace, SFMono-Regular, Menlo, monospace;
   --font-sans: 'Anuphan', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-heading: 'Anuphan', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-thai: 'Anuphan', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -253,4 +253,16 @@ html, body, button, input, select, textarea, [class*="font-sans"], .font-sans {
    off, so give it a little room above and below. */
 .truncate {
   padding-block: 0.15em;
+}
+
+/* Admin console: square corners everywhere. Scoped to the signed-in console so
+   the public landing page keeps its own look. Round dots stay round; round
+   labels (anything with side padding) become square. */
+.console-shell {
+  --radius-xs: 0; --radius-sm: 0; --radius-md: 0; --radius-lg: 0;
+  --radius-xl: 0; --radius-2xl: 0; --radius-3xl: 0;
+}
+.console-shell .rounded,
+.console-shell .rounded-full[class*="px-"] {
+  border-radius: 0;
 }

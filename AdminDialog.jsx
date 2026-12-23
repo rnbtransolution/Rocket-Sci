@@ -78,11 +78,11 @@ function AdminDialog({ request, onClose }) {
   };
 
   const danger = tone === 'danger';
-  const inputClass = 'w-full min-h-[44px] px-3 rounded-md border bg-white text-[15px] text-[#16191D] outline-none focus:border-[#1E4DB7] focus:ring-2 focus:ring-[#1E4DB7]/20';
+  const inputClass = 'w-full min-h-[44px] px-3 rounded-md border bg-white text-[15px] text-[#0F172A] outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20';
 
   return (
     <div
-      className="fixed inset-0 z-[99999] flex items-center justify-center bg-[#16191D]/50 p-4"
+      className="fixed inset-0 z-[99999] flex items-center justify-center bg-[#0F172A]/50 p-4"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(null); }}
     >
       <form
@@ -90,13 +90,13 @@ function AdminDialog({ request, onClose }) {
         aria-modal="true"
         aria-labelledby="admin-dialog-title"
         onSubmit={submit}
-        className="w-full max-w-[440px] max-h-full overflow-y-auto bg-white rounded-[10px] border border-[#D9DDE2] shadow-[0_12px_32px_rgba(22,25,29,0.16)] text-[#16191D]"
+        className={`w-full max-w-[440px] max-h-full overflow-y-auto bg-white rounded-lg border-t-[3px] border border-[#DCE3EC] shadow-[0_12px_32px_rgba(22,25,29,0.16)] text-[#0F172A] ${danger ? 'border-t-[#C81E1E]' : 'border-t-[#4F46E5]'}`}
       >
         <div className="px-5 pt-5 flex flex-col gap-3">
-          <h2 id="admin-dialog-title" className={`m-0 text-[17px] font-semibold ${danger ? 'text-[#B42318]' : ''}`}>{title}</h2>
-          {body && <p className="m-0 text-sm leading-relaxed text-[#3B424C] whitespace-pre-line">{body}</p>}
+          <h2 id="admin-dialog-title" className={`m-0 text-[17px] font-semibold ${danger ? 'text-[#C81E1E]' : ''}`}>{title}</h2>
+          {body && <p className="m-0 text-sm leading-relaxed text-[#334155] whitespace-pre-line">{body}</p>}
           {items?.length > 0 && (
-            <ul className="m-0 pl-[18px] list-disc text-sm leading-[1.7] text-[#3B424C]">
+            <ul className="m-0 pl-[18px] list-disc text-sm leading-[1.7] text-[#334155]">
               {items.map((item, i) => <li key={i}>{item}</li>)}
             </ul>
           )}
@@ -113,9 +113,9 @@ function AdminDialog({ request, onClose }) {
                 value={typed}
                 onChange={(e) => setTyped(e.target.value)}
                 aria-invalid={submitted && !typedOk ? 'true' : undefined}
-                className={`${inputClass} ${submitted && !typedOk ? 'border-[#B42318]' : 'border-[#C3C9D1]'}`}
+                className={`${inputClass} ${submitted && !typedOk ? 'border-[#C81E1E]' : 'border-[#C3CDDA]'}`}
               />
-              {submitted && !typedOk && <span className="text-[13px] text-[#B42318]">ข้อความไม่ตรง</span>}
+              {submitted && !typedOk && <span className="text-[13px] text-[#C81E1E]">ข้อความไม่ตรง</span>}
             </div>
           )}
 
@@ -130,7 +130,7 @@ function AdminDialog({ request, onClose }) {
                 setValues((v) => ({ ...v, [f.name]: value }));
               },
               'aria-invalid': showError ? 'true' : undefined,
-              className: `${inputClass} ${showError ? 'border-[#B42318]' : 'border-[#C3C9D1]'}`,
+              className: `${inputClass} ${showError ? 'border-[#C81E1E]' : 'border-[#C3CDDA]'}`,
             };
             return (
               <div key={f.name} className="flex flex-col gap-1.5">
@@ -144,7 +144,7 @@ function AdminDialog({ request, onClose }) {
                 ) : (
                   <input {...control} type={f.type || 'text'} inputMode={f.inputMode} autoComplete="off" placeholder={f.placeholder} />
                 )}
-                {showError && <span className="text-[13px] text-[#B42318]">{errors[f.name]}</span>}
+                {showError && <span className="text-[13px] text-[#C81E1E]">{errors[f.name]}</span>}
               </div>
             );
           })}
@@ -156,7 +156,7 @@ function AdminDialog({ request, onClose }) {
             ref={cancelRef}
             type="button"
             onClick={() => onClose(null)}
-            className="min-h-[44px] px-4 rounded-md border border-[#C3C9D1] bg-white text-sm font-medium text-[#16191D] hover:bg-[#F3F4F6] cursor-pointer"
+            className="min-h-[44px] px-4 rounded-md border border-[#C3CDDA] bg-white text-sm font-medium text-[#0F172A] hover:bg-[#EEF2F7] cursor-pointer"
           >
             {cancelLabel}
           </button>
@@ -165,7 +165,7 @@ function AdminDialog({ request, onClose }) {
               type="button"
               onClick={() => onClose({ action: extraAction.value, values: Object.fromEntries(fields.map((f) => [f.name, String(values[f.name] ?? '').trim()])) })}
               className={`min-h-[44px] px-4 rounded-md border text-sm font-medium cursor-pointer ${
-                extraAction.tone === 'danger' ? 'border-[#E7B4AE] bg-[#FBEAE8] text-[#B42318] hover:bg-[#F6D7D3]' : 'border-[#C3C9D1] bg-white text-[#16191D] hover:bg-[#F3F4F6]'
+                extraAction.tone === 'danger' ? 'border-[#F5B5B5] bg-[#FEF0F0] text-[#C81E1E] hover:bg-[#FDDADA]' : 'border-[#C3CDDA] bg-white text-[#0F172A] hover:bg-[#EEF2F7]'
               }`}
             >
               {extraAction.label}
@@ -175,7 +175,7 @@ function AdminDialog({ request, onClose }) {
             type="submit"
             disabled={!canConfirm}
             className={`min-h-[44px] px-4 rounded-md border text-sm font-semibold text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-              danger ? 'bg-[#B42318] border-[#B42318] hover:bg-[#931B12]' : 'bg-[#1E4DB7] border-[#1E4DB7] hover:bg-[#163A8A]'
+              danger ? 'bg-[#C81E1E] border-[#C81E1E] hover:bg-[#A31616]' : 'bg-[#4F46E5] border-[#4F46E5] hover:bg-[#4338CA]'
             }`}
           >
             {confirmLabel}
