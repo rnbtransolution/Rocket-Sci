@@ -756,7 +756,7 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
         'ชตย ใช้ได้เฉพาะตอนเปิดราคาเอง\nเช่น 300-350ล500 ชตย',
         'error'
       );
-      await deliverPrivateNotice(userId, replyToken, groupId, chotoyQuoteFlex, env, profile.displayName, ctx);
+      await answerOrderRefusal(userId, replyToken, groupId, chotoyQuoteFlex, env, profile.displayName, ctx);
       return;
     }
 
@@ -1016,7 +1016,7 @@ async function handleCreateOrder(
       'รอบนี้ล็อกระหว่างการแข่งขัน รอเปิดรอบถัดไป',
       'warning'
     );
-    await deliverPrivateNotice(userId, replyToken, groupId, closedFlex, env, profile.displayName, ctx);
+    await answerOrderRefusal(userId, replyToken, groupId, closedFlex, env, profile.displayName, ctx, true);
     return;
   }
 
@@ -1043,7 +1043,7 @@ async function handleCreateOrder(
           `ปรับได้ตั้งแต่ ±1 ถึง ±${MAX_QUOTE_OFFSET} วินาที\nเช่น +3ชล · -7ชถ · +25ชล · -50ชถ`,
           'error'
         );
-        await deliverPrivateNotice(userId, replyToken, groupId, offsetFlex, env, profile.displayName, ctx);
+        await answerOrderRefusal(userId, replyToken, groupId, offsetFlex, env, profile.displayName, ctx);
         return;
       }
     }
@@ -1055,7 +1055,7 @@ async function handleCreateOrder(
       `ยอดดวลต้องอยู่ระหว่าง 50–50,000 pt\nคุณระบุ ${amount.toLocaleString()} pt`,
       'error'
     );
-    await deliverPrivateNotice(userId, replyToken, groupId, limitFlex, env, profile.displayName, ctx);
+    await answerOrderRefusal(userId, replyToken, groupId, limitFlex, env, profile.displayName, ctx);
     return;
   }
 
@@ -1066,7 +1066,7 @@ async function handleCreateOrder(
         `ระบุจากต่ำไปสูง เช่น 300-350\nคุณระบุ ${rangeMin}-${rangeMax}`,
         'error'
       );
-      await deliverPrivateNotice(userId, replyToken, groupId, rangeFlex, env, profile.displayName, ctx);
+      await answerOrderRefusal(userId, replyToken, groupId, rangeFlex, env, profile.displayName, ctx);
       return;
     }
     if (rangeMax - rangeMin > 80) {
@@ -1076,7 +1076,7 @@ async function handleCreateOrder(
         `ช่วงราคาห่างกันได้ไม่เกิน 80 วิ\nคุณระบุ ${rangeMin}-${rangeMax} (ห่าง ${diff} วิ)`,
         'error'
       );
-      await deliverPrivateNotice(userId, replyToken, groupId, rangeSpanFlex, env, profile.displayName, ctx);
+      await answerOrderRefusal(userId, replyToken, groupId, rangeSpanFlex, env, profile.displayName, ctx);
       return;
     }
   }
@@ -1124,7 +1124,7 @@ async function handleCreateOrder(
         `เปิดแผล ชตย ไม่ได้ ราคาช่าง ${round?.targetMin}-${round?.targetMax} วิ\nเล่นราคาช่างได้เลย เช่น ชล500 · ชถ500`,
         'warning'
       );
-      await deliverPrivateNotice(userId, replyToken, groupId, chotoyLateFlex, env, profile.displayName, ctx);
+      await answerOrderRefusal(userId, replyToken, groupId, chotoyLateFlex, env, profile.displayName, ctx);
       return;
     }
     isPreQuote = !isCustom && !quoteReleased;
@@ -1189,11 +1189,15 @@ async function handleCreateOrder(
     } else {
       failFlex = generateNoticeFlex('เปิดแผลไม่สำเร็จ', LEDGER_UNAVAILABLE_TEXT, 'warning');
     }
-    await deliverPrivateNotice(userId, replyToken, groupId, failFlex, env, profile.displayName, ctx);
+    if (res.reason === 'insufficient' || res.reason === 'stale_account') {
+      await deliverPrivateNotice(userId, replyToken, groupId, failFlex, env, profile.displayName, ctx);
+    } else {
+      await answerOrderRefusal(userId, replyToken, groupId, failFlex, env, profile.displayName, ctx, res.reason === 'round_closed');
+    }
     return;
   }
   if (!committed) {
-    await deliverPrivateNotice(userId, replyToken, groupId,
+    await answerOrderRefusal(userId, replyToken, groupId,
       generateNoticeFlex('เปิดแผลไม่สำเร็จ', LEDGER_UNAVAILABLE_TEXT, 'warning'), env, profile.displayName, ctx);
     return;
   }
@@ -1289,14 +1293,12 @@ async function handleMatchOrder(
   const roundStr = await state(env).get('ACTIVE_ROUND');
   const round = roundStr ? (JSON.parse(roundStr) as RocketRound) : null;
   if (round && round.status !== 'ACTIVE') {
-    // Once per player per round: after Final Call the whole board gets tapped.
-    if (!(await firstGroupNotice(env, groupId, `closed:${round.roundId || ''}:${profile.shortId}`))) return;
     const closedFlex = generateNoticeFlex(
       'ปิดรับดวลแล้ว',
       'รอบนี้ล็อกระหว่างการแข่งขัน รอเปิดรอบถัดไป',
       'warning'
     );
-    await deliverPrivateNotice(userId, replyToken, groupId, closedFlex, env, profile.displayName, ctx);
+    await answerOrderRefusal(userId, replyToken, groupId, closedFlex, env, profile.displayName, ctx, true);
     return;
   }
 
@@ -1472,7 +1474,9 @@ async function handleMatchOrder(
     if (res.reason === 'stale_account') {
       msg = STALE_ACCOUNT_BET_TEXT;
     } else if (res.reason === 'round_closed') {
-      msg = 'ปิดรับดวลแล้ว รอบนี้ล็อกระหว่างการแข่งขัน';
+      await answerOrderRefusal(userId, replyToken, groupId,
+        generateNoticeFlex('ปิดรับดวลแล้ว', 'รอบนี้ล็อกระหว่างการแข่งขัน รอเปิดรอบถัดไป', 'warning'), env, profile.displayName, ctx, true);
+      return;
     } else if (res.reason === 'round_changed') {
       msg = 'เปลี่ยนรอบบั้งไฟระหว่างทำรายการ กรุณาลองใหม่';
     } else if (res.reason === 'order_field' && groupId && res.current?.groupId !== groupId) {
@@ -4199,6 +4203,41 @@ async function showTyping(userId: string, env: Env): Promise<void> {
   }).catch(() => null);
 }
 
+/** How long one "betting is closed" answer in the group speaks for the next ones. */
+const GROUP_CLOSED_NOTICE_MS = 20_000;
+
+/**
+ * Answer an order the bot could not take because of the round or the way it
+ * was typed. Typed in the group, it is answered there with the message's own
+ * reply token: free, and seen even when the push quota is used up (owner,
+ * 24 Dec 2026). Only for text that says nothing about the player: credit,
+ * account and match notices go through deliverPrivateNotice.
+ *
+ * `roundClosed`: at Final Call everyone types at once, so the group gets one
+ * such answer per GROUP_CLOSED_NOTICE_MS and the order cards stay in view.
+ */
+async function answerOrderRefusal(
+  userId: string,
+  replyToken: string | undefined,
+  groupId: string | null,
+  payload: any,
+  env: Env,
+  displayName?: string,
+  ctx?: ExecutionContext,
+  roundClosed = false
+): Promise<void> {
+  if (groupId && replyToken) {
+    if (roundClosed) {
+      const first = await state(env)
+        .claimExclusive(`NOTICE:group-closed:${groupId}`, { at: Date.now() }, GROUP_CLOSED_NOTICE_MS)
+        .catch(() => true);
+      if (!first) return;
+    }
+    if (await replyToLine(replyToken, payload, env)) return;
+  }
+  await deliverPrivateNotice(userId, replyToken, groupId, payload, env, displayName, ctx);
+}
+
 async function deliverPrivateNotice(
   userId: string,
   replyToken: string | undefined,
@@ -4243,7 +4282,8 @@ async function deliverPrivateNotice(
   // ── 2. If interaction originated in a LINE Group ──
   // STRICT USER RULE: Any private-related message must ONLY be responded in DM.
   // The LINE Group is reserved exclusively for order matching cards only.
-  // Never broadcast personal balance, private notices, cancellations, or error messages into the group.
+  // Never broadcast personal balance, private notices or cancellations into the group.
+  // The one exception is answerOrderRefusal above.
   if (targetLineId && targetLineId.startsWith('U')) {
     const enriched = attachMainMenuQuickReply(payload);
     const dmPush = pushToLine(targetLineId, enriched, env);

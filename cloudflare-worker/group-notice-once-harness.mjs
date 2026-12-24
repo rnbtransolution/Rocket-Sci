@@ -10,7 +10,8 @@
  *     (they already have the match card)
  *   - anyone else is told once per order; repeat taps are silent
  *   - "ยกเลิก" on a locked order is answered once per player per order
- *   - after Final Call, a player tapping the board is told once per round
+ *   - after Final Call the group is told once, by free reply (see
+ *     group-refusal-harness.mjs)
  *   - a tap in DM is still answered every time (reply token, free)
  *
  * Usage:  node group-notice-once-harness.mjs
@@ -174,9 +175,9 @@ console.log('\nROUND CLOSED — taps after Final Call');
   const env = await freshEnv('b');
   await env.seed('7016', 'CLOSED');
   for (let i = 0; i < 4; i++) await env.say(M2, 'ต 7016 500');
-  check('one "closed" push per player per round', env.pushesTo(M2).length === 1, String(env.pushesTo(M2).length));
   await env.say(M1, 'ต 7016 500');
-  check('a different player still gets their own one', env.pushesTo(M1).length === 1, String(env.pushesTo(M1).length));
+  check('one "closed" answer for the group, as a free reply', env.replies.length === 1, String(env.replies.length));
+  check('no pushes to the players', env.pushes.length === 0, String(env.pushes.length));
   await env.dispose();
 }
 
