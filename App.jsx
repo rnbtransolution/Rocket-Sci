@@ -11,7 +11,6 @@ import {
   XCircle, 
   Rocket, 
   Layers, 
-  Clock, 
   Database,
   Users,
   FileText,
@@ -51,6 +50,17 @@ const SHORTCUT_TABS = {
   '0': 'home', '1': 'next_rocket', '2': 'quote', '3': 'bets', '4': 'settle',
   '5': 'broadcast', '6': 'chat', '7': 'review', '8': 'payout', '9': 'players',
 };
+// The four steps of a round, in order. Each action lives on one step only, and
+// the console moves to the next step after the admin finishes one. The side
+// menu uses the same names and order.
+const FLOW_STEPS = [
+  { n: 1, tab: 'next_rocket', label: 'เปิดบั้งไฟ', hint: 'ตั้งชื่อบั้งไฟแล้วเปิดรับดวล', action: 'ไปเปิดบั้งไฟ' },
+  { n: 2, tab: 'quote', label: 'ออกราคาช่าง', hint: 'เปิดรับแผลล่วงหน้าแล้ว ประกาศราคาเมื่อช่างต่อยราคา', action: 'ไปออกราคาช่าง' },
+  { n: 3, tab: 'bets', label: 'กระดานดวล · ปิดรับ', hint: 'กำลังรับดวล พอบั้งไฟขึ้นให้กด “บั้งไฟออกแล้ว” เพื่อปิดรับทันที', action: 'ไปกระดานดวล' },
+  { n: 4, tab: 'settle', label: 'ป้อนผลเวลา', hint: 'ใส่เวลาบินเพื่อตัดสินผลและจ่ายแต้ม', action: 'ไปป้อนผลเวลา' },
+];
+// The names the system gives a round nobody has named yet ("ปิดรอบ" leaves one).
+const UNNAMED_ROUNDS = ['บั้งไฟสด', 'ช่างบั้งไฟสด'];
 const shortcutOf = (tab) => Object.keys(SHORTCUT_TABS).find((k) => SHORTCUT_TABS[k] === tab) || null;
 
 // Clears the private lists from memory on logout or session expiry. Set by the
@@ -183,7 +193,7 @@ export default function App() {
       // the sheet while the ledger keeps every player (R36-08).
       if (functionName.startsWith('adminBroadcast') || [
         'adminResolveBets', 'adminResolveInFlightRound', 'adminCorrectFlightTime', 'adminVoidInFlightRound',
-        'adminOpenNextRocket', 'sendAdminMessageToLine', 'adminTestPushGroupMessage', 'adminGetDailySummary',
+        'adminOpenNextRocket', 'adminOpenRound', 'sendAdminMessageToLine', 'adminTestPushGroupMessage', 'adminGetDailySummary',
         'resetGoogleSheetsDatabase',
         // Account commands: only the ledger checks the account the screen
         // showed. Apps Script would edit or delete the sheet row by id alone,
@@ -556,14 +566,20 @@ export default function App() {
   const touchedFieldsRef = useRef({ rocketName: false, targetMin: false, targetMax: false });
   const markTouched = (field) => { touchedFieldsRef.current[field] = true; };
   const clearTouched = () => { touchedFieldsRef.current = { rocketName: false, targetMin: false, targetMax: false }; };
-  const [quoteBetAmount, setQuoteBetAmount] = useState(''); // Bet Amount (entered manually by admin)
   const [quoteIsChotoy, setQuoteIsChotoy] = useState(false);
+
+  // With the LINE quota used up the round still changes; only the card is lost.
+  const notSentText = (res, saved) => (res?.isQuotaExhausted
+    ? `${saved} แต่การ์ดไม่ถึงกลุ่ม LINE เพราะโควตาข้อความเต็ม`
+    : `ส่งไม่สำเร็จ: ${res?.error || 'เกิดข้อผิดพลาด'}`);
 
   const handleBroadcastFastQuote = async (overrideMin = null, overrideMax = null, overrideChotoy = null) => {
     const min = overrideMin !== null ? overrideMin : targetMin;
     const max = overrideMax !== null ? overrideMax : targetMax;
     const isChotoy = overrideChotoy !== null ? overrideChotoy : quoteIsChotoy;
-    const name = rocketName.trim() || 'ช่างบั้งไฟสด';
+    // The price always belongs to the rocket on the board, named on step 1.
+    // One that took orders before anyone named it gets its name here.
+    const name = (isUnnamedRound && rocketName.trim()) || activeRoundObj?.name || rocketName.trim() || 'ช่างบั้งไฟสด';
 
     if (!min || !max || Number(min) >= Number(max)) {
       addToast('กรุณากรอกช่วงราคาช่างให้ถูกต้อง (Min ต้องน้อยกว่า Max) ก่อนประกาศออกราคาครับ', 'warning');
@@ -590,7 +606,7 @@ export default function App() {
         res = await runBackendFunction('adminBroadcastQuote', [broadcastTargetGroup, name, min, max, isChotoy, true]);
       }
       if (res && res.success === false) {
-        addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
+        addToast(notSentText(res, 'บันทึกราคาแล้ว'), 'warning');
       } else {
         // Quote published: the round's authoritative values now match what is
         // on screen, so the inputs are released and the poll may manage them
@@ -598,6 +614,8 @@ export default function App() {
         clearTouched();
         addToast(`ประกาศราคาสำเร็จ (${min}-${max}s)`, 'success');
       }
+      await forceSyncFreshData(true);
+      goToCurrentStep();
     } catch {
       addToast('ส่งไม่สำเร็จ', 'danger');
     }
@@ -662,14 +680,36 @@ export default function App() {
   const [roundStatus, setRoundStatus] = useState('IDLE');
   const [activeRoundObj, setActiveRoundObj] = useState(null);
   const [nextRocketName, setNextRocketName] = useState('');
-  const [nextRocketMode, setNextRocketMode] = useState('pre_quote'); // 'pre_quote' | 'quote'
-  const [nextRocketMin, setNextRocketMin] = useState('');
-  const [nextRocketMax, setNextRocketMax] = useState('');
-  const [nextRocketChotoy, setNextRocketChotoy] = useState(false);
   const [nextRocketBroadcast, setNextRocketBroadcast] = useState(true);
   const [isOpeningNextRocket, setIsOpeningNextRocket] = useState(false);
   const [inFlightTimes, setInFlightTimes] = useState({}); // { [roundId]: '' }
   const [settlingInFlightId, setSettlingInFlightId] = useState(null);
+
+  // Worker/GAS report an open round as 'ACTIVE'; legacy builds used 'OPEN'.
+  const isRoundActive = roundStatus === 'ACTIVE' || roundStatus === 'OPEN';
+  const isUnnamedRound = isRoundActive && !activeRoundObj?.quoteReleased
+    && (!activeRoundObj?.name || UNNAMED_ROUNDS.includes(activeRoundObj.name));
+  // "ปิดรอบ" leaves an open round with no name, price or orders. For the admin
+  // no rocket is open yet: the round starts at step 1.
+  const isBlankRound = isUnnamedRound && !bets.some(b => b.status === 'matched' || b.status === 'pending_match');
+  const isRoundOpen = isRoundActive && !isBlankRound;
+  // The rocket on the board is up and waits for its flight time.
+  const boardAwaitsResult = roundStatus === 'CLOSED' || (!isRoundOpen && bets.some(b => b.status === 'matched'));
+  // Where the round is. Display only: it reads round state and never changes it.
+  const flowCurrent = isRoundOpen
+    ? (activeRoundObj?.quoteReleased ? 3 : 2)
+    : boardAwaitsResult || inFlightRounds.length > 0 ? 4 : 1;
+  // Raised once an action on a step is done and the fresh state is in. Only the
+  // admin's own action moves the page: a change made by someone else, or a poll,
+  // never does, and neither does an action finished after leaving the steps.
+  const [stepDone, setStepDone] = useState(0);
+  const goToCurrentStep = () => setStepDone(n => n + 1);
+  useEffect(() => {
+    if (!stepDone) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAdminTab(tab => (FLOW_STEPS.some(st => st.tab === tab) ? FLOW_STEPS[flowCurrent - 1].tab : tab));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stepDone]);
 
   // Detect live Node.js Express backend (localhost, Render, Vercel, Railway, or custom host)
   const isLiveBackend = typeof window !== 'undefined' && !isGAS;
@@ -720,10 +760,10 @@ export default function App() {
         if (data.activeRound.name && !touched.rocketName) {
           setRocketName(prev => (!prev || prev === 'ช่างบั้งไฟสด') ? data.activeRound.name : prev);
         }
-        if (data.activeRound.targetMin && !touched.targetMin) {
+        if (data.activeRound.quoteReleased && data.activeRound.targetMin && !touched.targetMin) {
           setTargetMin(prev => (!prev ? String(data.activeRound.targetMin) : prev));
         }
-        if (data.activeRound.targetMax && !touched.targetMax) {
+        if (data.activeRound.quoteReleased && data.activeRound.targetMax && !touched.targetMax) {
           setTargetMax(prev => (!prev ? String(data.activeRound.targetMax) : prev));
         }
         if (data.activeRound.isChotoy !== undefined) setQuoteIsChotoy(Boolean(data.activeRound.isChotoy));
@@ -893,7 +933,7 @@ export default function App() {
           ? [`แผลที่ต่อติดแล้ว ${activeMatched.length} แผลยังไม่ได้ตัดสินผล จะถูกยกเลิกและคืนเงินทั้งสองฝ่าย 100%`]
           : []),
         `คืนเงินแผลที่รอคู่ ${pending.length} แผล · ${pendingPt.toLocaleString()} pt`,
-        'ล้างกระดานและเปิดรอบใหม่ทันที',
+        'ล้างกระดาน แล้วเริ่มใหม่ที่ขั้นที่ 1 เปิดบั้งไฟ',
         'ข้อมูลผู้เล่น ยอดเครดิต และประวัติธุรกรรมไม่ถูกลบ',
       ],
       confirmLabel: activeMatched.length > 0 ? 'ปิดรอบและคืนเงินทุกแผล' : 'ปิดรอบ',
@@ -914,7 +954,6 @@ export default function App() {
       setRocketName('');
       setTargetMin('');
       setTargetMax('');
-      setQuoteBetAmount('');
       setQuoteIsChotoy(false);
       clearTouched();
       setCustomRocketTime('');
@@ -922,7 +961,8 @@ export default function App() {
       setInFlightRounds([]);
 
       // Pull fresh data so balances & players reflect refunds immediately
-      await forceSyncFreshData();
+      await forceSyncFreshData(true);
+      goToCurrentStep();
 
       const refunded = data?.clearedOrders ?? data?.clearedPending ?? 0;
       addToast(
@@ -1010,8 +1050,9 @@ export default function App() {
     }
   };
 
-  const forceSyncFreshData = async () => {
-    const loadingToastId = addToast('กำลังดึงข้อมูลล่าสุดจากฐานข้อมูล...', 'info');
+  // quiet: after an action that shows its own message, say nothing on success.
+  const forceSyncFreshData = async (quiet) => {
+    const loadingToastId = quiet === true ? null : addToast('กำลังดึงข้อมูลล่าสุดจากฐานข้อมูล...', 'info');
     const sessionAtStart = getAdminSession();
     try {
       if (typeof window !== 'undefined') {
@@ -1029,7 +1070,7 @@ export default function App() {
         if (d.activeRound) setActiveRoundObj(d.activeRound);
         if (d.activeGroupId !== undefined) setActiveGroupId(d.activeGroupId);
         if (d.lineGroups) setLineGroups(d.lineGroups);
-        addToast('ดึงข้อมูลสดสำเร็จ', 'success');
+        if (quiet !== true) addToast('ดึงข้อมูลสดสำเร็จ', 'success');
       }
     } catch (e) {
       removeToast(loadingToastId);
@@ -1040,14 +1081,10 @@ export default function App() {
 
   // ── Concurrent Round Handlers: Open Rocket B while Rocket A is in the air ──
   const handleOpenNextRocket = async () => {
-    const cleanName = (nextRocketName || '').trim() || 'บั้งไฟชุดต่อไป';
-    if (nextRocketMode === 'quote') {
-      const minNum = Number(nextRocketMin);
-      const maxNum = Number(nextRocketMax);
-      if (!minNum || !maxNum || minNum <= 0 || maxNum <= 0) {
-        addToast('กรุณาระบุช่วงราคาเปิด (Min - Max) ให้ถูกต้องสำหรับโหมดออกราคาช่างทันที', 'warning');
-        return;
-      }
+    const cleanName = (nextRocketName || '').trim();
+    if (!cleanName) {
+      addToast('กรุณาใส่ชื่อบั้งไฟก่อนเปิดรับดวล', 'warning');
+      return;
     }
 
     setIsOpeningNextRocket(true);
@@ -1055,13 +1092,22 @@ export default function App() {
       const openArgs = [
         broadcastTargetGroup,
         cleanName,
-        nextRocketMode,
-        nextRocketMode === 'quote' ? Number(nextRocketMin) : 0,
-        nextRocketMode === 'quote' ? Number(nextRocketMax) : 0,
-        Boolean(nextRocketChotoy),
+        'pre_quote', // the price is always step 2
+        0,
+        0,
+        false,
         Boolean(nextRocketBroadcast),
       ];
-      let res = await runBackendFunction('adminOpenNextRocket', openArgs);
+      // A blank round is named in place. Opening "the next rocket" over it would
+      // leave the blank one in the list of rockets waiting for a flight time.
+      let res = isBlankRound
+        ? await runBackendFunction('adminOpenRound', [cleanName, 0, 0])
+        : await runBackendFunction('adminOpenNextRocket', openArgs);
+      if (isBlankRound && res?.success && nextRocketBroadcast) {
+        const sent = await runBackendFunction('sendAdminMessageToLine', [broadcastTargetGroup, `🚀 บั้งไฟ ${cleanName} พร้อมแล้ว เปิดแผลเล่นได้เลยครับ 🔥`])
+          .catch((err) => ({ success: false, error: err.message }));
+        if (sent?.success === false) addToast(`เปิดบั้งไฟแล้ว แต่ประกาศไม่ถึงกลุ่ม LINE: ${sent.error || 'โควตาข้อความเต็ม'}`, 'warning');
+      }
       // The rocket on the board is still taking bets (no Final Call yet).
       if (res && res.needsConfirm === 'close_open_round') {
         const ok = await ask({
@@ -1078,38 +1124,30 @@ export default function App() {
         res = await runBackendFunction('adminOpenNextRocket', [...openArgs, true]);
       }
       if (res && res.success === false) {
-        addToast(`เปิดรอบถัดไปไม่สำเร็จ: ${res.message || res.error || 'เกิดข้อผิดพลาด'}`, 'danger');
+        addToast(`เปิดบั้งไฟไม่สำเร็จ: ${res.message || res.error || 'เกิดข้อผิดพลาด'}`, 'danger');
         return;
       }
 
       // Sync active rocket form fields to the newly opened Rocket B
       clearTouched();
       setRocketName(cleanName);
-      if (nextRocketMode === 'quote') {
-        setTargetMin(String(nextRocketMin));
-        setTargetMax(String(nextRocketMax));
-        setQuoteIsChotoy(Boolean(nextRocketChotoy));
-      } else {
-        setTargetMin('');
-        setTargetMax('');
-        setQuoteIsChotoy(false);
-      }
-
+      setTargetMin('');
+      setTargetMax('');
+      setQuoteIsChotoy(false);
       setNextRocketName('');
-      setNextRocketMin('');
-      setNextRocketMax('');
-      setNextRocketChotoy(false);
+      await forceSyncFreshData(true);
 
-      await forceSyncFreshData();
-
-      if (res?.parkedRound) {
-        addToast(`พักบั้งไฟ "${res.parkedRound.name}" (${res.parkedRound.matchedCount} คู่ดวล) ไว้รอผลเวลา และเปิดรับดวล "${cleanName}" สำเร็จ!`, 'success');
+      if (res?.results?.some((r) => r && r.success === false)) {
+        addToast(`เปิดบั้งไฟ "${cleanName}" แล้ว แต่การ์ดไม่ถึงกลุ่ม LINE (โควตาข้อความอาจเต็ม)`, 'warning');
+      } else if (res?.parkedRound) {
+        addToast(`พักบั้งไฟ "${res.parkedRound.name}" (${(res.parkedRound.matchedOrders || []).length} คู่ดวล) ไว้รอผลเวลา และเปิดรับดวล "${cleanName}" สำเร็จ!`, 'success');
       } else {
-        addToast(`เปิดรอบบั้งไฟใหม่ "${cleanName}" พร้อมรับออเดอร์แล้ว!`, 'success');
+        addToast(`เปิดบั้งไฟ "${cleanName}" พร้อมรับออเดอร์แล้ว`, 'success');
       }
+      goToCurrentStep();
     } catch (err) {
       console.error('handleOpenNextRocket error:', err);
-      addToast('เปิดรอบบั้งไฟถัดไปไม่สำเร็จ:' + (err.message || err), 'danger');
+      addToast('เปิดบั้งไฟไม่สำเร็จ: ' + (err.message || err), 'danger');
     } finally {
       setIsOpeningNextRocket(false);
     }
@@ -1149,8 +1187,9 @@ export default function App() {
         `[${new Date().toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok' })}] ตัดสินบั้งไฟกลางอากาศ "${flt.name}" เวลา ${finalSec}s เคลียร์ ${res?.resolvedCount ?? 0} คู่ดวล`,
         ...prev,
       ]);
-      await forceSyncFreshData();
+      await forceSyncFreshData(true);
       addToast(`ตัดสินผลบั้งไฟ "${flt.name}" (${finalSec} วินาที) และโอนแต้มเรียบร้อย! (ไม่กระทบแผลรอบปัจจุบัน)`, 'success');
+      goToCurrentStep();
     } catch (err) {
       console.error('handleSettleInFlightRound error:', err);
       addToast('ตัดสินผลไม่สำเร็จ:' + (err.message || err), 'danger');
@@ -1178,8 +1217,9 @@ export default function App() {
         addToast(`โมฆะรอบไม่สำเร็จ: ${res.message || res.error || 'เกิดข้อผิดพลาด'}`, 'danger');
         return;
       }
-      await forceSyncFreshData();
+      await forceSyncFreshData(true);
       addToast(`โมฆะบั้งไฟ "${flt.name}" และคืนแต้ม ${res?.voidedCount ?? 0} คู่ดวลเรียบร้อยแล้ว`, 'warning');
+      goToCurrentStep();
     } catch (err) {
       console.error('handleVoidInFlightRound error:', err);
       addToast('โมฆะรอบไม่สำเร็จ:' + (err.message || err), 'danger');
@@ -1418,7 +1458,9 @@ export default function App() {
         if (data.players) setPlayers(deduplicatePlayersList(data.players));
         if (data.transactions) setTransactions(data.transactions);
       }
-      forceSyncFreshData();
+      await forceSyncFreshData(true);
+      setCustomRocketTime('');
+      goToCurrentStep();
       addToast(`ตัดสินผล ${name} ที่ ${finalTime} วิ แล้ว (${data?.resolvedCount ?? payouts.length} คู่)`, 'success');
     } catch (e) {
       console.error('Settlement backend error:', e);
@@ -1640,42 +1682,42 @@ export default function App() {
     );
   }
 
-  // Worker/GAS report an open round as 'ACTIVE'; legacy builds used 'OPEN'.
-  const isRoundOpen = roundStatus === 'ACTIVE' || roundStatus === 'OPEN';
 
-  // Where the current rocket is in its life, so the console can point at the
-  // next thing to do. Display only: it reads round state and never changes it.
-  // The side menu (รอบแข่ง) uses the same four steps, names and order, so a
-  // step and its page always read the same.
-  const FLOW_STEPS = [
-    { n: 1, tab: 'next_rocket', label: 'เปิดบั้งไฟ', hint: 'ยังไม่มีรอบที่เปิดรับ เริ่มจากตั้งชื่อบั้งไฟแล้วเปิดรอบ', action: 'ไปเปิดบั้งไฟ' },
-    { n: 2, tab: 'quote', label: 'ออกราคาช่าง', hint: 'รอบเปิดแล้ว ผู้เล่นเปิดแผลล่วงหน้าได้ ประกาศราคาช่างเมื่อช่างต่อยราคา', action: 'ไปออกราคาช่าง' },
-    { n: 3, tab: 'bets', label: 'กระดานดวล · ปิดรับ', hint: 'กำลังรับดวล พอบั้งไฟขึ้นให้กด “บั้งไฟออกแล้ว” ที่หน้ากระดานดวล เพื่อปิดรับทันที', action: 'ไปกระดานดวล' },
-    { n: 4, tab: 'settle', label: 'ป้อนผลเวลา', hint: 'ปิดรับแล้ว ใส่เวลาบินเพื่อตัดสินผลและจ่ายแต้ม ถ้าจะเปิดลำถัดไประหว่างที่ลำนี้ยังบินอยู่ ให้กด “เปิดบั้งไฟ” ก่อนประกาศราคา', action: 'ไปป้อนผลเวลา' },
-  ];
-  const flowCurrent = isRoundOpen
-    ? (activeRoundObj?.quoteReleased ? 3 : 2)
-    : roundStatus === 'CLOSED' ? 4 : 1;
   const flowStep = FLOW_STEPS[flowCurrent - 1];
   const stepOfTab = (tab) => FLOW_STEPS.find((st) => st.tab === (tab === 'rocket' ? 'quote' : tab));
   // Round state of a step: done, where the round is now, or not reached yet.
   const stepState = (n) => (n < flowCurrent ? 'done' : n === flowCurrent ? 'now' : 'later');
 
   // Step 3: lock the round and tell the group the rocket is up. Same call as
-  // the card on ประกาศและสรุปรายวัน; kept here so กระดานดวล has it too.
+  // the LINE command ปิดรับดวล. This is its only place in the console.
   const closeForLaunch = async (group) => {
     try {
       const res = await runBackendFunction('adminBroadcastRocketLaunched', [group]);
       if (res && res.success === false) {
-        addToast(`ส่งไม่สำเร็จ: ${res.error || 'โควตาเต็ม'}`, 'warning');
+        addToast(notSentText(res, 'ปิดรับดวลแล้ว'), 'warning');
       } else {
-        await forceSyncFreshData();
         addToast('บั้งไฟออกแล้ว & ปิดรับดวลเรียบร้อย!', 'warning');
       }
+      await forceSyncFreshData(true);
+      goToCurrentStep();
     } catch {
       addToast('ส่งไม่สำเร็จ', 'danger');
     }
   };
+
+  // One line that says where the round is and the one button that goes there.
+  const stepNote = (text, step = flowStep) => (
+    <section className="bg-white border border-[#C9CDFB] rounded-lg px-4 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <p className="m-0 text-[15px] text-[#0F172A]">{text}</p>
+      <button type="button" onClick={() => setAdminTab(step.tab)} className={`${ui.primary} shrink-0`}>
+        {step.n}. {step.label} →
+      </button>
+    </section>
+  );
+  const boardName = activeRoundObj?.name || rocketName || 'บั้งไฟลำนี้';
+
+  // A price can be set while the rocket takes bets, and corrected after it.
+  const quoteEditable = isRoundOpen || (roundStatus === 'CLOSED' && activeRoundObj?.quoteReleased);
 
   const StepDot = ({ n, size = 'md' }) => {
     const st = stepState(n);
@@ -1699,8 +1741,6 @@ export default function App() {
       step: 1,
       icon: Rocket,
       section: 'รอบแข่ง',
-      badge: inFlightRounds.length > 0 ? `${inFlightRounds.length} บินอยู่` : null,
-      attention: inFlightRounds.length > 0,
     },
     {
       id: 'quote',
@@ -1844,14 +1884,12 @@ export default function App() {
   };
   const activeNav = adminTab === 'home' ? homeNav : navItems.find((item) => item.activeMatch(adminTab));
   const isConnected = Boolean(window.isNodeJS || isGAS);
-  const roundStateLabel = isRoundOpen
+  const roundStateLabel = isBlankRound ? 'ยังไม่เปิดบั้งไฟ' : isRoundOpen
     ? (activeRoundObj?.quoteReleased ? 'เปิดราคาแล้ว' : 'รอราคาช่าง')
-    : roundStatus === 'CLOSED' ? 'ปิดรับแทง' : roundStatus === 'IDLE' || !roundStatus ? 'ยังไม่เปิดรอบ' : roundStatus;
+    : roundStatus === 'CLOSED' ? 'ปิดรับแทง' : roundStatus === 'IDLE' || !roundStatus ? 'ยังไม่เปิดบั้งไฟ' : roundStatus === 'RESOLVED' ? 'จบรอบแล้ว' : roundStatus === 'VOID' ? 'โมฆะแล้ว' : roundStatus;
   const headerBtn = 'min-h-[40px] px-3.5 rounded-md border border-[#E2E8F0] bg-[#F1F5F9] text-[13px] font-semibold text-[#0F172A] hover:bg-[#E2E8F0] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0';
   const menuItem = 'w-full min-h-[44px] px-3 py-2 flex items-center gap-2.5 text-left text-[13px] font-medium text-[#0F172A] hover:bg-[#EEF2F7] cursor-pointer';
   const passwordExpiringSoon = passwordStatus?.daysUntilExpiry !== undefined && passwordStatus.daysUntilExpiry <= 7;
-
-  const flowOnStepTab = stepOfTab(adminTab)?.n === flowStep.n;
 
   // Preset announcements for the free-text box. Keep the wording clear of
   // "NNN-NNN" and of the words the Worker treats as commands when an admin
@@ -1968,7 +2006,7 @@ export default function App() {
           <button onClick={() => setAdminTab(flowStep.tab)} title={flowStep.hint} className="min-h-[42px] px-3 bg-[#0369A1] hover:bg-[#075985] text-white text-sm font-semibold cursor-pointer">
             {flowStep.action} →
           </button>
-          <button onClick={handleClosePortal} title="ปิดรอบปัจจุบันและเปิดรอบใหม่ โดยไม่ลบข้อมูลผู้เล่นหรือประวัติธุรกรรม" className="min-h-[42px] px-3 bg-[#C81E1E] hover:bg-[#A31616] text-white text-sm font-semibold cursor-pointer">
+          <button onClick={handleClosePortal} title="ยกเลิกรอบปัจจุบัน คืนแต้ม แล้วเริ่มใหม่ที่ขั้นที่ 1 โดยไม่ลบข้อมูลผู้เล่นหรือประวัติธุรกรรม" className="min-h-[42px] px-3 bg-[#C81E1E] hover:bg-[#A31616] text-white text-sm font-semibold cursor-pointer">
             ปิดรอบ
           </button>
         </div>
@@ -2012,7 +2050,7 @@ export default function App() {
               <RefreshCw size={14} className="text-[#526077]" />
               <span>ซิงค์ข้อมูล</span>
             </button>
-            <button onClick={handleClosePortal} className={`${headerBtn} lg:hidden`} title="ปิดรอบปัจจุบันและเปิดรอบใหม่ โดยไม่ลบข้อมูลผู้เล่นหรือประวัติธุรกรรม">
+            <button onClick={handleClosePortal} className={`${headerBtn} lg:hidden`} title="ยกเลิกรอบปัจจุบัน คืนแต้ม แล้วเริ่มใหม่ที่ขั้นที่ 1 โดยไม่ลบข้อมูลผู้เล่นหรือประวัติธุรกรรม">
               <RotateCcw size={14} className="text-[#526077]" />
               <span>ปิดรอบ</span>
             </button>
@@ -2148,11 +2186,6 @@ export default function App() {
                   );
                 })}
               </ol>
-              {!flowOnStepTab && (
-                <button onClick={() => setAdminTab(flowStep.tab)} title={flowStep.hint} className="px-4 border-l border-[#DCE3EC] bg-[#4F46E5] hover:bg-[#4338CA] text-white text-[13px] font-semibold whitespace-nowrap cursor-pointer">
-                  {flowStep.action} →
-                </button>
-              )}
             </section>
           )}
 
@@ -2294,389 +2327,89 @@ export default function App() {
           {/* Tab panels contents container */}
           <div className="w-full space-y-6">
 
-          {/* ═══ NEW TAB: CONCURRENT ROCKET B LAUNCHER & IN-FLIGHT ROCKET A QUEUE ═══ */}
-          {adminTab === 'next_rocket' && (
-            <div className="bg-white border border-[#DCE3EC] border-t-[3px] border-t-[var(--page)] rounded-lg p-4 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#DCE3EC] pb-3">
-                <div>
-                  <h3 className="text-base font-semibold text-[#0F172A] flex items-center gap-2 font-heading">
-                    <Rocket size={18} className="text-[#92400E]" />
-                    เปิดบั้งไฟ
-                  </h3>
-                  <p className="text-xs text-[#526077] font-sans mt-0.5">
-                    เปิดลำใหม่ได้ทุกเมื่อ ถ้าลำเดิมยังบินอยู่ คู่ดวลของลำนั้นย้ายไปรอผลในคิว ลำใหม่รับออเดอร์ได้ทันที เลขออเดอร์และราคาไม่ปนกัน
-                  </p>
+          {/* STEP 1: name a rocket and open it. Nothing else happens here. */}
+          {adminTab === 'next_rocket' && isRoundOpen && stepNote(
+            <><strong>{boardName}</strong> เปิดรับดวลอยู่แล้ว เปิดลำถัดไปได้หลังกด “บั้งไฟออกแล้ว” ในขั้นที่ 3</>
+          )}
+          {adminTab === 'next_rocket' && !isRoundOpen && (
+            <section aria-labelledby="open-title" className={ui.panel}>
+              <div className={ui.panelHead}>
+                <div className="flex flex-col gap-0.5">
+                  <h2 id="open-title" className={ui.h2}>{flowCurrent === 4 ? 'เปิดลำถัดไป' : 'เปิดบั้งไฟ'}</h2>
+                  <span className={ui.sub}>ผู้เล่นเปิดแผลล่วงหน้าได้ทันที แล้วค่อยประกาศราคาช่างในขั้นที่ 2</span>
                 </div>
               </div>
-
-              {/* Current Active Rocket Status vs In-Flight Overview */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-lg bg-[#F8FAFC] border border-[#DCE3EC] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-semibold text-[#526077]">
-                      ลำที่รับออเดอร์อยู่
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[12px] font-semibold ${
-                        isRoundOpen
-                          ? 'bg-[#CFF3E2] text-[#047857] border border-[#A3E3C6]'
-                          : 'bg-[#FDDADA] text-[#A31616] border border-[#F5B5B5]'
-                      }`}
-                    >
-                      {isRoundOpen
-                        ? activeRoundObj?.quoteReleased
-                          ? 'เปิดรับดวล (มีราคาช่างแล้ว)'
-                          : 'เปิดรับแผลล่วงหน้า (รอราคาช่าง)'
-                        : 'ปิดรับดวล (บั้งไฟออกแล้ว)'}
-                    </span>
-                  </div>
-                  <div className="text-base font-semibold text-[#0F172A] font-heading">
-                    {activeRoundObj?.name || rocketName || 'ยังไม่ได้กำหนดชื่อบั้งไฟ'}
-                  </div>
-                  <div className="flex flex-wrap gap-3 text-xs text-[#334155] font-sans pt-1">
-                    <span>
-                      ช่วงราคาช่าง:{' '}
-                      <strong className="font-mono text-[#0F172A]">
-                        {activeRoundObj?.quoteReleased
-                          ? `${activeRoundObj.targetMin}-${activeRoundObj.targetMax}s`
-                          : 'ยังไม่ปล่อยราคา'}
-                      </strong>
-                    </span>
-                    <span>•</span>
-                    <span>
-                      คู่ดวลติดแล้ว:{' '}
-                      <strong className="font-mono text-[#4F46E5]">
-                        {bets.filter(b => b.status === 'matched').length} คู่
-                      </strong>
-                    </span>
-                    <span>•</span>
-                    <span>
-                      รอคู่ดวล:{' '}
-                      <strong className="font-mono text-[#92400E]">
-                        {bets.filter(b => b.status === 'pending_match' || b.status === 'pending_hold').length} แผล
-                      </strong>
-                    </span>
-                  </div>
-                </div>
-
-                <div className="p-4 rounded-lg bg-[#FFF7E6] border border-[#F3CB82] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12px] font-semibold text-[#92400E]">
-                      ลำที่บินอยู่ รอผล
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[12px] font-semibold bg-[#FDE9C0] text-[#92400E]">
-                      {inFlightRounds.length} ลำรอตัดสินผล
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#92400E] leading-relaxed">
-                    เมื่อเปิดลำใหม่ คู่ดวลของลำเดิมจะย้ายมารอผลที่นี่อัตโนมัติ
+              <div className="p-4 flex flex-col gap-4">
+                {flowCurrent === 4 && (
+                  <p className="m-0 px-3 py-2.5 rounded-md bg-[#FFF7E6] text-[14px] text-[#92400E]">
+                    ยังมีบั้งไฟรอผลเวลา: <strong>{[...inFlightRounds.map(f => f.name), ...(boardAwaitsResult ? [boardName] : [])].join(', ')}</strong> · เปิดลำใหม่ได้เลย ผลของลำเดิมยังรอป้อนอยู่ในขั้นที่ 4
                   </p>
-                </div>
-              </div>
-
-              {/* STEP 1: OPEN ROCKET B FORM */}
-              <div className="p-4 sm:p-5 rounded-lg bg-[#F8FAFC] via-white border border-[#C9CDFB] space-y-4">
-                <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#C9CDFB] pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-[#4F46E5] text-white font-semibold text-xs flex items-center justify-center">
-                      1
-                    </span>
-                    <h4 className="text-sm font-semibold text-[#0F172A] font-heading">
-                      เปิดลำถัดไป
-                    </h4>
-                  </div>
-                  <span className="text-[12px] font-bold text-[#4F46E5]">
-                    ลำปัจจุบันจะย้ายไปรอผลในคิว ถ้ามีคู่ที่ต่อติดอยู่
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-xs font-bold text-[#334155] block mb-1">
-                      ชื่อบั้งไฟลำถัดไป
-                    </label>
+                )}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                  <div className="flex flex-col gap-1.5">
+                    <label htmlFor="open-name" className={ui.label}>ชื่อบั้งไฟ / ชื่อช่าง</label>
                     <input
+                      id="open-name"
                       type="text"
                       value={nextRocketName}
                       onChange={e => setNextRocketName(e.target.value)}
-                      placeholder="เช่น เทพพนม 2 / สิงห์อีสาน (ลูกที่ 2)"
-                      className="w-full px-3.5 py-2.5 bg-white border border-[#C3CDDA] rounded-lg text-sm font-bold text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
+                      placeholder="เช่น เทพพนม"
+                      className={ui.input}
                     />
                   </div>
-
-                  <div>
-                    <label className="text-xs font-bold text-[#334155] block mb-1">
-                      วิธีเปิดรับออเดอร์
+                  <div className="flex flex-col gap-1.5">
+                    <label className="flex items-center gap-2 text-[13px] font-medium text-[#0F172A] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={nextRocketBroadcast}
+                        onChange={e => setNextRocketBroadcast(e.target.checked)}
+                        className="w-4 h-4 accent-[#4F46E5]"
+                      />
+                      ประกาศลงกลุ่ม LINE
                     </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setNextRocketMode('pre_quote')}
-                        className={`py-2.5 px-3 rounded-lg text-xs font-bold border text-left transition-all cursor-pointer ${
-                          nextRocketMode === 'pre_quote'
-                            ? 'bg-[#4F46E5] text-white border-[#C9CDFB]'
-                            : 'bg-white text-[#334155] border-[#DCE3EC] hover:bg-[#F8FAFC]'
-                        }`}
-                      >
-                        <div className="font-semibold">เปิดรับแผลล่วงหน้า</div>
-                        <div className={`text-[12px] mt-0.5 ${nextRocketMode === 'pre_quote' ? 'text-sky-100' : 'text-[#64748B]'}`}>
-                          เชิญเปิดแผลก่อน (ออกราคาช่างทีหลัง)
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setNextRocketMode('quote')}
-                        className={`py-2.5 px-3 rounded-lg text-xs font-bold border text-left transition-all cursor-pointer ${
-                          nextRocketMode === 'quote'
-                            ? 'bg-[#047857] text-white border-[#A3E3C6]'
-                            : 'bg-white text-[#334155] border-[#DCE3EC] hover:bg-[#F8FAFC]'
-                        }`}
-                      >
-                        <div className="font-semibold">ออกราคาช่างทันที</div>
-                        <div className={`text-[12px] mt-0.5 ${nextRocketMode === 'quote' ? 'text-emerald-50' : 'text-[#64748B]'}`}>
-                          กำหนดช่วงราคาแล้วเปิดดวลเลย
-                        </div>
-                      </button>
-                    </div>
+                    {nextRocketBroadcast
+                      ? groupSelector('open-target', 'กลุ่มรับประกาศเปิดบั้งไฟ')
+                      : <span className="min-h-[44px] flex items-center text-[13px] text-[#526077]">เปิดเงียบ ไม่ส่งการ์ดเข้ากลุ่ม</span>}
                   </div>
                 </div>
-
-                {nextRocketMode === 'quote' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 bg-[#E6F8F0] border border-[#A3E3C6] rounded-lg">
-                    <div>
-                      <label className="text-[12px] font-bold text-[#047857] block mb-1">
-                        ราคาต่ำสุด (วินาที)
-                      </label>
-                      <input
-                        type="number"
-                        value={nextRocketMin}
-                        onChange={e => setNextRocketMin(e.target.value)}
-                        placeholder="เช่น 330"
-                        className="w-full px-3 py-2 bg-white border border-[#A3E3C6] rounded-lg text-sm font-mono font-semibold text-[#0F172A]"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[12px] font-bold text-[#047857] block mb-1">
-                        ราคาสูงสุด (วินาที)
-                      </label>
-                      <input
-                        type="number"
-                        value={nextRocketMax}
-                        onChange={e => setNextRocketMax(e.target.value)}
-                        placeholder="เช่น 360"
-                        className="w-full px-3 py-2 bg-white border border-[#A3E3C6] rounded-lg text-sm font-mono font-semibold text-[#0F172A]"
-                      />
-                    </div>
-                    <div className="flex items-end">
-                      <label className="flex items-center gap-2 cursor-pointer p-2.5 bg-white border border-[#A3E3C6] rounded-lg w-full">
-                        <input
-                          type="checkbox"
-                          checked={nextRocketChotoy}
-                          onChange={e => setNextRocketChotoy(e.target.checked)}
-                          className="w-4 h-4 accent-[#4F46E5] rounded"
-                        />
-                        <span className="text-xs font-bold text-[#047857]">
-                          โหมดช่อทอย (10 : 8)
-                        </span>
-                      </label>
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                  <label className="flex items-center gap-2 text-xs font-bold text-[#334155] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={nextRocketBroadcast}
-                      onChange={e => setNextRocketBroadcast(e.target.checked)}
-                      className="w-4 h-4 accent-[#4F46E5] rounded"
-                    />
-                    <span>
-                      ประกาศเข้ากลุ่ม LINE
-                    </span>
-                  </label>
-
-                  {nextRocketBroadcast && (
-                    <div className="w-full sm:max-w-64">{groupSelector('next-target', 'กลุ่มรับประกาศเปิดลำถัดไป')}</div>
-                  )}
+                <div className="flex justify-end">
                   <button
+                    type="button"
                     onClick={handleOpenNextRocket}
-                    disabled={isOpeningNextRocket || (nextRocketBroadcast && !broadcastTargetGroup)}
-                    className="py-3 px-6 bg-[#4F46E5] hover:bg-[#4F46E5] disabled:opacity-50 text-white font-semibold text-xs sm:text-sm rounded-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
+                    disabled={isOpeningNextRocket || !nextRocketName.trim() || (nextRocketBroadcast && !broadcastTargetGroup)}
+                    className={`${ui.primary} w-full sm:w-auto`}
                   >
                     <Rocket size={16} />
-                    <span>
-                      {isOpeningNextRocket
-                        ? 'กำลังสลับรอบและเปิดบั้งไฟถัดไป...'
-                        : `เปิดลำถัดไป${nextRocketName ? ` · ${nextRocketName}` : ''}`}
-                    </span>
+                    {isOpeningNextRocket ? 'กำลังเปิด...' : `เปิดรับดวล${nextRocketName.trim() ? ` · ${nextRocketName.trim()}` : ''}`}
                   </button>
                 </div>
               </div>
-
-              {/* STEP 2: IN-FLIGHT ROCKETS QUEUE (AWAITING FLIGHT RESULT SETTLEMENT) */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#DCE3EC] pb-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-[#B45309] text-white font-semibold text-xs flex items-center justify-center">
-                      2
-                    </span>
-                    <h4 className="text-sm font-semibold text-[#0F172A] font-heading">
-                      คิวบั้งไฟที่บินอยู่ รอป้อนผลเวลา
-                    </h4>
-                  </div>
-                  <span className="text-[12px] font-bold text-[#526077]">
-                    ตัดสินผลแยกเฉพาะลำ โดยไม่รบกวนออเดอร์ของบั้งไฟลูกใหม่
-                  </span>
-                </div>
-
-                {inFlightRounds.length === 0 ? (
-                  <div className="p-8 rounded-lg bg-[#F8FAFC] border border-dashed border-[#C3CDDA] text-center space-y-1.5">
-                                        <div className="text-xs font-bold text-[#334155]">
-                      ยังไม่มีบั้งไฟที่บินอยู่
-                    </div>
-                    <p className="text-[12px] text-[#526077] max-w-md mx-auto">
-                      เมื่อเปิดลำถัดไป คู่ดวลของลำเดิมจะมารอป้อนผลเวลาที่นี่
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {inFlightRounds.map((flt, idx) => {
-                      const inputTime = inFlightTimes[flt.roundId] || '';
-                      const isSettlingThis = settlingInFlightId === flt.roundId;
-                      return (
-                        <div
-                          key={flt.roundId}
-                          className="p-4 rounded-lg bg-[#FFF7E6] border-2 border-[#F3CB82] space-y-3"
-                        >
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#F3CB82] pb-2.5">
-                            <div className="flex items-center gap-2.5">
-                              <span className="px-2.5 py-1 rounded-lg bg-[#B45309] text-white font-semibold text-xs font-mono">
-                                ลำที่ #{idx + 1} บนฟ้า
-                              </span>
-                              <div>
-                                <div className="text-sm font-semibold text-[#0F172A] font-heading flex items-center gap-2">
-                                  <span>{flt.name}</span>
-                                  {flt.isChotoy && (
-                                    <span className="px-2 py-0.5 rounded bg-[#E8EAFE] text-[#0F172A] border border-[#C9CDFB] text-[12px] font-semibold">
-                                      ช่อทอย 10:8
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[12px] text-[#334155] font-mono">
-                                  ราคาช่าง: <strong>{flt.quoteReleased ? `${flt.targetMin} - ${flt.targetMax} วินาที` : 'P2P / ไม่มีราคาช่าง'}</strong> • คู่ดวลที่ติดแล้ว: <strong className="text-[#4F46E5]">{flt.matchedCount || (flt.matchedOrders || []).length} คู่</strong>
-                                </div>
-                              </div>
-                            </div>
-
-                            <button
-                              onClick={() => handleVoidInFlightRound(flt)}
-                              disabled={isSettlingThis}
-                              className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-[#FEF0F0] hover:bg-[#C81E1E] text-[#C81E1E] hover:text-white border border-[#F5B5B5] text-xs font-bold transition-all cursor-pointer"
-                            >
-                              โมฆะเฉพาะลำนี้ & คืนแต้ม
-                            </button>
-                          </div>
-
-                          {/* Matched Orders Preview inside this In-Flight Rocket */}
-                          {Array.isArray(flt.matchedOrders) && flt.matchedOrders.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5">
-                              {flt.matchedOrders.map(m => (
-                                <span
-                                  key={m.id || m.orderNumber}
-                                  className="px-2 py-1 rounded-md bg-white border border-[#F3CB82] text-[12px] font-mono text-[#334155]"
-                                >
-                                  <strong>#{m.orderNumber}</strong>:{' '}
-                                  <span className="text-[#4F46E5] font-bold">{m.playerLowName || 'ฝั่งต่ำ'}</span> vs{' '}
-                                  <span className="text-[#C81E1E] font-bold">{m.playerHighName || 'ฝั่งสูง'}</span> ({m.amount} pt)
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                          {/* Settle Input Row */}
-                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-                            <div className="flex items-center gap-2 flex-1 bg-white px-3 py-2 rounded-lg border border-[#F3CB82]">
-                              <Clock size={15} className="text-[#92400E] shrink-0" />
-                              <span className="text-xs font-bold text-[#334155] whitespace-nowrap">
-                                เวลาบินจริง ({flt.name}):
-                              </span>
-                              <input
-                                type="number"
-                                step="0.1"
-                                value={inputTime}
-                                onChange={e =>
-                                  setInFlightTimes(prev => ({
-                                    ...prev,
-                                    [flt.roundId]: e.target.value,
-                                  }))
-                                }
-                                placeholder="กรอกวินาที เช่น 348"
-                                className="w-full font-mono font-semibold text-sm text-[#0F172A] focus:outline-none"
-                              />
-                              <span className="text-xs font-bold text-[#64748B] whitespace-nowrap">วินาที</span>
-                            </div>
-
-                            <button
-                              onClick={() => handleSettleInFlightRound(flt)}
-                              disabled={isSettlingThis}
-                              className="py-2.5 px-5 bg-[#047857] hover:bg-[#047857] disabled:opacity-50 text-white font-semibold text-xs rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                            >
-                              <CheckCircle size={15} />
-                              <span>
-                                {isSettlingThis
-                                  ? 'กำลังตัดสินผล...'
-                                  : `ตัดสินผลเวลาบิน "${flt.name}" (${inputTime || 0}s)`}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
+            </section>
           )}
 
-          {/* TAB 1: ONSITE TELEMETRY RECEIVER & MECHANIC QUOTE SETUP */}
-          {(adminTab === 'quote' || adminTab === 'rocket') && (
+          {/* STEP 2: the price of the rocket on the board */}
+          {(adminTab === 'quote' || adminTab === 'rocket') && !quoteEditable && stepNote(
+            roundStatus === 'CLOSED'
+              ? <><strong>{boardName}</strong> ออกไปแล้วโดยไม่มีราคาช่าง</>
+              : flowCurrent === 4 ? 'ไม่มีบั้งไฟที่เปิดรับดวล มีแต่ลำที่รอผลเวลา' : 'ยังไม่มีบั้งไฟที่เปิดรับดวล เริ่มจากขั้นที่ 1'
+          )}
+          {(adminTab === 'quote' || adminTab === 'rocket') && quoteEditable && (
             <section aria-labelledby="quote-title" className={ui.panel}>
               <div className={ui.panelHead}>
                 <div className="flex flex-col gap-0.5">
-                  <h2 id="quote-title" className={ui.h2}>ประกาศราคาช่าง</h2>
-                  <span className={ui.sub}>ตั้งชื่อบั้งไฟและช่วงราคา แล้วประกาศลงกลุ่มดวล ราคาที่แอดมินเปิดไม่ใช้แต้ม</span>
+                  <h2 id="quote-title" className={ui.h2}>{activeRoundObj?.quoteReleased ? 'แก้ราคาช่าง' : 'ประกาศราคาช่าง'} · {boardName}</h2>
+                  <span className={ui.sub}>{activeRoundObj?.quoteReleased ? `ราคาที่ประกาศแล้ว ${activeRoundObj.targetMin}–${activeRoundObj.targetMax} วินาที` : 'ใส่ช่วงราคาที่ช่างต่อย แล้วประกาศลงกลุ่ม'}</span>
                 </div>
-                <span className={ui.sub}>
-                  กลุ่มปัจจุบัน:{' '}
-                  {activeGroupId ? (
-                    <span className="font-medium text-[#0F172A]">
-                      {(() => {
-                        const activeObj = lineGroups.find(g => g.id === activeGroupId);
-                        const isRaw = !activeObj || !activeObj.name || activeObj.name.startsWith('C') || activeObj.name.includes(activeGroupId) || !isNaN(activeObj.name);
-                        return !isRaw ? activeObj.name : `กลุ่มดวลสด (#${activeGroupId.slice(-4)})`;
-                      })()}
-                    </span>
-                  ) : (
-                    <span className="font-medium text-[#92400E]">ยังไม่มีกลุ่มที่เชื่อมต่อ</span>
-                  )}
-                </span>
               </div>
 
               <div className="p-4 flex flex-col gap-4">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {isUnnamedRound && (
                   <div className="flex flex-col gap-1.5">
                     <label htmlFor="quote-name" className={ui.label}>ชื่อบั้งไฟ / ชื่อช่าง</label>
-                    <input
-                      id="quote-name"
-                      type="text"
-                      value={rocketName}
-                      onChange={(e) => { markTouched('rocketName'); setRocketName(e.target.value); }}
-                      className={ui.input}
-                      placeholder="เช่น โชคน้องกวาง"
-                    />
+                    <input id="quote-name" type="text" value={rocketName} onChange={(e) => { markTouched('rocketName'); setRocketName(e.target.value); }} className={ui.input} />
                   </div>
+                )}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="flex flex-col gap-1.5">
                     <label htmlFor="quote-min" className={ui.label}>ราคาต่ำสุด (วินาที)</label>
                     <input
@@ -2705,20 +2438,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="quote-amount" className={ui.label}>แต้มดวลเริ่มต้น (pt)</label>
-                    <input
-                      id="quote-amount"
-                      type="number"
-                      inputMode="numeric"
-                      step="50"
-                      value={quoteBetAmount}
-                      onChange={(e) => setQuoteBetAmount(e.target.value)}
-                      className={`${ui.input} font-mono tabular-nums`}
-                      placeholder="500"
-                    />
-                  </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
                   <div className="flex flex-col gap-1.5">
                     <label htmlFor="quote-target" className={ui.label}>ประกาศลงกลุ่ม</label>
                     {groupSelector('quote-target', 'ประกาศลงกลุ่ม')}
@@ -2736,17 +2456,15 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setAdminTab('broadcast')}
-                    className="text-[13px] font-medium text-[#4F46E5] hover:underline cursor-pointer"
-                  >
-                    ประกาศอื่นและสรุปรายวัน
-                  </button>
+                  {flowCurrent === 2 ? (
+                    <button type="button" onClick={() => setAdminTab('bets')} className={ui.secondary}>
+                      ช่างไม่ต่อยราคา ไปขั้นที่ 3 →
+                    </button>
+                  ) : <span />}
                   <button type="button" disabled={!broadcastTargetGroup} onClick={() => handleBroadcastFastQuote()} className={ui.primary}>
                     <Send size={15} />
                     <span>
-                      ประกาศราคา{targetMin && targetMax ? ` ${targetMin}–${targetMax} วิ` : ''} ลง{broadcastTargetGroup === 'ALL' ? 'ทุกกลุ่ม' : 'กลุ่มที่เลือก'}
+                      {activeRoundObj?.quoteReleased ? 'แก้ราคาเป็น' : 'ประกาศราคา'}{targetMin && targetMax ? ` ${targetMin}–${targetMax} วิ` : ''} ลง{broadcastTargetGroup === 'ALL' ? 'ทุกกลุ่ม' : 'กลุ่มที่เลือก'}
                     </span>
                   </button>
                 </div>
@@ -2776,6 +2494,9 @@ export default function App() {
 
             return (
               <div className="flex flex-col gap-5">
+                {!boardAwaitsResult && (isRoundOpen
+                  ? stepNote(<><strong>{boardName}</strong> ยังรับดวลอยู่ ป้อนผลได้หลังกด “บั้งไฟออกแล้ว” ในขั้นที่ 3</>)
+                  : inFlightRounds.length === 0 && stepNote('ไม่มีบั้งไฟที่รอผลเวลา'))}
                 {inFlightRounds.length > 0 && (
                   <section aria-labelledby="inflight-title" className={`${ui.panel} border-[#F3CB82]`}>
                     <div className={ui.panelHead}>
@@ -2783,9 +2504,6 @@ export default function App() {
                         <h2 id="inflight-title" className={ui.h2}>บั้งไฟบนฟ้ารอตัดสินผล · {inFlightRounds.length} ลำ</h2>
                         <span className={ui.sub}>ตัดสินแยกจากรอบที่เปิดอยู่ ไม่กระทบแผลของรอบใหม่</span>
                       </div>
-                      <button type="button" onClick={() => setAdminTab('next_rocket')} className="text-[13px] font-medium text-[#4F46E5] hover:underline cursor-pointer">
-                        จัดการคิว
-                      </button>
                     </div>
                     <div className="divide-y divide-[#E8EDF3]">
                       {inFlightRounds.map((flt) => {
@@ -2815,6 +2533,19 @@ export default function App() {
                                 {isSettlingThis ? 'กำลังตัดสิน' : 'ตัดสินผล'}
                               </button>
                             </div>
+                            <details className="w-full text-[13px] text-[#526077]">
+                              <summary className="cursor-pointer">ดูคู่ดวล หรือโมฆะลำนี้</summary>
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                {(flt.matchedOrders || []).map(m => (
+                                  <span key={m.id || m.orderNumber} className="px-2 py-1 rounded border border-[#DCE3EC] text-[12px] text-[#334155]">
+                                    #{m.orderNumber} {m.playerLowName || 'ฝั่งต่ำ'} (ต่ำ) – {m.playerHighName || 'ฝั่งสูง'} (สูง) · {m.amount} pt
+                                  </span>
+                                ))}
+                                <button type="button" onClick={() => handleVoidInFlightRound(flt)} disabled={isSettlingThis} className={`${ui.secondary} text-[#C81E1E] ml-auto`}>
+                                  โมฆะลำนี้และคืนแต้ม
+                                </button>
+                              </div>
+                            </details>
                           </div>
                         );
                       })}
@@ -2822,6 +2553,7 @@ export default function App() {
                   </section>
                 )}
 
+                {boardAwaitsResult && (
                 <div className="grid grid-cols-1 lg:grid-cols-[360px_minmax(0,1fr)] gap-5 items-start">
                   <section aria-labelledby="settle-title" className={`${ui.panel} p-4 flex flex-col gap-4`}>
                     <div className="flex flex-col gap-0.5">
@@ -2932,6 +2664,14 @@ export default function App() {
                     </div>
                   </section>
                 </div>
+                )}
+
+                {!isRoundOpen && flowCurrent === 4 && (
+                  <section className="bg-white border border-[#DCE3EC] rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <p className="m-0 text-[14px] text-[#334155]">ยังไม่ได้เวลาบิน แต่ช่างลำถัดไปพร้อมแล้ว?</p>
+                    <button type="button" onClick={() => setAdminTab('next_rocket')} className={ui.secondary}>เปิดลำถัดไประหว่างรอผล</button>
+                  </section>
+                )}
 
                 <CorrectionPanel
                   resultGroupField={resultGroupField}
@@ -3005,10 +2745,13 @@ export default function App() {
 
             return (
               <>
+              {!isRoundOpen && stepNote(flowCurrent === 4
+                ? <>ปิดรับดวลแล้ว รอผลเวลาของ <strong>{[...inFlightRounds.map(f => f.name), ...(boardAwaitsResult ? [boardName] : [])].join(', ')}</strong></>
+                : 'ยังไม่มีบั้งไฟที่เปิดรับดวล เริ่มจากขั้นที่ 1')}
               {isRoundOpen && (
                 <div className="bg-[#FFF9EE] border border-[#F3CB82] rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <span className="text-[13px] text-[#0F172A]">
-                    <span className="font-semibold">บั้งไฟขึ้นแล้ว?</span> กดปุ่มนี้ทันทีเพื่อปิดรับดวลทุกกลุ่ม แผลที่ไม่มีคู่คืนแต้มอัตโนมัติ
+                    <span className="font-semibold">{boardName} ขึ้นแล้ว?</span> กดปุ่มนี้ทันทีเพื่อปิดรับดวลทุกกลุ่ม แผลที่ไม่มีคู่คืนแต้มอัตโนมัติ
                   </span>
                   <div className="w-full sm:max-w-64">{groupSelector('launch-target', 'กลุ่มรับประกาศบั้งไฟออก')}</div>
                   <button
@@ -3727,37 +3470,7 @@ export default function App() {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {/* Combined Rocket Launched + Final Call Card */}
-                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-1 flex-wrap">
-                        <span className="text-xs font-semibold text-[#0F172A] font-heading flex items-center gap-1">
-                          <span>บั้งไฟออกแล้ว! (ปิดรับดวล)</span>
-                        </span>
-                        <span className="text-[12px] font-semibold px-2 py-0.5 bg-[#FDE9C0] text-[#92400E] rounded-md">
-                          ปิดรับทันที
-                        </span>
-                      </div>
-                    </div>
-                    <div className="space-y-1.5">
-                      <button disabled={!broadcastTargetGroup}
-                        onClick={() => closeForLaunch(broadcastTargetGroup)}
-                        style={{ backgroundColor: '#B45309', color: '#ffffff' }}
-                        className="w-full py-2.5 px-3 bg-[#B45309] hover:bg-[#92400E] text-white rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <span className="text-white font-semibold">บั้งไฟออกแล้ว! (ปิดรับดวลทันที)</span>
-                      </button>
-                      <button
-                        onClick={() => setAdminTab('next_rocket')}
-                        className="w-full py-1.5 px-2.5 bg-white hover:bg-white text-[#92400E] border border-[#F3CB82] rounded-lg text-[12px] font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer"
-                      >
-                        <Rocket size={12} className="text-[#92400E]" />
-                        <span>เปิดบั้งไฟ (ลำถัดไป)</span>
-                      </button>
-                    </div>
-                  </div>
-
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {/* Void Round */}
                   <div className="bg-white border border-[#DCE3EC] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
                     <div className="space-y-1">
@@ -4657,7 +4370,7 @@ export default function App() {
               className="w-full py-2.5 bg-[#4F46E5] hover:bg-[#4F46E5] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <CheckCircle size={14} />
-              ปิดหน้าต่างและเริ่มรอบใหม่
+              ปิดหน้าต่าง
             </button>
           </div>
         </div>
