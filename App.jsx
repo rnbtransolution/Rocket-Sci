@@ -3463,8 +3463,8 @@ export default function App() {
               </div>
 
               {/* SECTION 1: FIELD OPERATION & EMERGENCY HOTKEYS */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[#DCE3EC] pb-2">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between border-b border-[#DCE3EC] pb-1.5">
                   <span className="text-sm font-semibold text-[#0F172A] font-heading flex items-center gap-1.5">
                     <span>1. คำสั่งด่วน</span>
                   </span>
@@ -3472,7 +3472,7 @@ export default function App() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {/* Void Round */}
-                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
+                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-2.5 space-y-2 flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-[#0F172A] font-heading">โมฆะรอบ</span>
@@ -3504,7 +3504,7 @@ export default function App() {
                   </div>
 
                   {/* Rule Guide */}
-                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
+                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-2.5 space-y-2 flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-[#0F172A] font-heading">คู่มือกติกา</span>
@@ -3528,7 +3528,7 @@ export default function App() {
                   </div>
 
                   {/* Daily Duel Summary */}
-                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-3.5 space-y-2.5 flex flex-col justify-between">
+                  <div className="bg-white border border-[#DCE3EC] rounded-lg p-2.5 space-y-2 flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-[#0F172A] font-heading">สรุปผลประจำวัน</span>
@@ -3536,13 +3536,49 @@ export default function App() {
                       </div>
                     </div>
                     <div className="space-y-1.5">
-                      <input
-                        type="date"
-                        value={summaryDay}
-                        max={bangkokToday()}
-                        onChange={(e) => { setSummaryDay(e.target.value); setSummaryPreview(null); }}
-                        className="w-full py-1.5 px-2 bg-white border border-[#C9CDFB] rounded-lg text-[12px] font-bold text-[#0F172A]"
-                      />
+                      <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-1.5">
+                        <input
+                          type="date"
+                          aria-label="วันที่สรุปผลประจำวัน"
+                          value={summaryDay}
+                          max={bangkokToday()}
+                          onChange={(e) => { setSummaryDay(e.target.value); setSummaryPreview(null); }}
+                          className="min-w-0 w-full py-1.5 px-2 bg-white border border-[#C9CDFB] rounded-lg text-[12px] font-bold text-[#0F172A]"
+                        />
+                        <button
+                          aria-label="ดูตัวอย่างสรุปผลประจำวัน"
+                          disabled={summaryBusy || !broadcastTargetGroup || !summaryDay}
+                          onClick={async () => {
+                            setSummaryBusy(true);
+                            try {
+                              const res = await runBackendFunction('adminGetDailySummary', [summaryDay, broadcastTargetGroup]);
+                              if (!res || res.success === false) {
+                                addToast(`โหลดสรุปไม่สำเร็จ: ${res?.error || 'ไม่ทราบสาเหตุ'}`, 'warning');
+                              } else {
+                                const byRound = new Map();
+                                for (const o of res.orders || []) {
+                                  const group = resultGroups.find(g => g.value === o.groupId);
+                                  if (!group || (broadcastTargetGroup !== 'ALL' && group.value !== broadcastTargetGroup)) continue;
+                                  const key = `${o.groupId}:${o.roundId || o.inFlightRoundId || o.rocketName || 'บั้งไฟสด'}`;
+                                  const name = o.settledRoundName || o.rocketName || 'บั้งไฟสด';
+                                  const r = byRound.get(key) || { key, name: `${group.label} · ${name}`, pairs: 0, fees: 0 };
+                                  r.pairs += 1;
+                                  r.fees += Number(o.commission) || 0;
+                                  byRound.set(key, r);
+                                }
+                                setSummaryPreview({ target: broadcastTargetGroup, day: summaryDay, rounds: [...byRound.values()] });
+                              }
+                            } catch {
+                              addToast('โหลดสรุปไม่สำเร็จ', 'danger');
+                            } finally {
+                              setSummaryBusy(false);
+                            }
+                          }}
+                          className="py-1.5 px-2.5 bg-white hover:bg-white text-[#0F172A] border border-[#C9CDFB] rounded-lg text-[12px] font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          <span>ตัวอย่าง</span>
+                        </button>
+                      </div>
                       {summaryPreview?.target === broadcastTargetGroup && summaryPreview.day === summaryDay && (
                         <div className="bg-white border border-[#C9CDFB] rounded-lg p-2 space-y-1 max-h-40 overflow-y-auto">
                           {summaryPreview.rounds.length === 0 ? (
@@ -3557,38 +3593,6 @@ export default function App() {
                           )}
                         </div>
                       )}
-                      <button
-                        disabled={summaryBusy || !broadcastTargetGroup || !summaryDay}
-                        onClick={async () => {
-                          setSummaryBusy(true);
-                          try {
-                            const res = await runBackendFunction('adminGetDailySummary', [summaryDay, broadcastTargetGroup]);
-                            if (!res || res.success === false) {
-                              addToast(`โหลดสรุปไม่สำเร็จ: ${res?.error || 'ไม่ทราบสาเหตุ'}`, 'warning');
-                            } else {
-                              const byRound = new Map();
-                              for (const o of res.orders || []) {
-                                const group = resultGroups.find(g => g.value === o.groupId);
-                                if (!group || (broadcastTargetGroup !== 'ALL' && group.value !== broadcastTargetGroup)) continue;
-                                const key = `${o.groupId}:${o.roundId || o.inFlightRoundId || o.rocketName || 'บั้งไฟสด'}`;
-                                const name = o.settledRoundName || o.rocketName || 'บั้งไฟสด';
-                                const r = byRound.get(key) || { key, name: `${group.label} · ${name}`, pairs: 0, fees: 0 };
-                                r.pairs += 1;
-                                r.fees += Number(o.commission) || 0;
-                                byRound.set(key, r);
-                              }
-                              setSummaryPreview({ target: broadcastTargetGroup, day: summaryDay, rounds: [...byRound.values()] });
-                            }
-                          } catch {
-                            addToast('โหลดสรุปไม่สำเร็จ', 'danger');
-                          } finally {
-                            setSummaryBusy(false);
-                          }
-                        }}
-                        className="w-full py-1.5 px-2.5 bg-white hover:bg-white text-[#0F172A] border border-[#C9CDFB] rounded-lg text-[12px] font-semibold transition-all flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60"
-                      >
-                        <span>ดูตัวอย่างสรุป</span>
-                      </button>
                       <button
                         disabled={summaryBusy || !broadcastTargetGroup || !summaryDay}
                         onClick={async () => {
