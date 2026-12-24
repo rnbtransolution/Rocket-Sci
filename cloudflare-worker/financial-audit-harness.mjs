@@ -228,7 +228,7 @@ async function sendGroupLineEvent(env, ctx, userId, text, groupId = 'C0123456789
         type: 'message',
         timestamp: Date.now(),
         webhookEventId: crypto.randomUUID(),
-        replyToken: `reply_${Date.now()}_${Math.random()}`,
+        replyToken: `group_reply_${Date.now()}_${Math.random()}`,
         source: { type: 'group', groupId, userId },
         message: { id: `msg_${Date.now()}_${Math.random()}`, type: 'text', text },
       },
@@ -258,6 +258,8 @@ async function sendGroupLineEvent(env, ctx, userId, text, groupId = 'C0123456789
 
 // Intercept outbound LINE HTTP calls so tests run offline & capture Flex messages
 const sentLinePayloads = [];
+// A group card is a push to the group or a free reply on a group event's token.
+const toGroup = (p) => p.to === TEST_GROUP_ID || String(p.replyToken || '').startsWith('group_reply_');
 globalThis.fetch = async (url, init) => {
   const urlStr = String(url);
   if (urlStr.includes('api.line.me/v2/bot/profile/')) {
@@ -385,7 +387,7 @@ try {
     assert.ok(!allFlexJson.includes('รับแผลล่วงหน้า'), 'Confusing orange รับแผลล่วงหน้า card must NOT appear');
     assert.ok(!allFlexJson.includes('ยืนยันแผลดวล'), 'Old verbose pre-quote confirmation title must NOT appear');
     const groupMatchSends = sentLinePayloads.filter(
-      (p) => p.to === TEST_GROUP_ID && JSON.stringify(p).includes('จับคู่สำเร็จ')
+      (p) => toGroup(p) && JSON.stringify(p).includes('จับคู่สำเร็จ')
     );
     assert.equal(groupMatchSends.length, 0, 'Match confirmation cards must NEVER be sent to the LINE Group');
 
@@ -399,7 +401,7 @@ try {
 
     // Group result cards name winners and losers only: points are real money.
     const groupResults = sentLinePayloads.filter(
-      (p) => p.to === TEST_GROUP_ID && JSON.stringify(p).includes('ผลการแข่งขัน')
+      (p) => toGroup(p) && JSON.stringify(p).includes('ผลการแข่งขัน')
     );
     assert.ok(groupResults.length > 0, 'Per-pair results must be posted to the LINE Group');
     assert.ok(groupResults.every((p) => !/\d\s*pt\b|ยอด|ค่าธรรมเนียม/.test(JSON.stringify(p))), 'Group result cards must not show stakes or fees');

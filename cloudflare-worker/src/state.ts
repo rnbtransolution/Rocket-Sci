@@ -94,6 +94,8 @@ interface DOStub {
   upsertTransaction(txJson: string, limit?: number): Promise<string>;
   claimExclusive(claimKey: string, payloadJson: string, ttlMs?: number): Promise<boolean>;
   getClaim(claimKey: string): Promise<string | null>;
+  offerGroupReply(groupId: string, token: string, at: number): Promise<void>;
+  takeGroupReply(groupId: string): Promise<string | null>;
   patchTransactionStatus(txId: string, status: string, reviewReason: string, actualAmount?: number | null): Promise<string | null>;
   appendChatLog(logJson: string, limit?: number): Promise<void>;
   dmAppend(userId: string, entryJson: string, displayName: string | null, threadLimit?: number, inboxLimit?: number): Promise<void>;
@@ -478,6 +480,25 @@ export class StateStore {
     } catch (kvErr) {
       console.error(`[StateStore] fallback claim "${claimKey}" failed — refusing:`, kvErr);
       return false;
+    }
+  }
+
+  /** Keep an unused group reply token for the next group card. Best effort. */
+  async offerGroupReply(groupId: string, token: string, at: number): Promise<void> {
+    try {
+      await this.stub()?.offerGroupReply(groupId, token, at);
+    } catch (err) {
+      this.tripCircuit(err);
+    }
+  }
+
+  /** An unused reply token for this group, handed out once, or null (caller pushes). */
+  async takeGroupReply(groupId: string): Promise<string | null> {
+    try {
+      return (await this.stub()?.takeGroupReply(groupId)) || null;
+    } catch (err) {
+      this.tripCircuit(err);
+      return null;
     }
   }
 

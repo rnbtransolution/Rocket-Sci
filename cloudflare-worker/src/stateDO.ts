@@ -407,6 +407,11 @@ const ACTOR_CHECKED_METHODS = new Set([
   'periodClose', 'parkMatched', 'removeInFlight', 'manageGroup', 'deletePlayer', 'editPlayer',
 ]);
 
+/** LINE accepts a reply token for one minute after the webhook; stop a little earlier. */
+const GROUP_REPLY_TTL_MS = 50_000;
+const GROUP_REPLY_MAX_TOKENS = 20;
+const GROUP_REPLY_MAX_GROUPS = 50;
+
 export class RocketStateDO extends DurableObject<Env> {
   /** In-memory mirror of the hot keys; cold keys read through to SQLite (see StateRows). */
   private cache!: StateRows; // assigned first thing in the constructor
@@ -3263,6 +3268,32 @@ export class RocketStateDO extends DurableObject<Env> {
       exp
     );
     return true;
+  }
+
+  // ── Unused group reply tokens ─────────────────────────────────────────────
+  // Memory only: no storage writes, and losing them just means the next card
+  // is pushed. Neither method awaits, so one token never goes out twice.
+  private groupReplies = new Map<string, Array<{ token: string; at: number }>>();
+
+  async offerGroupReply(groupId: string, token: string, at: number): Promise<void> {
+    if (!groupId || !token || !(Date.now() - at < GROUP_REPLY_TTL_MS)) return;
+    const list = this.groupReplies.get(groupId) || [];
+    if (list.some((r) => r.token === token)) return;
+    list.push({ token, at });
+    list.sort((a, b) => a.at - b.at);
+    this.groupReplies.delete(groupId); // re-insert, so the map runs oldest-used first
+    this.groupReplies.set(groupId, list.slice(-GROUP_REPLY_MAX_TOKENS));
+    if (this.groupReplies.size > GROUP_REPLY_MAX_GROUPS) {
+      this.groupReplies.delete(this.groupReplies.keys().next().value as string);
+    }
+  }
+
+  /** Newest first: the one least likely to have expired by the time LINE sees it. */
+  async takeGroupReply(groupId: string): Promise<string | null> {
+    const newest = this.groupReplies.get(groupId)?.pop();
+    if (newest && Date.now() - newest.at < GROUP_REPLY_TTL_MS) return newest.token;
+    this.groupReplies.delete(groupId); // empty, or everything left is older still
+    return null;
   }
 
   /** Read a claim back — used to audit a disputed refund or slip credit. */

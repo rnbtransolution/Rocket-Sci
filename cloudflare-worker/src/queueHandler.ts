@@ -172,6 +172,56 @@ async function isSenderLineAdmin(userId: string | undefined, env: Env): Promise<
  */
 const DM_REPLY_TARGETS = new Map<string, string>();
 
+/**
+ * Reply tokens of approved-group events in progress that nothing has used yet.
+ * replyToLine removes a token before using it; what is left when the event ends
+ * goes to the state store, where the next group card can use it as a free
+ * reply instead of a push (a push costs one quota message per group member).
+ */
+const UNUSED_GROUP_TOKENS = new Map<string, { groupId: string; at: number }>();
+/** One spare token a second per group is plenty; saves a state call per chat message. */
+const GROUP_TOKEN_OFFER_GAP_MS = 1000;
+const GROUP_TOKEN_OFFERED = new Map<string, number>();
+/** A free reply LINE has not answered by then is given up and the card is pushed. */
+const GROUP_REPLY_TIMEOUT_MS = 3000;
+
+async function offerUnusedGroupToken(token: string, env: Env): Promise<void> {
+  const spare = UNUSED_GROUP_TOKENS.get(token);
+  UNUSED_GROUP_TOKENS.delete(token);
+  if (!spare) return;
+  const now = Date.now();
+  if (now - (GROUP_TOKEN_OFFERED.get(spare.groupId) || 0) < GROUP_TOKEN_OFFER_GAP_MS) return;
+  if (GROUP_TOKEN_OFFERED.size >= 200) GROUP_TOKEN_OFFERED.clear();
+  GROUP_TOKEN_OFFERED.set(spare.groupId, now);
+  await state(env).offerGroupReply(spare.groupId, token, spare.at);
+}
+
+/**
+ * Send a group card as a free reply if an unused token is at hand. Never waits
+ * for one: false means "push it now". Tries a single token, so a stale one
+ * costs one short request.
+ */
+async function replyToGroupIfPossible(groupId: string, messages: any[], env: Env): Promise<boolean> {
+  try {
+    const replyToken = await state(env).takeGroupReply(groupId);
+    if (!replyToken) return false;
+    const res = await fetch('https://api.line.me/v2/bot/message/reply', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${env.LINE_CHANNEL_ACCESS_TOKEN}`,
+      },
+      body: JSON.stringify({ replyToken, messages }),
+      signal: AbortSignal.timeout(GROUP_REPLY_TIMEOUT_MS),
+    });
+    if (res.ok) return true;
+    console.warn(`[LINE group reply] status=${res.status}, pushing instead: ${await res.text()}`);
+  } catch (err: any) {
+    console.warn('[LINE group reply] failed, pushing instead:', err?.message || err);
+  }
+  return false;
+}
+
 /** One-line summary of a LINE message object for the admin chat thread. */
 export function summarizeLineMessage(payload: any): { type: string; text: string } {
   if (payload == null) return { type: 'text', text: '' };
@@ -243,6 +293,10 @@ export async function processLineEvent(event: LineEvent, env: Env, ctx?: Executi
     await handleLineEvent(event, env, ctx);
   } finally {
     if (event.replyToken) DM_REPLY_TARGETS.delete(event.replyToken);
+    if (event.replyToken && UNUSED_GROUP_TOKENS.has(event.replyToken)) {
+      const task = offerUnusedGroupToken(event.replyToken, env).catch(() => {});
+      if (ctx) ctx.waitUntil(task); else await task;
+    }
     // A player first seen in the group keeps a placeholder name when LINE
     // would not give the bot their profile (not a friend of the OA yet). Once
     // they deal with the OA one to one (add it, deposit, any DM), ask again.
@@ -324,6 +378,9 @@ async function handleLineEvent(event: LineEvent, env: Env, ctx?: ExecutionContex
       return;
     }
     if (!await state(env).manageGroup(groupId, 'observe')) return;
+    if (event.replyToken && !event.deliveryContext?.isRedelivery) {
+      UNUSED_GROUP_TOKENS.set(event.replyToken, { groupId, at: Math.min(Date.now(), Number(event.timestamp) || Date.now()) });
+    }
   }
 
   // ── Universal Inbound Chat Log (admin conversation monitor feed) ──
@@ -3944,6 +4001,7 @@ function dmQuickReplyOn(env: Env): boolean {
 }
 
 async function replyToLine(replyToken: string, payload: any, env: Env, attachQuickReply = false): Promise<boolean> {
+  UNUSED_GROUP_TOKENS.delete(replyToken);
   try {
     const processed = attachQuickReply ? attachMainMenuQuickReply(payload) : stripQuickReply(payload);
     let messageObj: any;
@@ -4054,6 +4112,15 @@ export async function pushToLine(to: string, payload: any, env: Env, opts: { ski
     }
 
     const messages = [messageObj];
+    if (!isUserDM && await replyToGroupIfPossible(to, messages, env)) {
+      state(env).put('LAST_LINE_SUCCESS', JSON.stringify({
+        action: 'replyToGroup',
+        to,
+        status: 200,
+        time: new Date().toISOString()
+      })).catch(() => {});
+      return { success: true, code: 200 };
+    }
     const res = await fetch('https://api.line.me/v2/bot/message/push', {
       method: 'POST',
       headers: {
